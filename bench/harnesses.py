@@ -26,38 +26,10 @@ HARNESSES = ("claude", "codex", "opencode", "agy")
 # Antigravity can also run on a Google account in place of a Gemini API key
 # (bench/signin.py). These are the hosts it then needs.
 AGY_ACCOUNT_HOSTS = ["aicode.googleapis.com", "oauth2.googleapis.com"]
-# It keeps an account's sign-in in the system keyring and nowhere else, so a
-# container that runs on one has a session bus and a keyring of its own. The
-# keyring's password protects nothing, being written here: the saved sign-in
-# is the secret, as a whole.
-KEYRING_PASSWORD = "bitbath"
-KEYRING_ENV = {"XDG_RUNTIME_DIR": "/home/bench/.run", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/home/bench/.run/bus"}
-# Starts the bus and the keyring, and unlocks it with the password on stdin.
-START_KEYRING = """set -e
-mkdir -p "$XDG_RUNTIME_DIR"
-chmod 700 "$XDG_RUNTIME_DIR"
-dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --fork --nopidfile < /dev/null
-gnome-keyring-daemon --unlock --components=secrets > /dev/null
-ask() { dbus-send --session --print-reply "$@" 2> /dev/null; }
-# The bus is asked first whether the keyring has its name yet: asking the
-# keyring itself before that would have the bus start a second one.
-named() {
-  ask --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner \\
-      string:org.freedesktop.secrets | grep -q "boolean true"
-}
-unlocked() {
-  ask --dest=org.freedesktop.secrets /org/freedesktop/secrets/aliases/default \\
-      org.freedesktop.DBus.Properties.Get string:org.freedesktop.Secret.Collection string:Locked \\
-      | grep -q "boolean false"
-}
-tries=0
-until named && unlocked; do
-  tries=$((tries + 1))
-  if [ "$tries" -gt 50 ]; then echo "the keyring didn't unlock" >&2; exit 1; fi
-  sleep 0.1
-done
-"""
-# Unpacks a saved sign-in, given on stdin, into the home directory: its files
+# In a container it keeps an account's sign-in in files under its home
+# directory, not in a keyring as on a desktop: its log says so, "Using
+# file-based token storage because container environment detected". This
+# unpacks a saved sign-in, given on stdin, into the home directory: its files
 # only, so the directories that root made for the hook file stay as root made
 # them, and never the hook file.
 RESTORE_SIGNIN = """import os, sys, tarfile
@@ -103,16 +75,6 @@ def agy_settings(account=False):
         "title": {"enabled": False},
     }
     return settings if account else {"modelProvider": "gemini", **settings}
-
-
-def start_keyring(docker, container):
-    """Starts the session bus and the unlocked keyring that an account's
-    sign-in is kept in. The container's environment already names them."""
-    try:
-        docker.run(container, "sh", "-c", START_KEYRING, input_bytes=KEYRING_PASSWORD.encode())
-    except BenchmarkError as e:
-        raise BenchmarkError("couldn't start a keyring in the container. An image built before account sign-ins "
-                             f"has none, and `python benchmark.py login` names the build that adds one. ({e})") from None
 
 
 def auth_secrets(path):
@@ -182,8 +144,6 @@ class Harness:
         env = self.credentials()
         if self.name == "agy":
             env.update(AGY_CLI_DISABLE_AUTO_UPDATE="true")
-        if self.account:
-            env.update(KEYRING_ENV)
         if self.name == "claude":
             env.update(CLAUDE_CODE_SUBPROCESS_ENV_SCRUB="1", CLAUDE_CODE_MAX_OUTPUT_TOKENS="128000",
                        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
@@ -226,9 +186,7 @@ class Harness:
                        " && chmod 1777 .gemini .gemini/config",
                        user="0:0", input_bytes=json.dumps(hooks).encode())
         if self.account:
-            # Only the sign-in: the keyring and Antigravity's own state.
             docker.run(container, "python3", "-c", RESTORE_SIGNIN, input_bytes=auth_file.read_bytes())
-            start_keyring(docker, container)
         if self.name != "codex":
             return
         if self.credentials().get("OPENAI_API_KEY"):

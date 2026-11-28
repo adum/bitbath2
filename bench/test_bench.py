@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from bench import arena, kit, tracks
+from bench import arena, kit, signin, tracks
 from bench.arena import chosen_names, reference_files, sealed_entries
 from bench.harnesses import (AGY_ACCOUNT_HOSTS, GOOGLE_TOKENS, Harness, activity, error_message, failure_kind,
                              usage_records)
@@ -212,11 +212,10 @@ class Harnesses(unittest.TestCase):
         self.assertEqual(harness.hosts, AGY_ACCOUNT_HOSTS)
         self.assertEqual(harness.secret_patterns(), GOOGLE_TOKENS)
         self.assertEqual(Harness("agy", "m").secret_patterns(), ())
-        # It runs on the sign-in in its keyring, and is given no key even where one is set.
+        # It runs on the sign-in in its files, and is given no key even where one is set.
         with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k"}):
             self.assertEqual(harness.credentials(), {})
-            self.assertEqual(sorted(harness.environment()),
-                             ["AGY_CLI_DISABLE_AUTO_UPDATE", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"])
+            self.assertEqual(harness.environment(), {"AGY_CLI_DISABLE_AUTO_UPDATE": "true"})
             self.assertEqual(Harness("agy", "m").environment()["GEMINI_API_KEY"], "k")
         command, _ = harness.command("build a bot")
         settings = json.loads(command[command.index("--settings") + 1])
@@ -225,6 +224,10 @@ class Harnesses(unittest.TestCase):
         self.assertEqual(command[command.index("--model") + 1], "gemini-4-carbon-high")
         # The sign-in's check may leave the model to the account.
         self.assertNotIn("--model", Harness("agy", None, account=True).command("p")[0])
+        # It reads the hosts that the proxy refused from Antigravity's log.
+        log = ('E1128 client.go:97] Post "https://people.googleapis.com/v1/me": Destination unavailable or denied\n'
+               'E1128 g3syslog.go:23] [Post "https://play.googleapis.com/log": Destination unavailable or denied]\n')
+        self.assertEqual(signin.HOST.findall(log), ["people.googleapis.com", "play.googleapis.com"])
 
     def test_antigravity_tool_policy(self):
         from bench.agy_policy import decision
@@ -288,7 +291,7 @@ class Run(unittest.TestCase):
             saved.write_bytes(b"not an archive")
             with self.assertRaisesRegex(BenchmarkError, "isn't a sign-in"):
                 credentials_for(agy, saved)
-            saved.write_bytes(archive_of({".local/share/keyrings/login.keyring": b"x", ".gemini/state": b"y"}))
+            saved.write_bytes(archive_of({".config/antigravity/token": b"x", ".gemini/state": b"y"}))
             harness, access = credentials_for(agy, saved)
             self.assertEqual((harness.account, harness.model, access), (True, "m", ({}, saved, ())))
             # --account takes the sign-in over a key that is set.
