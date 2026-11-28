@@ -24,9 +24,12 @@ PROVIDERS = {
 HARNESSES = ("claude", "codex", "opencode", "agy")
 
 # Antigravity can also run on a Google account in place of a Gemini API key
-# (bench/signin.py). These are the hosts it then needs: its own service, and
-# Google's, where it renews the sign-in.
-AGY_ACCOUNT_HOSTS = ["daily-cloudcode-pa.googleapis.com", "oauth2.googleapis.com"]
+# (bench/signin.py). These are the hosts it then needs: its own service,
+# Google's, where it renews the sign-in, and the one it reads the account's
+# profile from before it starts. That last host serves much else of Google,
+# public data among it, and the proxy, which sees no more than a host's
+# name, can't let through the profile alone.
+AGY_ACCOUNT_HOSTS = ["daily-cloudcode-pa.googleapis.com", "oauth2.googleapis.com", "www.googleapis.com"]
 # In a container it keeps an account's sign-in in this file under its home
 # directory, not in a keyring as on a desktop: its log says so, "Using
 # file-based token storage because container environment detected".
