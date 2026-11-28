@@ -109,10 +109,18 @@ def refused(docker, container, allowed):
 
 
 def signed_in(docker, container):
-    """Whether Antigravity has a sign-in: it lists an account's models, and
-    without one it says to sign in."""
+    """Whether Antigravity has a sign-in. It lists an account's models when
+    it has one, and says to sign in when it hasn't. If the list fails some
+    other way, one question settles it: without a sign-in and a terminal,
+    Antigravity gives up on that."""
     try:
         docker.run(container, "agy", "models", workdir="/tmp/login", timeout=180)
+        return True
+    except BenchmarkError as e:
+        if "sign in" in str(e).lower():
+            return False
+    try:
+        docker.run(container, "agy", "--print", QUESTION, workdir="/tmp/login", timeout=120)
         return True
     except BenchmarkError:
         return False
