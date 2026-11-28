@@ -6,6 +6,8 @@
 import hashlib
 import io
 import json
+import os
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -14,9 +16,11 @@ from unittest import mock
 
 from bench import arena, kit, tracks
 from bench.arena import chosen_names, reference_files, sealed_entries
-from bench.harnesses import Harness, activity, error_message, failure_kind, usage_records
-from bench.run import (FIRST, FIX, STANDING, bot_name, check_command, contents_hash, duration, history, idle,
-                       practice_command, sitting_note, sitting_seconds, status, summary, task)
+from bench.harnesses import (AGY_ACCOUNT_HOSTS, GOOGLE_TOKENS, Harness, activity, error_message, failure_kind,
+                             usage_records)
+from bench.process import run_process, scrub
+from bench.run import (FIRST, FIX, STANDING, bot_name, check_command, contents_hash, credentials_for, duration,
+                       history, idle, practice_command, sitting_note, sitting_seconds, status, summary, task)
 from bench.sandbox import BenchmarkError, archive_of, check_archive, extract_archive
 
 # Each track's practice bots, which are in its kit, and the reference bots it holds back.
@@ -203,6 +207,25 @@ class Harnesses(unittest.TestCase):
         self.assertEqual(failure_kind(failed, "", 0), "configuration")
         self.assertEqual(error_message(failed), "API key not valid.")
 
+    def test_antigravity_on_an_account(self):
+        harness = Harness("agy", "gemini-4-carbon-high", account=True)
+        self.assertEqual(harness.hosts, AGY_ACCOUNT_HOSTS)
+        self.assertEqual(harness.secret_patterns(), GOOGLE_TOKENS)
+        self.assertEqual(Harness("agy", "m").secret_patterns(), ())
+        # It runs on the sign-in in its keyring, and is given no key even where one is set.
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k"}):
+            self.assertEqual(harness.credentials(), {})
+            self.assertEqual(sorted(harness.environment()),
+                             ["AGY_CLI_DISABLE_AUTO_UPDATE", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"])
+            self.assertEqual(Harness("agy", "m").environment()["GEMINI_API_KEY"], "k")
+        command, _ = harness.command("build a bot")
+        settings = json.loads(command[command.index("--settings") + 1])
+        self.assertNotIn("modelProvider", settings)
+        self.assertIn("mcp(*)", settings["permissions"]["deny"])
+        self.assertEqual(command[command.index("--model") + 1], "gemini-4-carbon-high")
+        # The sign-in's check may leave the model to the account.
+        self.assertNotIn("--model", Harness("agy", None, account=True).command("p")[0])
+
     def test_antigravity_tool_policy(self):
         from bench.agy_policy import decision
         for tool in ("run_command", "read_file", "write_file", "edit_file"):
@@ -221,7 +244,64 @@ class Harnesses(unittest.TestCase):
         self.assertEqual(usage_records(events), [{"a": 1}, {"b": 2}])
 
 
+class Secrets(unittest.TestCase):
+    def test_secrets_are_taken_out_of_output_as_it_arrives(self):
+        self.assertEqual(scrub(b"a KEY b", [b"KEY"], (), True), (b"a [REDACTED] b", b""))
+        # The start of a secret waits for the rest of it.
+        ready, waiting = scrub(b"a KE", [b"KEY"], (), False)
+        self.assertEqual((ready, waiting), (b"a ", b"KE"))
+        self.assertEqual(scrub(waiting + b"Y b", [b"KEY"], (), True), (b"[REDACTED] b", b""))
+        # So does a token whose text isn't known, wherever a read cuts it.
+        whole = b"p" * 200 + b" ya29." + b"a" * 100 + b" then 1//0" + b"b" * 40 + b" end"
+        for cut in range(0, len(whole), 7):
+            ready, waiting = scrub(whole[:cut], [], GOOGLE_TOKENS, False)
+            more, rest = scrub(waiting + whole[cut:], [], GOOGLE_TOKENS, True)
+            self.assertNotIn(b"ya29", ready, cut)
+            self.assertEqual((ready + more, rest), (b"p" * 200 + b" [REDACTED] then [REDACTED] end", b""), cut)
+        # What isn't a token goes through, and at once where nothing could be starting.
+        self.assertEqual(scrub(b"http://example.com/1//x and ya29.short", [], GOOGLE_TOKENS, True)[0],
+                         b"http://example.com/1//x and ya29.short")
+        self.assertEqual(scrub(b"plain", [], (), False), (b"plain", b""))
+
+    def test_a_command_s_output_is_scrubbed(self):
+        code = "import sys; sys.stdout.write('key K3Y and token ya29.' + 'a' * 40 + ' done')"
+        with tempfile.TemporaryDirectory() as directory:
+            out, err = Path(directory) / "out", Path(directory) / "err"
+            done = run_process([sys.executable, "-c", code], stdout=out, stderr=err, secrets=("K3Y",),
+                               patterns=GOOGLE_TOKENS)
+            self.assertEqual((done.returncode, out.read_bytes()), (0, b"key [REDACTED] and token [REDACTED] done"))
+
+
 class Run(unittest.TestCase):
+    def test_antigravity_signs_in_with_a_key_or_a_saved_sign_in(self):
+        agy = Harness("agy", "m")
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ):
+            saved = Path(directory) / "signin.tar"
+            os.environ["GEMINI_API_KEY"] = "k"
+            harness, (credentials, _, secrets) = credentials_for(agy, saved)
+            self.assertEqual((harness.account, credentials, secrets), (False, {"GEMINI_API_KEY": "k"}, ("k",)))
+            with self.assertRaisesRegex(BenchmarkError, "benchmark.py login"):
+                credentials_for(agy, saved, account=True)
+            del os.environ["GEMINI_API_KEY"]
+            with self.assertRaisesRegex(BenchmarkError, "GEMINI_API_KEY, or an account's sign-in"):
+                credentials_for(agy, saved)
+            saved.write_bytes(b"not an archive")
+            with self.assertRaisesRegex(BenchmarkError, "isn't a sign-in"):
+                credentials_for(agy, saved)
+            saved.write_bytes(archive_of({".local/share/keyrings/login.keyring": b"x", ".gemini/state": b"y"}))
+            harness, access = credentials_for(agy, saved)
+            self.assertEqual((harness.account, harness.model, access), (True, "m", ({}, saved, ())))
+            # --account takes the sign-in over a key that is set.
+            os.environ["GEMINI_API_KEY"] = "k"
+            harness, (credentials, _, secrets) = credentials_for(agy, saved, account=True)
+            self.assertEqual((harness.account, credentials, secrets), (True, {}, ()))
+            with self.assertRaisesRegex(BenchmarkError, "agy harness"):
+                credentials_for(Harness("claude", "m"), None, account=True)
+            # The others sign in as before.
+            os.environ["ANTHROPIC_API_KEY"] = "a"
+            harness, (credentials, _, secrets) = credentials_for(Harness("claude", "m"))
+            self.assertEqual((harness.account, sorted(credentials), "a" in secrets), (False, ["ANTHROPIC_API_KEY"], True))
+
     def test_names_and_times(self):
         self.assertEqual(bot_name("anthropic/claude-opus-5.5"), "claude-opus-5-5")
         self.assertEqual(len(bot_name("x" * 80)), 32)

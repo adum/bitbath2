@@ -28,14 +28,46 @@ def kill(process):
         pass
 
 
+REDACTED = b"[REDACTED]"
+# A token that a pattern matches is taken to be no longer than this, and to
+# show as one within this many bytes of where it starts.
+MAX_TOKEN_BYTES = 65536
+TOKEN_START_BYTES = 64
+
+
+def scrub(pending, secrets, patterns, final):
+    """Takes the secrets out of output that has arrived so far. Returns what
+    can be written now, and what waits for more output because a secret
+    could still be arriving in it. `secrets` are byte strings, and `patterns`
+    are compiled expressions for secrets whose text isn't known, such as
+    tokens that a harness renews as it runs."""
+    for secret in secrets:
+        pending = pending.replace(secret, REDACTED)
+    if final:
+        hold = len(pending)
+    else:
+        tail = max([len(s) - 1 for s in secrets] + [TOKEN_START_BYTES if patterns else 0])
+        hold = max(0, len(pending) - tail)
+        # A token that reaches past the part to be written waits whole, since
+        # the rest of it would no longer look like one.
+        for pattern in patterns:
+            for match in pattern.finditer(pending):
+                if match.end() > hold and len(pending) - match.start() < MAX_TOKEN_BYTES:
+                    hold = min(hold, match.start())
+    ready = pending[:hold]
+    for pattern in patterns:
+        ready = pattern.sub(REDACTED, ready)
+    return ready, pending[hold:]
+
+
 def run_process(command, *, stdout, stderr, input_text=None, timeout=600, max_output=256 * 1024 * 1024,
-                env=None, secrets=(), progress=None, progress_interval=60, echo=False):
+                env=None, secrets=(), patterns=(), progress=None, progress_interval=60, echo=False):
     """Runs `command`, writing its output to the files `stdout` and `stderr`.
 
-    Each secret is replaced in the output before it is written. `progress`,
-    if given, is called every `progress_interval` seconds with the seconds
-    elapsed and the bytes of output so far. `echo` also copies stdout to
-    this process's own.
+    Each secret, and whatever a pattern matches, is replaced in the output
+    before it is written. `progress`, if given, is called every
+    `progress_interval` seconds with the seconds elapsed and the bytes of
+    output so far. `echo` also copies stdout to this process's own.
     """
     stdout, stderr = Path(stdout), Path(stderr)
     stdout.parent.mkdir(parents=True, exist_ok=True)
@@ -51,27 +83,21 @@ def run_process(command, *, stdout, stderr, input_text=None, timeout=600, max_ou
         )
 
         def drain(source, target, show):
-            # Hold back a tail, so a secret split across two reads is still caught.
+            # A tail is held back, so a secret split across two reads is still caught.
             pending = b""
             encoded = [s.encode() for s in secrets if s]
-            tail = max((len(s) for s in encoded), default=1) - 1
             while True:
                 chunk = source.read1(8192)
                 with lock:
                     size[0] += len(chunk)
                     if size[0] > max_output:
                         overflow.set()
-                pending += chunk
-                for secret in encoded:
-                    pending = pending.replace(secret, b"[REDACTED]")
-                keep = min(tail, len(pending)) if chunk else 0
-                ready = pending[:-keep] if keep else pending
+                ready, pending = scrub(pending + chunk, encoded, patterns, final=not chunk)
                 if not overflow.is_set():
                     target.write(ready)
                     target.flush()
                     if show:
                         print(ready.decode(errors="replace"), end="", flush=True)
-                pending = pending[-keep:] if keep else b""
                 if not chunk:
                     break
             source.close()

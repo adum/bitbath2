@@ -7,6 +7,7 @@ Docker volume.
 The kit, the check, the practice games between sessions, and what the prompt
 says about the opposition are the track's (bench/tracks.py)."""
 
+import dataclasses
 import datetime as dt
 import hashlib
 import io
@@ -17,7 +18,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import tracks
+from . import signin, tracks
 from .harnesses import PROVIDERS, Harness, activity, auth_secrets, error_message, failure_kind, usage_records
 from .process import run_process
 from .sandbox import CLAUDE_SECCOMP, ROOT, BenchmarkError, Docker, extract_archive
@@ -171,7 +172,7 @@ def session(docker, agent, harness, prompt, directory, *, timeout, secrets, vers
         done = run_process(
             ["docker", "exec", "-i", "--workdir", "/workspace", agent, *command],
             stdout=events, stderr=errors, input_text=stdin, timeout=left, secrets=secrets,
-            progress=heartbeat, progress_interval=300,
+            patterns=harness.secret_patterns(), progress=heartbeat, progress_interval=300,
         )
         stdout = events.read_text(encoding="utf-8", errors="replace")
         failure = None if done.stop else failure_kind(
@@ -297,10 +298,24 @@ def sitting_note(number, left):
             "so is anything still running.\n")
 
 
-def credentials_for(harness, auth_file):
-    """The harness's credentials from the environment, the Codex login file,
-    and every secret value to keep out of the logs."""
-    credentials = harness.credentials()
+def credentials_for(harness, auth_file=None, account=False):
+    """How a harness signs in: with its key from the environment, or with a
+    saved sign-in, which is Codex's own auth.json or Antigravity's from
+    `login`. `account` takes the saved sign-in even where a key is set.
+    Returns the harness as it then runs, and its access: the credentials,
+    the sign-in's file, and every secret value to keep out of the logs."""
+    if account and harness.name != "agy":
+        raise BenchmarkError("--account is for the agy harness; Codex takes a sign-in with --auth-file")
+    credentials = {} if account else harness.credentials()
+    if harness.name == "agy":
+        auth_file = signin.saved(auth_file)
+        if not credentials:
+            if not account and not auth_file.is_file():
+                raise BenchmarkError("Antigravity needs GEMINI_API_KEY, or an account's sign-in: "
+                                     "python benchmark.py login --track <track>")
+            signin.archive(auth_file)
+            harness = dataclasses.replace(harness, account=True)
+        return harness, (credentials, auth_file, tuple(credentials.values()))
     auth_file = Path(auth_file).expanduser() if auth_file else Path.home() / ".codex" / "auth.json"
     if harness.name == "codex" and not credentials and not auth_file.is_file():
         raise BenchmarkError("Codex needs OPENAI_API_KEY, or --auth-file naming a Codex auth.json")
@@ -309,7 +324,7 @@ def credentials_for(harness, auth_file):
     secrets = tuple(credentials.values())
     if harness.name == "codex" and not credentials:
         secrets += auth_secrets(auth_file)
-    return credentials, auth_file, secrets
+    return harness, (credentials, auth_file, secrets)
 
 
 def sitting_seconds(at_a_time):
@@ -323,9 +338,8 @@ def sitting_seconds(at_a_time):
 def run(args):
     """Starts the build phase for one model. Returns the entry's directory."""
     track = tracks.load(args.track)
-    harness = Harness(args.harness, args.model, args.effort)
     limit = sitting_seconds(args.at_a_time)
-    access = credentials_for(harness, args.auth_file)
+    harness, access = credentials_for(Harness(args.harness, args.model, args.effort), args.auth_file, args.account)
     docker = Docker(args.image or tracks.image(track["name"]), cpus=args.cpus, memory=args.memory)
     image = docker.preflight(track["name"])
     name = bot_name(args.name or args.model)
@@ -357,9 +371,9 @@ def resume(args):
     if record.get("state") not in ("paused", "working"):
         raise BenchmarkError(f"{args.entry} isn't a paused entry")
     track = tracks.load(record.get("track", tracks.FIRST))
-    harness = Harness(record["harness"], record["model"], record["effort"])
     limit = sitting_seconds(args.at_a_time)
-    access = credentials_for(harness, args.auth_file)
+    harness, access = credentials_for(Harness(record["harness"], record["model"], record["effort"]),
+                                      args.auth_file, args.account)
     conditions = record["conditions"]
     docker = Docker(args.image or tracks.image(track["name"]), cpus=conditions["cpus"], memory=conditions["memory"])
     image = docker.preflight(track["name"])
@@ -393,6 +407,10 @@ def sit(entry, record, harness, docker, image, access, track, *, limit=None, sea
     first = len(rounds)
     sitting = {"started": now(), "image_id": image["id"], "first_session": first + 1,
                "credential_names": sorted(credentials)}
+    if harness.account:
+        # An account reaches other hosts than a key does, and a sitting may use either.
+        sitting.update(account=True, hosts=harness.hosts)
+        print(f"Antigravity runs on the account sign-in in {auth_file}, not on an API key.")
     if limit:
         sitting["hours"] = limit / 3600
     record["sittings"].append(sitting)

@@ -59,6 +59,11 @@ def cmd_resume(args):
     resume(args)
 
 
+def cmd_login(args):
+    from .signin import login
+    login(args)
+
+
 def cmd_list(args):
     from .run import listing
     listing(args)
@@ -80,6 +85,14 @@ def main():
 
     def image(p, about="the benchmark image"):
         p.add_argument("--image", help=f"{about} (default: {tracks.image('<track>')})")
+
+    def sign_in(p):
+        p.add_argument("--auth-file",
+                       help="a saved sign-in to use where the provider's key isn't set: a Codex auth.json "
+                            "(default: ~/.codex/auth.json), or Antigravity's from `login` "
+                            "(default: ~/.bitbath/agy-signin.tar)")
+        p.add_argument("--account", action="store_true",
+                       help="for agy: run on the saved account sign-in even if GEMINI_API_KEY is set")
 
     p = commands.add_parser("export", help="write a track's starter kit to a directory")
     track(p)
@@ -113,7 +126,7 @@ def main():
     p.add_argument("--cpus", type=float, default=16, help="CPUs for the container (default: 16)")
     p.add_argument("--memory", default="8g", help="memory for the container (default: 8g)")
     image(p)
-    p.add_argument("--auth-file", help="a Codex auth.json, when there is no OPENAI_API_KEY")
+    sign_in(p)
     p.set_defaults(run=cmd_run)
 
     p = commands.add_parser("resume", help="go on with a paused entry")
@@ -123,8 +136,20 @@ def main():
     p.add_argument("--seal", action="store_true",
                    help="give up the time that is left: check the bot as it stands and seal it")
     p.add_argument("--image", help="the benchmark image (default: the image of the entry's track)")
-    p.add_argument("--auth-file", help="a Codex auth.json, when there is no OPENAI_API_KEY")
+    sign_in(p)
     p.set_defaults(run=cmd_resume)
+
+    p = commands.add_parser("login", help="sign Antigravity in to a Google account once, for agy runs without an API key")
+    track(p)
+    p.add_argument("--check", action="store_true",
+                   help="don't sign in: only check that the saved sign-in works in a run's container")
+    p.add_argument("--interactive", action="store_true",
+                   help="sign in on Antigravity's own screen, which has no time limit, "
+                        "and not by pasting a code within its 60 seconds")
+    p.add_argument("--model", help="the model the check asks its one question (default: the account's own choice)")
+    p.add_argument("--auth-file", help="where the sign-in is saved (default: ~/.bitbath/agy-signin.tar)")
+    image(p)
+    p.set_defaults(run=cmd_login)
 
     p = commands.add_parser("list", help="list the entries: sealed, paused, and how much time each has left")
     p.add_argument("--all", action="store_true", help="also list the entries that failed")

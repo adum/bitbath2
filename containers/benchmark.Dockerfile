@@ -55,6 +55,13 @@ RUN cd /workspace && cargo build --release && cargo test --release --no-run \
        done \
     && chown -R 1000:1000 /workspace && chmod -R a+rX /opt/cargo /opt/rustup
 
+# A session bus and a keyring, for Antigravity on a Google account: it keeps
+# an account's sign-in nowhere else (bench/signin.py). dbus-x11 is named so
+# that the keyring doesn't bring in systemd. This comes last so that adding
+# it to an image rebuilds none of the layers above.
+RUN apt-get update && apt-get install -y --no-install-recommends dbus dbus-x11 gnome-keyring \
+    && rm -rf /var/lib/apt/lists/*
+
 ENV HOME=/home/bench CARGO_NET_OFFLINE=true PYTHONDONTWRITEBYTECODE=1 \
     NODE_USE_ENV_PROXY=1 NO_COLOR=1
 WORKDIR /workspace
