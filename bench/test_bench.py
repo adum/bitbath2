@@ -288,10 +288,11 @@ class Run(unittest.TestCase):
             del os.environ["GEMINI_API_KEY"]
             with self.assertRaisesRegex(BenchmarkError, "GEMINI_API_KEY, or an account's sign-in"):
                 credentials_for(agy, saved)
-            saved.write_bytes(b"not an archive")
-            with self.assertRaisesRegex(BenchmarkError, "isn't a sign-in"):
-                credentials_for(agy, saved)
-            saved.write_bytes(archive_of({".config/antigravity/token": b"x", ".gemini/state": b"y"}))
+            for other in (b"not an archive", archive_of({".gemini/antigravity-cli/installation_id": b"i"})):
+                saved.write_bytes(other)
+                with self.assertRaisesRegex(BenchmarkError, "isn't a sign-in"):
+                    credentials_for(agy, saved)
+            saved.write_bytes(archive_of({signin.AGY_TOKEN: b"x", ".gemini/antigravity-cli/installation_id": b"i"}))
             harness, access = credentials_for(agy, saved)
             self.assertEqual((harness.account, harness.model, access), (True, "m", ({}, saved, ())))
             # --account takes the sign-in over a key that is set.

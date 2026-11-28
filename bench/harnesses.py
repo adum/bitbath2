@@ -24,24 +24,27 @@ PROVIDERS = {
 HARNESSES = ("claude", "codex", "opencode", "agy")
 
 # Antigravity can also run on a Google account in place of a Gemini API key
-# (bench/signin.py). These are the hosts it then needs.
-AGY_ACCOUNT_HOSTS = ["aicode.googleapis.com", "oauth2.googleapis.com"]
-# In a container it keeps an account's sign-in in files under its home
+# (bench/signin.py). These are the hosts it then needs: its own service, and
+# Google's, where it renews the sign-in.
+AGY_ACCOUNT_HOSTS = ["daily-cloudcode-pa.googleapis.com", "oauth2.googleapis.com"]
+# In a container it keeps an account's sign-in in this file under its home
 # directory, not in a keyring as on a desktop: its log says so, "Using
-# file-based token storage because container environment detected". This
-# unpacks a saved sign-in, given on stdin, into the home directory: its files
-# only, so the directories that root made for the hook file stay as root made
-# them, and never the hook file.
+# file-based token storage because container environment detected".
+AGY_TOKEN = ".gemini/antigravity-cli/antigravity-oauth-token"
+# Puts a saved sign-in, an archive on stdin, in its place: that one file, and
+# nothing else the archive may hold. The directories that root made for the
+# hook file stay as root made them.
 RESTORE_SIGNIN = """import os, sys, tarfile
 with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as archive:
     for member in archive:
-        name = os.path.normpath(member.name)
-        if not member.isfile() or os.path.isabs(name) or name.startswith("..") or name == ".gemini/config/hooks.json":
-            continue
-        path = os.path.join("/home/bench", name)
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        with archive.extractfile(member) as source, open(path, "wb", opener=lambda p, f: os.open(p, f, 0o600)) as target:
-            target.write(source.read())
+        if member.isfile() and os.path.normpath(member.name) == sys.argv[1]:
+            path = os.path.join("/home/bench", sys.argv[1])
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            with archive.extractfile(member) as source, open(path, "wb", opener=lambda p, f: os.open(p, f, 0o600)) as target:
+                target.write(source.read())
+            break
+    else:
+        sys.exit("the archive holds no sign-in")
 """
 # Google's access and refresh tokens, to keep out of the logs. An account's
 # tokens are renewed as a session runs, so they can't be listed beforehand.
@@ -186,7 +189,7 @@ class Harness:
                        " && chmod 1777 .gemini .gemini/config",
                        user="0:0", input_bytes=json.dumps(hooks).encode())
         if self.account:
-            docker.run(container, "python3", "-c", RESTORE_SIGNIN, input_bytes=auth_file.read_bytes())
+            docker.run(container, "python3", "-c", RESTORE_SIGNIN, AGY_TOKEN, input_bytes=auth_file.read_bytes())
         if self.name != "codex":
             return
         if self.credentials().get("OPENAI_API_KEY"):

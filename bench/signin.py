@@ -1,16 +1,16 @@
 """Antigravity on a Google account in place of a Gemini API key.
 
 On a desktop Antigravity keeps an account's sign-in in the system keyring.
-In a container it keeps it in files under its home directory instead.
-`login` has you sign in once, in a container, and saves the files that left
-there, without Antigravity's conversations and logs. A run then unpacks them
-into its build container (Harness.authenticate).
+In a container it keeps it in one file under its home directory instead.
+`login` has you sign in once, in a container, and saves that file. A run
+then puts it in its build container (Harness.authenticate).
 
-The saved sign-in is a secret as a whole. It holds a Google token that is
-good for more than Antigravity, and unlike a key it has no spending limit."""
+The saved sign-in is a secret. It is a Google token that is good for more
+than Antigravity, and unlike a key it has no spending limit."""
 
 import io
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -18,37 +18,18 @@ import tarfile
 from pathlib import Path
 
 from . import tracks
-from .harnesses import GOOGLE_TOKENS, Harness, error_message, failure_kind
+from .harnesses import AGY_TOKEN, GOOGLE_TOKENS, Harness, error_message, failure_kind
 from .sandbox import BenchmarkError, Docker, check_archive
 
 DEFAULT = Path.home() / ".bitbath" / "agy-signin.tar"
 # Antigravity waits a minute for a sign-in, so a link may have to be given again.
 ATTEMPTS = 3
 QUESTION = "Reply with the one word ready, and nothing else."
-# What in the home directory isn't part of a sign-in: the hook file, which a
-# run writes itself, what Antigravity unpacks from its own binary, and what a
-# conversation leaves behind.
-LEFT_OUT = (".gemini/config/hooks.json", ".gemini/antigravity-cli/builtin", ".gemini/antigravity-cli/updater",
-            ".gemini/antigravity-cli/conversations", ".gemini/antigravity-cli/conversation_summaries.db*",
-            ".gemini/antigravity-cli/brain", ".gemini/antigravity-cli/implicit", ".gemini/antigravity-cli/log",
-            ".gemini/antigravity-cli/cli.log", ".gemini/antigravity-cli/crashes")
-# Copies the rest of the home directory's files to /tmp/signin, and names them.
-COLLECT = """import fnmatch, os, shutil, sys
-home, out = "/home/bench", "/tmp/signin"
-shutil.rmtree(out, ignore_errors=True)
-os.makedirs(out)
-for folder, _, files in os.walk(home):
-    for name in files:
-        path = os.path.join(folder, name)
-        kept = os.path.relpath(path, home)
-        if os.path.islink(path) or not os.path.isfile(path):
-            continue
-        if any(kept == p or kept.startswith(p + "/") or fnmatch.fnmatch(kept, p) for p in sys.argv[1:]):
-            continue
-        os.makedirs(os.path.dirname(os.path.join(out, kept)), exist_ok=True)
-        shutil.copyfile(path, os.path.join(out, kept))
-        print(kept)
-"""
+# Copies the sign-in's file, named by $1, to a directory of its own.
+COLLECT = ('set -e; rm -rf /tmp/signin; mkdir -p "/tmp/signin/$(dirname "$1")"; '
+           'cp "/home/bench/$1" "/tmp/signin/$1"')
+# The home directory's files, apart from what Antigravity unpacks from itself.
+HOME_FILES = "cd /home/bench && find . -type f -not -path './.gemini/antigravity-cli/builtin/*' | sort | head -n 60"
 LOG = "/home/bench/.gemini/antigravity-cli/cli.log"
 # The proxy's answer to a host it doesn't let through, as it shows in the log.
 REFUSED = f"grep -h 'unavailable or denied' {LOG} 2> /dev/null | tail -n 200 || true"
@@ -79,7 +60,7 @@ def saved(auth_file=None):
 
 
 def archive(path):
-    """A saved sign-in, checked to be an archive of plain files."""
+    """A saved sign-in, checked to be an archive that holds Antigravity's token file."""
     try:
         data = path.read_bytes()
     except OSError:
@@ -88,10 +69,10 @@ def archive(path):
     try:
         check_archive(data)
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-            files = [member.name for member in tar if member.isfile()]
+            files = [posixpath.normpath(member.name) for member in tar if member.isfile()]
     except (tarfile.TarError, EOFError):
         files = []
-    if not files:
+    if AGY_TOKEN not in files:
         raise BenchmarkError(f"{path} isn't a sign-in that `python benchmark.py login` saved")
     return data
 
@@ -129,7 +110,7 @@ def signed_in(docker, container):
 def sign_in(docker, interactive):
     """Has the user sign Antigravity in, in a container with the open
     network that Google's sign-in needs. No model works in this one.
-    Returns the sign-in as an archive, and the names of its files."""
+    Returns the sign-in as an archive."""
     name = docker.prefix + "-login"
     container = docker.start(name, docker.base(name, network="bridge")
                              + ["--env", "AGY_CLI_DISABLE_AUTO_UPDATE=true", docker.image])
@@ -146,8 +127,14 @@ def sign_in(docker, interactive):
             break
     else:
         raise BenchmarkError("Antigravity isn't signed in, so there is nothing to save")
-    files = docker.run(container, "python3", "-c", COLLECT, *LEFT_OUT).splitlines()
-    return docker.get(container, "/tmp/signin"), files
+    try:
+        docker.run(container, "sh", "-c", COLLECT, "sh", AGY_TOKEN)
+    except BenchmarkError:
+        # Another version of Antigravity may keep it elsewhere: say where to look.
+        raise BenchmarkError(f"Antigravity is signed in, but its sign-in isn't in ~/{AGY_TOKEN}, where this version "
+                             "of the benchmark expects it. Its files are:\n"
+                             + docker.run(container, "sh", "-c", HOME_FILES)) from None
+    return docker.get(container, "/tmp/signin")
 
 
 def check(docker, path, model=None):
@@ -165,16 +152,16 @@ def check(docker, path, model=None):
     except subprocess.TimeoutExpired:
         raise BenchmarkError("Antigravity didn't answer within ten minutes") from None
     stdout, stderr = done.stdout.decode(errors="replace"), done.stderr.decode(errors="replace")
-    turned_away = refused(docker, agent, harness.hosts)
-    wanted = f"\nIt also asked for these hosts, which the container doesn't reach: {', '.join(turned_away)}"
+    turned_away = ", ".join(refused(docker, agent, harness.hosts))
     if failure_kind(stdout, stderr, done.returncode):
         detail = error_message(stdout) or stderr.strip()[-1500:] or f"agy ended with code {done.returncode}"
         log = docker.run(agent, "sh", "-c", LOG_TAIL.format(REPORTS))
-        raise BenchmarkError(f"the saved sign-in didn't work in a container that reaches only {reach}: "
-                             + redact(detail) + (wanted if turned_away else "")
-                             + (f"\nThe end of Antigravity's log:\n{redact(log)}" if log else ""))
+        raise BenchmarkError(
+            f"the saved sign-in didn't work in a container that reaches only {reach}: " + redact(detail)
+            + (f"\nIt also asked for these hosts, which the container doesn't reach: {turned_away}" if turned_away else "")
+            + (f"\nThe end of Antigravity's log:\n{redact(log)}" if log else ""))
     print(f"It works: Antigravity answered on your account, from a container that reaches only {reach}."
-          + (wanted if turned_away else ""))
+          + (f"\nIt asked for {turned_away} too, and did without." if turned_away else ""))
     try:
         print("The models this account can run:\n" + docker.run(agent, "agy", "models", timeout=180))
     except BenchmarkError as e:
@@ -194,12 +181,12 @@ def login(args):
             raise BenchmarkError("signing in needs a terminal: run this command in one yourself")
         with Docker(image) as docker:
             docker.preflight(track["name"])
-            data, files = sign_in(docker, args.interactive)
+            data = sign_in(docker, args.interactive)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         os.chmod(path, 0o600)
-        print(f"\nSaved the sign-in: {path}\n" + "".join(f"  {name}\n" for name in sorted(files))
-              + "Keep that file to yourself. Whoever has it can use your Google account's cloud access.")
+        print(f"\nSaved the sign-in: {path}\n"
+              "Keep that file to yourself. Whoever has it can use your Google account's cloud access.")
     with Docker(image) as docker:
         docker.preflight(track["name"])
         check(docker, path, args.model)
