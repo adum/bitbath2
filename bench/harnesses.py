@@ -195,6 +195,9 @@ class Harness:
                     # OpenCode takes only models it has a list of, which is as old as it is and
                     # can't be renewed in here. Naming the model adds it to the list if it is newer.
                     "provider": {provider: {"models": {model: {}}}},
+                    # Its side jobs, such as a session's title, would go to a small model of
+                    # its own choosing. They go to the model that is being tested.
+                    "small_model": self.model,
                 }),
                 OPENCODE_DISABLE_AUTOUPDATE="true", OPENCODE_AUTO_SHARE="false",
                 OPENCODE_DISABLE_MODELS_FETCH="true", OPENCODE_DISABLE_LSP_DOWNLOAD="true",
@@ -282,8 +285,9 @@ class Harness:
         # OpenCode renamed this flag after 1.15, which older images hold. 1.19 has the new name.
         match = re.search(r"(\d+)\.(\d+)", version or "")
         old = bool(match and (int(match.group(1)), int(match.group(2))) < (1, 19))
+        # A session that is given its title asks no model for one.
         args = ["opencode", "run", "--pure", "--format", "json", "--model", self.model,
-                "--agent", "build", "--dir", "/workspace",
+                "--agent", "build", "--dir", "/workspace", "--title", "bitbath",
                 "--dangerously-skip-permissions" if old else "--auto"]
         if self.effort:
             args += ["--variant", self.effort]
@@ -315,11 +319,22 @@ def agy_failed(event):
     return event.get("event") == "result" and isinstance(result, dict) and result.get("status") != "SUCCESS"
 
 
+UNANSWERED = "OpenCode ended without an answer from the model, and without an error"
+
+
+def unanswered(events):
+    """Whether OpenCode began a step and finished none. It can end that way
+    with nothing to show, and still report success: 1.15 did, with a model
+    that was newer than it."""
+    kinds = {event.get("type") for event in events if isinstance(event.get("part"), dict)}
+    return "step_start" in kinds and "step_finish" not in kinds
+
+
 def failure_kind(stdout, stderr, returncode):
     """Why a session failed: "configuration", "transient", "harness", or
     None if it didn't. A CLI can exit with 0 after an error event, so the
     events are read too."""
-    errors = []
+    errors, events = [], []
     for line in stdout.splitlines():
         try:
             event = json.loads(line)
@@ -327,10 +342,13 @@ def failure_kind(stdout, stderr, returncode):
             continue
         if not isinstance(event, dict):
             continue
+        events.append(event)
         if (event.get("type") in {"error", "turn.failed"} or event.get("is_error")
                 or (event.get("type") == "result" and str(event.get("subtype", "")).startswith("error"))
                 or agy_failed(event)):
             errors.append(json.dumps(event))
+    if not errors and unanswered(events):
+        errors.append(UNANSWERED)
     if not returncode and not errors:
         return None
     text = "\n".join(errors + [stderr[-20000:]]).lower()
@@ -345,12 +363,14 @@ def failure_kind(stdout, stderr, returncode):
 
 def error_message(stdout):
     """The last error a harness reported in its events, or ""."""
-    message = ""
+    message, events = "", []
     for line in stdout.splitlines():
         try:
             event = json.loads(line)
         except ValueError:
             continue
+        if isinstance(event, dict):
+            events.append(event)
         if isinstance(event, dict) and event.get("type") in {"error", "turn.failed"}:
             found = event.get("message") or event.get("error")
             while isinstance(found, (dict, str)):
@@ -369,6 +389,8 @@ def error_message(stdout):
                 message = str(found)
         elif isinstance(event, dict) and agy_failed(event):
             message = str(event["result"].get("error") or f"Antigravity ended with status {event['result'].get('status')}")
+    if not message and unanswered(events):
+        message = UNANSWERED
     return message[:1000]
 
 

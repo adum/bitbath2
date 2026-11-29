@@ -217,8 +217,10 @@ class Harnesses(unittest.TestCase):
         self.assertNotIn("webfetch", config["permission"])
         # The model is named, which adds it where OpenCode's own list is older than it.
         self.assertEqual(config["provider"], {"openrouter": {"models": {"deepseek/deepseek-v4-pro": {}}}})
+        # Its side jobs go to the model under test too, and a session is given its title, so none is asked for.
+        self.assertEqual(config["small_model"], "openrouter/deepseek/deepseek-v4-pro")
         new, old = harness.command("p", version="1.19.6")[0], harness.command("p", version="1.15.10")[0]
-        self.assertEqual(new[-4:], ["--auto", "--variant", "high", "p"])
+        self.assertEqual(new[-6:], ["--title", "bitbath", "--auto", "--variant", "high", "p"])
         self.assertEqual(old[-4:], ["--dangerously-skip-permissions", "--variant", "high", "p"])
         part = lambda kind, **fields: {"type": kind, "part": fields}
         events = [
@@ -242,6 +244,10 @@ class Harnesses(unittest.TestCase):
                          ("configuration", "Missing Authentication header"))
         self.assertEqual(failure_kind(error(message="Provider is busy", statusCode=529, isRetryable=True), "", 1),
                          "transient")
+        # A step that began and never finished is a failure, though OpenCode itself reports success.
+        silent = json.dumps(events[0]) + chr(10)
+        self.assertEqual((failure_kind(silent, "", 0), error_message(silent)),
+                         ("harness", "OpenCode ended without an answer from the model, and without an error"))
 
     def test_keys_come_from_the_keys_file_where_the_environment_has_none(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ):
