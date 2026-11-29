@@ -210,7 +210,7 @@ python benchmark.py run --track islets --harness claude --model <model id> --hou
 python benchmark.py arena --track islets
 ```
 
-Real models have built bots on the micro track through the `claude`, `codex`, and `agy` harnesses. `opencode` hasn't been run with a model. On the Islets track every step has been run under Docker, `run` with a script standing in for the model, and no model has built a bot there yet.
+Real models have built bots on both tracks through the `claude`, `codex`, and `agy` harnesses. `opencode` has had one six-minute trial, with DeepSeek V4.1 Flash through OpenRouter on OpenCode 1.19.6: the run went through to a sealed entry, and no full run has followed yet.
 
 ### Tracks
 
