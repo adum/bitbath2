@@ -15,7 +15,7 @@ cargo build --release
 target/release/bitbath play --p1 "python bots/solid_bot.py" --p2 "python bots/greedy_bot.py" --map seed:42
 ```
 
-Each game gets a directory under `runs/` with its replay, `replay.bbr`, and a working directory for each bot.
+Each game gets a directory under `runs/` with its replay, `replay.bbr`, and a working directory for each bot. With `--replay <file>` the replay goes there instead, and the game's directory is removed when the game ends, unless a bot left a file in its own.
 
 ```bash
 target/release/bitbath replay runs/<game>/replay.bbr --text

@@ -6,7 +6,7 @@ use bitbath_engine::mapgen::GENERATOR_VERSION;
 use bitbath_engine::rules::Constants;
 use bitbath_engine::{Game, Outcome, ENGINE_VERSION, PROTOCOL_VERSION};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Debug annotations kept per turn (SPEC §8).
@@ -238,7 +238,26 @@ pub fn play(mut game: Game, opts: &Options) -> Result<Finished, String> {
         "stderr": final_stderr,
     });
     replay.write(&result)?;
+    remove_if_unused(&opts.run_dir);
     Ok(Finished { outcome, result })
+}
+
+/// Removes a game's directory when the game left nothing in it: no replay,
+/// and no file in either bot's working directory. A game whose replay goes
+/// elsewhere would otherwise leave an empty directory behind every time.
+/// `remove_dir` takes only an empty directory, so nothing a bot wrote is lost.
+fn remove_if_unused(run_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(run_dir) else {
+        return;
+    };
+    let inside: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    let empty = |dir: &PathBuf| std::fs::read_dir(dir).is_ok_and(|mut files| files.next().is_none());
+    if inside.iter().all(empty) {
+        for dir in &inside {
+            let _ = std::fs::remove_dir(dir);
+        }
+        let _ = std::fs::remove_dir(run_dir);
+    }
 }
 
 /// Sends both init messages at once and waits for `READY` (SPEC §6.2).
@@ -482,4 +501,36 @@ fn print_status(game: &Game, opts: &Options) {
         }
     };
     println!("round {:>3} | {} | {}", game.round, side(1), side(2));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_game_that_leaves_nothing_leaves_no_directory() {
+        let root = std::env::temp_dir().join(format!("bitbath-unused-{}", std::process::id()));
+        let game = |name: &str| {
+            let dir = root.join(name);
+            for bot in ["p1", "p2"] {
+                std::fs::create_dir_all(dir.join(bot)).unwrap();
+            }
+            dir
+        };
+        // Its replay went elsewhere, and neither bot wrote a file.
+        let unused = game("unused");
+        remove_if_unused(&unused);
+        assert!(!unused.exists());
+        // A replay keeps the directory as it is, the working directories too.
+        let played = game("played");
+        std::fs::write(played.join("replay.bbr"), "{}").unwrap();
+        remove_if_unused(&played);
+        assert!(played.join("p1").is_dir() && played.join("p2").is_dir());
+        // So does a file that a bot wrote.
+        let noted = game("noted");
+        std::fs::write(noted.join("p2").join("notes.txt"), "x").unwrap();
+        remove_if_unused(&noted);
+        assert!(noted.join("p1").is_dir() && noted.join("p2").join("notes.txt").is_file());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
