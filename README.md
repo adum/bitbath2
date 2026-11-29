@@ -33,6 +33,7 @@ Then open `web/play.html` in a browser and choose a replay file, or drop one on 
 
 - **Space** plays or pauses.
 - **← / →** step through orders.
+- **All orders**, in the side panel, lists the turn's orders as the bot sent them. Hover over one to read it in plain words, with what came of it.
 - **↑ / ↓** jump between turns.
 - **Scroll** to zoom, and **drag** to pan.
 

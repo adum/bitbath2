@@ -1253,6 +1253,105 @@
     return SUMMARY_ROWS.map((label) => [label, out[label] || "–"]);
   }
 
+  /** The six directions in words, in the order of `DIRS`: east is to the right, and r grows down the map. */
+  const DIR_WORDS = ["east", "northeast", "northwest", "west", "southwest", "southeast"];
+
+  /** A move's path in words, as "east ×2, northeast". @param {string} dirs */
+  function pathWords(dirs) {
+    /** @type {[string, number][]} */
+    const runs = [];
+    for (const ch of dirs) {
+      const word = DIR_WORDS[Number(ch)] || "?";
+      const last = runs[runs.length - 1];
+      if (last && last[0] === word) last[1]++;
+      else runs.push([word, 1]);
+    }
+    return runs.map(([word, n]) => (n > 1 ? word + " ×" + n : word)).join(", ") || "nowhere";
+  }
+
+  /**
+   * Says each order of a turn in plain words, with what came of it on a
+   * second line: the tooltips of the orders list. Follows the units from
+   * where they were when the turn started, as turnMarks does, so it reads
+   * the same wherever in the turn the viewer stands.
+   * @param {any} turn @param {number} ti @returns {string[]}
+   */
+  function orderWords(turn, ti) {
+    const start = v.replay.turnStart[ti] + 1;
+    const base = v.base.ti === ti ? v.base.state : v.engine.seek(start);
+    /** @type {Map<number, {type: string, at: number[], aboard: boolean}>} */
+    const units = new Map();
+    for (const u of base.units) units.set(u[0], { type: u[2], at: [u[3], u[4]], aboard: !!u[12] });
+    const unit = (/** @type {number} */ id) => {
+      const u = units.get(id);
+      return (u && v.info.units[u.type] ? v.info.units[u.type].name : "unit") + " " + id;
+    };
+    const hex = (/** @type {number[]} */ h) => "(" + h[0] + "," + h[1] + ")";
+    const capital = (/** @type {string} */ s) => s.charAt(0).toUpperCase() + s.slice(1);
+    /** The city or site a unit stands on, as "city 3", and which of the two it is. */
+    const place = (/** @type {number} */ id) => {
+      const u = units.get(id);
+      if (!u) return null;
+      const here = (/** @type {number[]} */ c) => c[0] === u.at[0] && c[1] === u.at[1];
+      const city = v.info.cities.findIndex(here);
+      if (city >= 0) return { kind: "city", name: "city " + city };
+      const site = (v.info.sites || []).findIndex(here);
+      return site >= 0 ? { kind: "site", name: "site " + site } : null;
+    };
+    return (turn.orders || []).map((/** @type {string} */ o, /** @type {number} */ j) => {
+      const t = String(o).trim().split(/\s+/);
+      const result = v.info.results[start + j] || "";
+      const res = result.split(/\s+/);
+      const ok = res[0] === "OK";
+      const id = Number(t[1]);
+      let order = "";
+      let outcome = "";
+      if (t[0] === "M") {
+        order = "Move " + unit(id) + ": " + pathWords(t[2] || "") + ".";
+        const u = units.get(id);
+        if (ok || res[0] === "PART") {
+          const end = [Number(res[1]), Number(res[2])];
+          if (u) u.at = end;
+          const ground = v.info.terrain[(v.info.rows[end[1]] || "")[end[0] + Math.floor(end[1] / 2)]];
+          // A land unit that ends on water has boarded a transport there (STRATEGIC.md §6).
+          const boarded = !!u && !hasFlag(u.type, "naval") && !!ground && !ground.move_cost;
+          if (!ok) outcome = "Stopped at " + hex(end) + " by " + (res[3] === "ambush" ? "an ambush" : "an enemy's zone of control") + ".";
+          else if (boarded) outcome = "Boarded a transport at " + hex(end) + ".";
+          else if (u && u.aboard) outcome = "Landed at " + hex(end) + ".";
+          else outcome = "Reached " + hex(end) + ", with " + count(Number(res[3]), "movement point") + " left.";
+          if (u && ok) u.aboard = boarded;
+        }
+      } else if (t[0] === "A") {
+        const target = Number(t[2]);
+        const foe = units.get(target);
+        order = "Attack " + unit(target) + (foe ? " at " + hex(foe.at) : "") + " with " + unit(id) + ".";
+        const left = (/** @type {number} */ who, /** @type {string} */ hp) => unit(who) + (hp === "0" ? " is destroyed" : " has " + hp + " HP left");
+        if (ok) outcome = capital(left(target, res[1])) + "; " + left(id, res[2]) + ".";
+      } else if (t[0] === "C") {
+        const p = place(id);
+        order = "Capture " + (p ? p.name : "the city it stands on") + " with " + unit(id) + ".";
+        if (ok) outcome = res[1] === "captured" ? "The city changed hands." : "Capture at " + res[1] + " of " + res[2] + ".";
+      } else if (t[0] === "B") {
+        const type = v.info.units[t[2]];
+        const city = v.info.cities[id];
+        order = "Build " + (type ? type.name : "'" + (t[2] || "") + "'") + " at city " + t[1] + (city ? " " + hex(city) : "") + ".";
+        if (ok) {
+          outcome = "It is unit " + res[1] + ".";
+          if (city) units.set(Number(res[1]), { type: t[2], at: [city[0], city[1]], aboard: false });
+        }
+      } else if (t[0] === "L" || t[0] === "U") {
+        const p = place(id);
+        const goods = !p ? "cargo" : p.kind === "site" ? "wheat" : "bread";
+        if (t[0] === "U") order = "Unload " + (t[2] || "everything") + " from " + unit(id) + (p ? " into " + p.name : "") + ".";
+        else if (t[2]) order = "Load " + t[2] + " " + goods + (p ? " from " + p.name : "") + " onto " + unit(id) + ".";
+        else order = "Load " + unit(id) + " with " + goods + (p ? " from " + p.name : "") + ", as much as fits.";
+        if (ok) outcome = "It now carries " + res[1] + " wheat and " + res[2] + " bread; " + (p ? p.name : "the place") + " has " + res[3] + (p && p.kind === "site" && t[0] === "L" ? " wheat left." : " bread.");
+      }
+      if (res[0] === "ERR") outcome = "Rejected: " + (res.slice(2).join(" ") || res[1] || "no reason given");
+      return [order, outcome].filter(Boolean).join("\n") || result;
+    });
+  }
+
   function updateSide() {
     const st = v.state;
     const ti = v.pos > 0 ? v.replay.stepTurn[v.pos - 1] : -1;
@@ -1334,11 +1433,12 @@
         const list = turn.orders || [];
         let rejected = 0;
         orders.replaceChildren();
+        const words = orderWords(turn, ti);
         list.forEach((/** @type {string} */ o, /** @type {number} */ j) => {
           const result = v.info.results[first + j] || "";
           if (result.startsWith("ERR")) rejected++;
           const row = el("div", o + "  → " + result, result.startsWith("ERR") ? "err" : "");
-          row.title = result;
+          row.title = words[j];
           if (!fog) row.onclick = () => setPos(first + j + 1);
           orders.append(row);
         });
