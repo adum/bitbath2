@@ -17,7 +17,7 @@ from unittest import mock
 from bench import arena, kit, signin, tracks
 from bench.arena import chosen_names, reference_files, sealed_entries
 from bench.harnesses import (AGY_ACCOUNT_HOSTS, GOOGLE_TOKENS, Harness, activity, error_message, failure_kind,
-                             usage_records)
+                             load_keys, usage_records)
 from bench.process import run_process, scrub
 from bench.run import (FIRST, FIX, STANDING, bot_name, check_command, contents_hash, credentials_for, duration,
                        history, idle, practice_command, sitting_note, sitting_seconds, status, summary, task)
@@ -206,6 +206,57 @@ class Harnesses(unittest.TestCase):
         failed = json.dumps({"event": "result", "result": {"status": "ERROR", "error": "API key not valid."}})
         self.assertEqual(failure_kind(failed, "", 0), "configuration")
         self.assertEqual(error_message(failed), "API key not valid.")
+
+    def test_opencode(self):
+        harness = Harness("opencode", "openrouter/deepseek/deepseek-v4-pro", "high")
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}):
+            env = harness.environment()
+        config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
+        self.assertEqual(env["OPENROUTER_API_KEY"], "k")
+        self.assertEqual((config["permission"]["*"], config["permission"]["bash"]), ("deny", "allow"))
+        self.assertNotIn("webfetch", config["permission"])
+        # The model is named, which adds it where OpenCode's own list is older than it.
+        self.assertEqual(config["provider"], {"openrouter": {"models": {"deepseek/deepseek-v4-pro": {}}}})
+        new, old = harness.command("p", version="1.19.6")[0], harness.command("p", version="1.15.10")[0]
+        self.assertEqual(new[-4:], ["--auto", "--variant", "high", "p"])
+        self.assertEqual(old[-4:], ["--dangerously-skip-permissions", "--variant", "high", "p"])
+        part = lambda kind, **fields: {"type": kind, "part": fields}
+        events = [
+            part("step_start", id="p1"),
+            part("tool_use", id="p2", tool="bash", state={"status": "completed", "input": {"command": "ls  bots"}}),
+            part("tool_use", id="p3", tool="read", state={"status": "completed", "input": {"filePath": "a"}}),
+            part("tool_use", id="p4", tool="edit", state={"status": "completed", "input": {"filePath": "a"}}),
+            part("tool_use", id="p4", tool="edit", state={"status": "completed", "input": {"filePath": "a"}}),
+            part("text", id="p5", text="Reading\nthe kit."),
+            part("step_finish", id="p6", reason="stop", cost=0.5,
+                 tokens={"total": 9, "input": 5, "output": 4, "reasoning": 0, "cache": {"write": 0, "read": 2}}),
+        ]
+        text = "".join(json.dumps(event) + chr(10) for event in events)
+        self.assertEqual(activity(text), {"commands": 1, "edits": 1, "command": "ls bots", "said": "Reading the kit."})
+        self.assertEqual(usage_records(text), [{"total": 9, "input": 5, "output": 4, "reasoning": 0,
+                                                "cache": {"write": 0, "read": 2}, "cost": 0.5}])
+        self.assertIsNone(failure_kind(text, "", 0))
+        error = lambda **data: json.dumps({"type": "error", "error": {"name": "APIError", "data": data}})
+        refused = error(message="Missing Authentication header", statusCode=401, isRetryable=False)
+        self.assertEqual((failure_kind(refused, "", 1), error_message(refused)),
+                         ("configuration", "Missing Authentication header"))
+        self.assertEqual(failure_kind(error(message="Provider is busy", statusCode=529, isRetryable=True), "", 1),
+                         "transient")
+
+    def test_keys_come_from_the_keys_file_where_the_environment_has_none(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ):
+            path = Path(directory) / "keys.env"
+            path.write_text("# mine\nOPENROUTER_API_KEY = 'or-key'\nexport XAI_API_KEY=x-key\nPATH=/elsewhere\n"
+                            "OPENAI_API_KEY=file\n# DEEPSEEK_API_KEY=off\nnot a line\n", encoding="utf-8")
+            os.environ["OPENAI_API_KEY"] = "env"
+            for name in ("OPENROUTER_API_KEY", "XAI_API_KEY", "DEEPSEEK_API_KEY"):
+                os.environ.pop(name, None)
+            before = os.environ.get("PATH")
+            self.assertEqual(load_keys(path), (["OPENROUTER_API_KEY", "XAI_API_KEY"], ["PATH"]))
+            self.assertEqual([os.environ.get(name) for name in ("OPENROUTER_API_KEY", "XAI_API_KEY", "OPENAI_API_KEY",
+                                                                "DEEPSEEK_API_KEY", "PATH")],
+                             ["or-key", "x-key", "env", None, before])
+            self.assertEqual(load_keys(Path(directory) / "none"), ([], []))
 
     def test_antigravity_on_an_account(self):
         harness = Harness("agy", "gemini-4-carbon-high", account=True)

@@ -233,7 +233,9 @@ A track is one game to build a bot for. Each has a directory in [bench/tracks/](
 
 ### Building a bot
 
-`run` starts a container from the image and lets one model work in it, through `--harness claude`, `codex`, `opencode`, or `agy`. It needs the provider's key in the environment, such as `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
+`run` starts a container from the image and lets one model work in it, through `--harness claude`, `codex`, `opencode`, or `agy`. It needs the provider's key, such as `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, in the environment or in `~/.bitbath/keys.env`, which holds a line of `NAME=value` for each key. The environment wins where both have one.
+
+`opencode` takes its model as `provider/model`, such as `openrouter/deepseek/deepseek-v4-pro`, for the providers that `bench/harnesses.py` lists hosts for. OpenCode only takes models from a list that is as old as it is, so the harness names the model in its settings, which adds one that is newer.
 
 `agy` is Google's Antigravity CLI. It takes a model slug such as `gemini-4-carbon-high`, where the last word is the reasoning effort, and it runs on `GEMINI_API_KEY` or on a Google account's sign-in. A hook that the model can't change limits it to reading and writing files and running commands, which keeps out its web search and browser tools.
 

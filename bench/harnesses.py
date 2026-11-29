@@ -6,6 +6,7 @@ import json
 import os
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 from .sandbox import BenchmarkError
 
@@ -22,6 +23,35 @@ PROVIDERS = {
     "mistral": (["api.mistral.ai"], ["MISTRAL_API_KEY"]),
 }
 HARNESSES = ("claude", "codex", "opencode", "agy")
+# A provider's key can be kept in this file, a line of NAME=value each, for
+# when the environment doesn't hold it.
+KEYS_FILE = Path.home() / ".bitbath" / "keys.env"
+
+
+def load_keys(path=KEYS_FILE):
+    """Takes the providers' keys that the environment doesn't hold from the
+    keys file. Only the names a harness reads are taken, so the file sets
+    nothing else. Returns the names taken, and the names it has that no
+    harness reads."""
+    known = {name for _, names in PROVIDERS.values() for name in names}
+    taken, unknown = [], []
+    try:
+        lines = Path(path).read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return taken, unknown
+    except UnicodeError:
+        raise BenchmarkError(f"{path} isn't plain text: save it as UTF-8") from None
+    for line in lines:
+        name, equals, value = line.strip().partition("=")
+        name, value = name.removeprefix("export ").strip(), value.strip().strip("\"'")
+        if not equals or not name or name.startswith("#"):
+            continue
+        if name not in known:
+            unknown.append(name)
+        elif value and not os.environ.get(name):
+            os.environ[name] = value
+            taken.append(name)
+    return taken, unknown
 
 # Antigravity can also run on a Google account in place of a Gemini API key
 # (bench/signin.py). These are the hosts it then needs: its own service,
@@ -154,16 +184,21 @@ class Harness:
             env.update(CLAUDE_CODE_SUBPROCESS_ENV_SCRUB="1", CLAUDE_CODE_MAX_OUTPUT_TOKENS="128000",
                        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
         if self.name == "opencode":
+            provider, model = self.model.split("/", 1)
             env.update(
                 OPENCODE_CONFIG_CONTENT=json.dumps({
                     "$schema": "https://opencode.ai/config.json", "share": "disabled",
-                    "autoupdate": False, "plugin": [], "mcp": {}, "instructions": [],
+                    "autoupdate": False, "formatter": False, "plugin": [], "mcp": {}, "instructions": [],
                     "permission": {"*": "deny", "read": "allow", "edit": "allow",
                                    "bash": "allow", "glob": "allow", "grep": "allow",
                                    "list": "allow", "external_directory": "deny"},
+                    # OpenCode takes only models it has a list of, which is as old as it is and
+                    # can't be renewed in here. Naming the model adds it to the list if it is newer.
+                    "provider": {provider: {"models": {model: {}}}},
                 }),
                 OPENCODE_DISABLE_AUTOUPDATE="true", OPENCODE_AUTO_SHARE="false",
-                OPENCODE_DISABLE_MODELS_FETCH="true", OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX="65536",
+                OPENCODE_DISABLE_MODELS_FETCH="true", OPENCODE_DISABLE_LSP_DOWNLOAD="true",
+                OPENCODE_DISABLE_TERMINAL_TITLE="true", OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX="65536",
             )
         return env
 
@@ -244,15 +279,13 @@ class Harness:
             if self.effort:
                 args += ["--effort", self.effort]
             return args, json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
-        match = re.search(r"(?:^|\s)v?(\d+)\.", version or "")
-        v2 = bool(match and int(match.group(1)) >= 2)
-        model = self.model
-        if v2 and self.effort and "#" not in model:
-            model += "#" + self.effort
-        args = ["opencode", "run", "--pure", "--format", "json", "--model", model,
+        # OpenCode renamed this flag after 1.15, which older images hold. 1.19 has the new name.
+        match = re.search(r"(\d+)\.(\d+)", version or "")
+        old = bool(match and (int(match.group(1)), int(match.group(2))) < (1, 19))
+        args = ["opencode", "run", "--pure", "--format", "json", "--model", self.model,
                 "--agent", "build", "--dir", "/workspace",
-                "--auto" if v2 else "--dangerously-skip-permissions"]
-        if self.effort and not v2:
+                "--dangerously-skip-permissions" if old else "--auto"]
+        if self.effort:
             args += ["--variant", self.effort]
         # OpenCode takes its prompt as an argument, not on stdin.
         return args + [prompt], None
@@ -264,11 +297,15 @@ PERMANENT_ERRORS = (
     "does not support this model", "insufficient_quota", "permission denied",
     "cannot be used for codex", "codex_byok_restricted",
     "api key not valid", "api_key_invalid", "authentication required",
+    # OpenCode reports a provider's answer with its status: a key that is refused.
+    "missing authentication", "no auth credentials", '"statuscode": 401', '"statuscode": 403',
 )
 TRANSIENT_ERRORS = (
     "rate limit", "rate_limit", "too many requests", "429", "502", "503", "504",
     "overloaded", "connection reset", "connection refused", "temporarily unavailable",
     "failed to fetch", "transport error", "connection error", "request timeout",
+    # OpenCode says itself whether an error is worth another try.
+    '"isretryable": true',
 )
 
 
@@ -326,7 +363,8 @@ def error_message(stdout):
                         break
                     found = inner
                 else:
-                    found = found.get("message") or found.get("error")
+                    # OpenCode keeps the message one level down, in the error's data.
+                    found = found.get("message") or found.get("error") or found.get("data")
             if found:
                 message = str(found)
         elif isinstance(event, dict) and agy_failed(event):
@@ -337,8 +375,8 @@ def error_message(stdout):
 def activity(stdout):
     """What a session has done so far, from its events: how many commands it
     ran and files it changed, its latest command, and the latest thing the
-    model said. Reads the events of Claude Code, Codex, and Antigravity;
-    others count nothing."""
+    model said. Reads the events of Claude Code, Codex, Antigravity, and
+    OpenCode."""
     seen = {"commands": 0, "edits": 0, "command": "", "said": ""}
     steps, speech = set(), {}
 
@@ -388,6 +426,19 @@ def activity(stdout):
                 seen["edits"] += 1
             elif item.get("type") == "agent_message" and event["type"] == "item.completed":
                 seen["said"] = one_line(item.get("text", ""))
+        elif event.get("type") in {"tool_use", "text"} and isinstance(event.get("part"), dict):  # OpenCode
+            part = event["part"]
+            if event["type"] == "text":
+                if str(part.get("text") or "").strip():
+                    seen["said"] = one_line(part["text"])
+            elif part.get("id") not in steps:
+                steps.add(part.get("id"))
+                given = (part.get("state") or {}).get("input") or {}
+                if part.get("tool") == "bash":
+                    seen["commands"] += 1
+                    seen["command"] = one_line(given.get("command", ""))
+                elif part.get("tool") in {"edit", "write", "multiedit", "patch", "apply_patch"}:
+                    seen["edits"] += 1
     return seen
 
 
@@ -412,4 +463,8 @@ def usage_records(stdout):
         message = event.get("message")
         if isinstance(message, dict) and isinstance(message.get("usage"), dict):
             records.append(message["usage"])
+        # OpenCode: each step's tokens, and what the step cost.
+        part = event.get("part")
+        if event.get("type") == "step_finish" and isinstance(part, dict) and isinstance(part.get("tokens"), dict):
+            records.append({**part["tokens"], "cost": part.get("cost")})
     return records

@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 from . import kit, tracks
-from .harnesses import HARNESSES
+from .harnesses import HARNESSES, KEYS_FILE, load_keys
 from .sandbox import ROOT, BenchmarkError
 
 
@@ -176,6 +176,12 @@ def main():
 
     args = parser.parse_args()
     try:
+        if args.command in ("run", "resume"):
+            taken, unknown = load_keys()
+            if taken:
+                print(f"From {KEYS_FILE}: {', '.join(taken)}")
+            if unknown:
+                print(f"{KEYS_FILE} names {', '.join(unknown)}, which no harness reads")
         args.run(args)
     except BenchmarkError as e:
         sys.exit(f"error: {e}")

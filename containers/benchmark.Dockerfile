@@ -9,7 +9,7 @@ FROM node:24-bookworm-slim
 
 ARG CODEX_VERSION=0.162.1
 ARG CLAUDE_VERSION=2.1.325
-ARG OPENCODE_VERSION=1.15.10
+ARG OPENCODE_VERSION=1.19.6
 ARG RUST_VERSION=1.99.1
 
 # bubblewrap and socat are for Claude's own subprocess sandbox.
