@@ -2138,7 +2138,22 @@
       const bots = players.length === 2 && players.every((/** @type {any} */ p) => p.command && p.command !== "a person in the browser");
       redo.hidden = !(v.canRedo && bots && !v.play);
       if (redo.hidden) $("redo-status").textContent = "";
+      // What Redo will run, arguments included: an argument can make every redo the same game.
+      $("redo-commands").textContent = redo.hidden ? ""
+        : players.map((/** @type {any} */ p, /** @type {number} */ i) => "P" + (i + 1) + ": " + asTyped(p.command)).join(" · ");
     }
+  }
+
+  /**
+   * A recorded command as it would be typed: quotes stay only around the
+   * words that need them, so `python "bots/a.py" "--x"` reads `python bots/a.py --x`.
+   * @param {string} command
+   */
+  function asTyped(command) {
+    return (command.match(/"[^"]*"|\S+/g) || []).map((word) => {
+      const bare = word.replace(/^"([^"]*)"$/, "$1");
+      return bare && !/\s/.test(bare) ? bare : word;
+    }).join(" ");
   }
 
   /**
