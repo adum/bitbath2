@@ -3,6 +3,7 @@
     python -m unittest bench.test_bench
 """
 
+import contextlib
 import hashlib
 import io
 import json
@@ -15,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from bench import arena, kit, signin, tracks
-from bench.arena import chosen_names, reference_files, sealed_entries
+from bench.arena import chosen_names, clear_seasons, other_seasons, reference_files, sealed_entries
 from bench.harnesses import (AGY_ACCOUNT_HOSTS, GOOGLE_TOKENS, Harness, activity, error_message, failure_kind,
                              load_keys, usage_records)
 from bench.process import run_process, scrub
@@ -136,6 +137,52 @@ class Arena(unittest.TestCase):
         for option in ("e3", "e3=", "=x", "e3=a b", "e3=" + "x" * 33):
             with self.assertRaises(BenchmarkError, msg=option):
                 chosen_names([option], season)
+
+    def test_an_arena_keeps_only_its_own_season(self):
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as elsewhere, \
+                mock.patch.object(arena, "SEASONS", Path(directory)):
+            home, outside = Path(directory), Path(elsewhere)
+            for season in (home / "islets-1", home / "micro-5", home / "trial", outside):
+                (season / "games" / "seed1").mkdir(parents=True)
+                (season / "games" / "seed1" / "replay.bbr").write_bytes(b"replay")
+                (season / "arena.json").write_text("{}", encoding="utf-8")
+            # What isn't a season stays: a directory with no arena.json, a
+            # file, and a link to a season that is kept somewhere else.
+            (home / "notes").mkdir()
+            (home / "notes" / "kept.txt").write_text("kept", encoding="utf-8")
+            (home / "kept.txt").write_text("kept", encoding="utf-8")
+            try:
+                os.symlink(outside, home / "linked", target_is_directory=True)
+            except OSError:
+                # Windows makes a junction for anyone, and a symlink only for some.
+                import _winapi
+                _winapi.CreateJunction(str(outside), str(home / "linked"))
+            try:
+                keep = home / "islets-1"
+                self.assertEqual([season.name for season in other_seasons(keep)], ["micro-5", "trial"])
+                # A season that is new, with nothing on disk yet, has all of them as the others.
+                self.assertEqual(len(other_seasons(home / "islets-2")), 3)
+                # One that can't be deleted whole keeps its arena.json, so the next arena deletes it.
+                said = io.StringIO()
+                with mock.patch.object(arena.shutil, "rmtree", side_effect=PermissionError("in use")), \
+                        contextlib.redirect_stdout(said):
+                    self.assertEqual(clear_seasons(keep), [])
+                self.assertIn("Couldn't delete the season micro-5", said.getvalue())
+                self.assertTrue((home / "micro-5" / "arena.json").is_file())
+                self.assertEqual(clear_seasons(keep), ["micro-5", "trial"])
+                self.assertEqual(sorted(path.name for path in home.iterdir()),
+                                 ["islets-1", "kept.txt", "linked", "notes"])
+                for kept in (keep, outside):
+                    self.assertTrue((kept / "arena.json").is_file())
+                    self.assertTrue((kept / "games" / "seed1" / "replay.bbr").is_file())
+                self.assertTrue((home / "notes" / "kept.txt").is_file())
+                self.assertEqual(clear_seasons(keep), [])
+                # A season is itself under any spelling the file system takes for it.
+                if (home / "ISLETS-1").exists():
+                    self.assertEqual(other_seasons(home / "ISLETS-1"), [])
+            finally:
+                link = home / "linked"
+                os.unlink(link) if os.path.islink(link) else os.rmdir(link)
 
 
 class Harnesses(unittest.TestCase):

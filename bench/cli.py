@@ -164,6 +164,9 @@ def main():
     p.add_argument("--name", action="append", default=[], metavar="ID=NAME",
                    help="play this entry under another name than its own, as when two entries have one name; "
                         "repeatable, and a season remembers it")
+    p.add_argument("--keep-seasons", action="store_true",
+                   help="leave the other seasons under arena/ as they are, as for a trial in a season of its own "
+                        "(default: delete them once this one has finished)")
     p.add_argument("--no-references", action="store_true", help="leave the reference bots out")
     p.add_argument("--allow-other-kits", action="store_true",
                    help="also play entries that were built from another kit than the image's")

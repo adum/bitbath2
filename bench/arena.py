@@ -4,6 +4,7 @@ there, so no bot can read another's code, working files, or the replays."""
 
 import hashlib
 import json
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -137,6 +138,41 @@ def download(container, season):
         extract_archive(path.read_bytes(), season, limit=MAX_RESULTS_BYTES)
 
 
+def other_seasons(season):
+    """The seasons under arena/ other than `season`: the directories there
+    that hold an arena.json. A link to somewhere else isn't one, so deleting
+    them never reaches outside arena/."""
+    home = SEASONS.resolve()
+    return [manifest.parent for manifest in sorted(SEASONS.glob("*/arena.json"))
+            if manifest.parent.resolve() == home / manifest.parent.name
+            and not (season.exists() and manifest.parent.samefile(season))]
+
+
+def delete_season(directory):
+    """Deletes a season, its arena.json last: if the deleting stops part of
+    the way, what is left is still a season, and the next arena deletes it."""
+    for path in sorted(directory.iterdir(), key=lambda item: item.name == "arena.json"):
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    directory.rmdir()
+
+
+def clear_seasons(keep):
+    """Deletes every season but `keep`, and returns the names of those that
+    are gone. One that can't be deleted is named, and the rest still go."""
+    gone = []
+    for directory in other_seasons(keep):
+        try:
+            delete_season(directory)
+        except OSError as e:
+            print(f"Couldn't delete the season {directory.name}: {e}", flush=True)
+        else:
+            gone.append(directory.name)
+    return gone
+
+
 def arena(args):
     """Plays the tournament, or the games of it that the season doesn't have yet."""
     track = tracks.load(args.track)
@@ -177,6 +213,10 @@ def arena(args):
             raise BenchmarkError(f"'{name}' isn't the bot that season '{season.name}' has games for: "
                                  "start a new --season, or give the entry another name with --name ID=NAME")
     season.mkdir(parents=True, exist_ok=True)
+    doomed = [] if args.keep_seasons else [directory.name for directory in other_seasons(season)]
+    if doomed:
+        print(f"When it finishes, this arena deletes the other seasons in {SEASONS}: {', '.join(doomed)}. "
+              "--keep-seasons leaves them.", flush=True)
 
     failed = {}
     with docker:
@@ -231,5 +271,9 @@ def arena(args):
             # Whatever was played is kept, so the next run continues from it.
             download(container, season)
     refresh_leaderboard(ROOT)
+    if not args.keep_seasons:
+        gone = clear_seasons(season)
+        if gone:
+            print(f"Deleted the other seasons: {', '.join(gone)}", flush=True)
     print(f"Results: {season}")
     return season
