@@ -1420,6 +1420,8 @@
       mix.append(box);
       const mixRow = document.createElement("tr");
       mixRow.append(mix);
+      // The player whose turn it is has both rows shaded, as one block.
+      if (st.player === p && turn) row.className = mixRow.className = "turn";
       table.append(row, mixRow);
     }
     const lead = fog ? cityStanding(cities) : standing(army, cities);

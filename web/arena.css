@@ -198,6 +198,11 @@ body { margin: 0; }
   .players td:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 140px; }
   .players td.mix { color: var(--muted); font-size: 12px; padding: 0 4px 6px 20px; white-space: normal; max-width: none; }
   .players td.mix div { height: 2.8em; overflow: hidden; }
+  /* Whose turn it is: that player's two rows, shaded as one rounded block. */
+  .players tr.turn td { background: color-mix(in srgb, var(--text) 8%, transparent); }
+  .players tr.turn td:first-child { border-top-left-radius: 6px; }
+  .players tr.turn td:last-child { border-top-right-radius: 6px; }
+  .players tr.turn td.mix { border-radius: 0 0 6px 6px; }
   #standing, #summary { font-size: 13px; }
   #standing { margin: 6px 0 0; height: 2.8em; overflow: hidden; }
   #summary { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; }
