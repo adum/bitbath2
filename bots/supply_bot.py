@@ -53,6 +53,11 @@ FEED_GROUP = 6
 # plus what its stockpile would feed for STOCK_TURNS turns.
 FED_SHARE = 1.0
 STOCK_TURNS = 100
+# The bread a ration costs in the presets the bread amounts above were set
+# for. Those that are food, KEEP and REFILL, and the naval bot's, scale with
+# what a ration costs in the game: two fifths of them on Islets, where a
+# ration costs 2.
+FOOD_PRICE = 5
 
 
 class SupplyBot(vb.VanguardBot):
@@ -63,15 +68,22 @@ class SupplyBot(vb.VanguardBot):
     def on_init(self):
         super().on_init()
         self.supply = self.rules.supply
+        self.food = 1.0     # what a ration costs, as a share of FOOD_PRICE
         if not self.supply:
             return
         c = self.rules.constants
         self.ration_max, self.ration_cost, self.cargo_max = c["ration_max"], c["ration_cost"], c["cargo_max"]
+        self.food = self.ration_cost / FOOD_PRICE
+        self.refill = self.food_bread(REFILL)
         self.wagon = next((code for code, t in self.types.items() if t.carry), None)
         self.site_field = {sid: self.distance_field([h], blocked=set()) for sid, h, *_ in self.map.sites}
         self.jobs = {}      # wagon id -> ("haul", site id) or ("feed", None)
         self.busy = set()   # units the supply plans move this turn
         self.food_field = {}
+
+    def food_bread(self, amount):
+        """A bread amount set for rations at FOOD_PRICE, at what they cost here."""
+        return max(1, round(amount * self.food))
 
     # Vanguard's phases, with the supply plans around them.
 
@@ -228,7 +240,7 @@ class SupplyBot(vb.VanguardBot):
             job = self.jobs.get(w.id)
             if job and job[0] == "haul" and (job[1] in site_ids or w.wheat):
                 hauled[job[1]] = hauled.get(job[1], 0) + 1
-            elif job and (job[0] == "haul" or w.bread < REFILL):
+            elif job and (job[0] == "haul" or w.bread < self.refill):
                 self.jobs.pop(w.id)
         # Free wagons take the sites nobody hauls from, then feed the army.
         feeders = sum(1 for w in wagons if self.jobs.get(w.id, ("", 0))[0] == "feed")
@@ -345,10 +357,10 @@ class SupplyBot(vb.VanguardBot):
         bread, reloading at a city when it runs low."""
         s = self.state
         hungry = self.hungry_units()
-        if w.bread < REFILL:
+        if w.bread < self.refill:
             if not hungry:
                 return
-            city = self.nearest_city(w, need=REFILL * 2)
+            city = self.nearest_city(w, need=self.refill * 2)
             if city is None:
                 return
             self.enter(w, city)
@@ -386,7 +398,7 @@ class SupplyBot(vb.VanguardBot):
     def keep(self, city):
         """Bread a city holds back from building and from wagons, to feed the
         units around it."""
-        return KEEP
+        return self.food_bread(KEEP)
 
     def build_all(self):
         if not self.supply:

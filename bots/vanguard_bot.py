@@ -73,8 +73,8 @@ EARLY_ARMY = 6
 NEUTRAL_VALUE = 1.0
 ENEMY_VALUE = 0.2
 OWN_VALUE = 1.0
-# Strength sent to an undefended neutral city: two infantry take it at once.
-NEUTRAL_FORCE = 200
+# An undefended neutral city is sent the strength that takes it at once: the
+# rules' capture_points, two infantry at the default 200.
 # Marching: what one enemy unit able to strike a hex next turn costs, in
 # move points of progress toward the goal.
 RISK = 12
@@ -584,7 +584,7 @@ class VanguardBot(bb.Bot):
                 if threat or c.capturer not in (0, me):
                     goals[c.id] = (OWN_VALUE, 1.2 * threat + 50)
             elif c.owner == 0:
-                goals[c.id] = (NEUTRAL_VALUE, NEUTRAL_FORCE + threat)
+                goals[c.id] = (NEUTRAL_VALUE, self.rules.capture_points + threat)
             else:
                 goals[c.id] = (ENEMY_VALUE, 300 + 1.5 * threat)
         # Units with nothing better to do all march on one enemy city, the

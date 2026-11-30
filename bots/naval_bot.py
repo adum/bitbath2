@@ -70,6 +70,10 @@ SHIP_MEMORY = 20
 # An invasion goes nowhere the enemy strength is more than this many times
 # what the convoy carries.
 ODDS = 1.5
+# The bread amounts PORT_KEEP, SHIP_BREAD, PORT_STOCK, STOCK_FROM, GUARD_BREAD,
+# and CREW_BREAD are mostly food. They're for rations at the supply bot's
+# FOOD_PRICE, and the bot scales them to what a ration costs in the game.
+#
 # A port keeps this much more bread for each ship near it, and ships dock
 # where there's at least this much to eat.
 PORT_KEEP = 150
@@ -127,6 +131,8 @@ class NavalBot(sb.SupplyBot):
             return
         m, c = self.map, self.rules.constants
         self.passengers_max = c.get("passengers_max", 0)
+        self.port_keep, self.ship_bread, self.crew_bread, self.guard_bread, self.port_stock, self.stock_from = (
+            self.food_bread(x) for x in (PORT_KEEP, SHIP_BREAD, CREW_BREAD, GUARD_BREAD, PORT_STOCK, STOCK_FROM))
         self.transport = next((code for code, t in self.types.items() if t.transport), None)
         self.galley = next((code for code, t in self.types.items()
                             if t.naval and not t.transport and any(self.rules.damage[code].values())), None)
@@ -220,7 +226,7 @@ class NavalBot(sb.SupplyBot):
         if not self.naval or need > 0 or city is None:
             return city
         far = self.city_field[city.id].get(w.hex, 1 << 30) + PORT_DETOUR
-        ports = [c for c in self.ports() if self.port_seas[c.id] & self.useful and c.bread < PORT_STOCK
+        ports = [c for c in self.ports() if self.port_seas[c.id] & self.useful and c.bread < self.port_stock
                  and c.hex not in self.enemy_hex and not any(n in self.enemy_hex for n in bb.neighbors(c.hex))
                  and self.city_field[c.id].get(w.hex, 1 << 30) <= far]
         return min(ports, key=lambda c: (self.city_field[c.id][w.hex], c.id)) if ports else city
@@ -247,7 +253,7 @@ class NavalBot(sb.SupplyBot):
         if self.naval and self.crew_short:
             s = self.state
             stock = sum(c.bread for c in s.my_cities()) + sum(u.bread for u in s.my_units())
-            fed = max(fed, len(s.my_units()) + min(self.crew_short, stock // CREW_BREAD))
+            fed = max(fed, len(s.my_units()) + min(self.crew_short, stock // self.crew_bread))
         return fed
 
     def income(self):
@@ -283,11 +289,11 @@ class NavalBot(sb.SupplyBot):
         s = self.state
         self.stock = {w: c for w, c in self.stock.items()
                       if w in s.units and s.cities[c].owner == self.player and not self.blockaded(s.cities[c])}
-        needy = [c for c in self.ports() if self.port_seas[c.id] & self.useful and c.bread < PORT_STOCK
+        needy = [c for c in self.ports() if self.port_seas[c.id] & self.useful and c.bread < self.port_stock
                  and c.id not in self.stock.values() and not self.blockaded(c)]
         for port in needy:
             rich = [c for c in s.my_cities()
-                    if c.bread - self.keep(c) >= STOCK_FROM and self.land.get(c.hex) == self.land.get(port.hex)]
+                    if c.bread - self.keep(c) >= self.stock_from and self.land.get(c.hex) == self.land.get(port.hex)]
             if not rich:
                 continue
             wagons = [w for w in s.my_units() if self.types[w.type].carry and not w.fresh and w.id not in self.stock
@@ -310,7 +316,7 @@ class NavalBot(sb.SupplyBot):
                     del self.stock[wid]     # done: a new job next turn
                 continue
             rich = [c for c in s.my_cities()
-                    if c.bread - self.keep(c) >= STOCK_FROM and self.land.get(c.hex) == self.land.get(w.hex)]
+                    if c.bread - self.keep(c) >= self.stock_from and self.land.get(c.hex) == self.land.get(w.hex)]
             if not rich:
                 del self.stock[wid]
                 continue
@@ -333,7 +339,7 @@ class NavalBot(sb.SupplyBot):
         if self.naval and self.port_seas[city.id]:
             ships = sum(1 for u in self.state.my_units()
                         if self.types[u.type].naval and bb.distance(u.hex, city.hex) <= 3)
-            keep += PORT_KEEP * ships
+            keep += self.port_keep * ships
         return keep
 
     def hungry_units(self):
@@ -535,7 +541,7 @@ class NavalBot(sb.SupplyBot):
         where it heals and eats."""
         sea = self.sea.get(ship.hex)
         ports = self.ports(sea)
-        fed = [c for c in ports if c.bread >= 2 * PORT_KEEP] or ports
+        fed = [c for c in ports if c.bread >= 2 * self.port_keep] or ports
         goals = [n for c in fed for n in self.port_water_of(c, sea)]
         if goals and ship.hex not in goals:
             self.sail(ship, self.sea_field(goals), self.danger())
@@ -647,7 +653,7 @@ class NavalBot(sb.SupplyBot):
                     self.dock(t, v, move=not t.fresh)
             if v["phase"] == "ready":
                 port = s.cities[v["port"]] if v["port"] is not None else None
-                hungry = t.rations < self.voyage_rations(t) and (port is None or port.bread < PORT_KEEP)
+                hungry = t.rations < self.voyage_rations(t) and (port is None or port.bread < self.port_keep)
                 if aboard and (v["waited"] > CONVOY_WAIT + 4 or hungry) and not t.fresh:
                     # Waiting has cost too much food: everyone back ashore,
                     # where the cities feed them, and try again later.
@@ -715,13 +721,13 @@ class NavalBot(sb.SupplyBot):
         ports = self.ports(sea)
         if not ports:
             return False
-        if v["port"] is None or v["port"] not in {c.id for c in ports} or s.cities[v["port"]].bread < PORT_KEEP:
+        if v["port"] is None or v["port"] not in {c.id for c in ports} or s.cities[v["port"]].bread < self.port_keep:
             if t.rations < self.ration_max // 3:
                 # Hungry: the port with the most bread.
                 v["port"] = max(ports, key=lambda c: (c.bread, -c.id)).id
             else:
                 # The nearest port with plenty of bread, else the nearest.
-                v["port"] = min(ports, key=lambda c: (c.bread < 2 * PORT_KEEP,
+                v["port"] = min(ports, key=lambda c: (c.bread < 2 * self.port_keep,
                                                       self.sea_field(self.port_water_of(c, sea)).get(t.hex, 1 << 30),
                                                       c.id)).id
         port = s.cities[v["port"]]
@@ -1105,7 +1111,7 @@ class NavalBot(sb.SupplyBot):
             return 0
         guards = sum(1 for u in self.state.my_units() if self.land.get(u.hex) == isle and not u.carrier
                      and not self.types[u.type].carry and not self.types[u.type].naval)
-        return min(self.cargo_max // 2, GUARD_BREAD * guards)
+        return min(self.cargo_max // 2, self.guard_bread * guards)
 
     def take_bread(self, w, port):
         """Loads the bread a hauler in port should take out, if the port can
@@ -1317,7 +1323,7 @@ class NavalBot(sb.SupplyBot):
         stocked = sum(c.bread for c in self.ports() if self.port_seas[c.id] & useful)
         want_t = 0
         if useful:
-            want_t = min(MAX_TRANSPORTS, max(1, -(-idle // max(1, self.passengers_max))), 1 + stocked // SHIP_BREAD)
+            want_t = min(MAX_TRANSPORTS, max(1, -(-idle // max(1, self.passengers_max))), 1 + stocked // self.ship_bread)
         # Each landmass only ferries can haul from wants a ferry of its own.
         want_t = min(MAX_TRANSPORTS, want_t + len(isles))
         want_g = min(MAX_GALLEYS, (want_t + 1) // 2 + (seen + 1) // 2) if self.galley and warlike else 0
@@ -1329,7 +1335,7 @@ class NavalBot(sb.SupplyBot):
         # live on the bread stocked in their ports too. Otherwise a player
         # that has taken all of a small island fills it with the army its
         # income feeds, and never builds a ship.
-        room = self.units_fed() - len(s.my_units()) + stocked // SHIP_BREAD
+        room = self.units_fed() - len(s.my_units()) + stocked // self.ship_bread
         near = {c.id: sum(1 for u in s.my_units() if not self.types[u.type].naval and bb.distance(u.hex, c.hex) <= 8)
                 for c in self.ports()}
         for c in sorted(self.ports(), key=lambda c: (-near[c.id], c.id)):
@@ -1339,7 +1345,7 @@ class NavalBot(sb.SupplyBot):
             if c.built or c.hex in self.enemy_hex or launch is None or self.blockaded(c):
                 continue
             sea = self.sea.get(launch)
-            budget = c.bread - sb.KEEP
+            budget = c.bread - self.food_bread(sb.KEEP)
             code = None
             if have_t < want_t and sea in useful and budget >= self.types[self.transport].cost:
                 code = self.transport

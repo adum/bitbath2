@@ -494,6 +494,13 @@ Then, with the sides swapped on each map:
 
 **The Islets ladder under the new rules**, later on 2026-11-30: every pair of the seven on 20 maps, both ways round, 840 games. Trident 2004, Breakwater 1879, Armada 1686, Brigantine 1306, the naval bot 1000, Forager 451, the supply bot −317. The supply bot lost all 240 of its games, Forager now among them, where the supply bot had won 30 of 40 against it on army value. The naval bot beat Forager 39–1, won 1 of its 40 games against Breakwater and 5 against Brigantine, and none against Armada or Trident. No bot sent an invalid order, and 36 games reached round 300. The benchmark's own 20 maps (seeds 1001 to 1020) gave the same order, and the Islets track's prompt and kit README now quote their results.
 
+**The kit's bots under Islets' rules**, later on 2026-11-30. Two things in them assumed the old numbers, and now come from the rules:
+
+- **Captures.** Vanguard sent two infantry's worth to a neutral city, and Forager two capturers to each city, which took it in one turn at 200 points. Both now send the rules' `capture_points` worth: two infantry at 200, three at 250.
+- **Food.** The bread the supply bot, the naval bot, and Forager hold back to feed units was set for rations at 5 bread: a city's reserve, a feeding wagon's refill, a port's reserve for each ship, the stockpiles that pay for extra crews and ships, and the guards' bread. It now scales with `ration_cost`, so on Islets it's two fifths as much.
+
+Under every other preset the bots play move for move as before. On Islets, the updated and old bots played each other and the top three, every pair on 8 maps both ways round, 880 games. Brigantine, which is built on the naval bot, won 108 of its 160 games where its old version won 98, and beat it 11–5. The naval bot won 67 where its old version won 66, beat it 10–6, and held 300 bread at round 40 where it had held 442. Forager was level with its old version: 44 wins to 45, and 8–8 between them. The supply bot, which builds no ships, lost all 16 games against its old version on army value at round 300, since it now spends the bread its old version banked. Against the other bots it did as before.
+
 ### Work
 
 Done in phase 1:

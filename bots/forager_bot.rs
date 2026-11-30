@@ -51,8 +51,10 @@ const MARGIN_MS: u128 = 120;
 // Scouts raid sites in supply games; without supply they'd only be weak fighters.
 const MIX: [(char, f64); 5] = [('I', 0.40), ('P', 0.20), ('K', 0.15), ('A', 0.10), ('S', 0.15)];
 const MIX_NO_SUPPLY: [(char, f64); 5] = [('I', 0.45), ('P', 0.20), ('K', 0.20), ('A', 0.15), ('S', 0.0)];
-// Bread a city keeps back to feed the units around it.
+// Bread a city keeps back to feed the units around it, where a ration costs
+// FOOD_PRICE bread. Where rations cost less, it keeps less (keep()).
 const KEEP: i64 = 50;
+const FOOD_PRICE: i64 = 5;
 // Its army is what its bread income feeds, plus what its stockpile would
 // feed for this many turns.
 const STOCK_TURNS: f64 = 100.0;
@@ -298,6 +300,26 @@ impl Bot {
 
     fn rule(&self, key: &str) -> i64 {
         *self.c.get(key).unwrap_or(&0)
+    }
+
+    /// Bread a city keeps back to feed the units around it: KEEP, scaled to
+    /// what a ration costs, so two fifths of it on Islets, at 2 bread.
+    fn keep(&self) -> i64 {
+        match self.rule("ration_cost") {
+            0 => KEEP,
+            cost => (KEEP * cost / FOOD_PRICE).max(1),
+        }
+    }
+
+    /// How many full-health capturers take a city in one turn: two at the
+    /// default 200 capture points, three at Islets' 250.
+    fn capture_party(&self) -> usize {
+        let hp = self.types.iter().filter(|t| t.capture).map(|t| t.max_hp as i64).max().unwrap_or(100).max(1);
+        let points = match self.rule("capture_points") {
+            0 => 200,
+            p => p,
+        };
+        ((points + hp - 1) / hp).max(1) as usize
     }
 
     fn init(&mut self) {
@@ -1074,7 +1096,8 @@ impl Bot {
         if stocker.is_some_and(|x| x != id) {
             return false;
         }
-        let spare = |c: &Place| c.stock - KEEP;
+        let keep = self.keep();
+        let spare = |c: &Place| c.stock - keep;
         let source = (0..self.cities.len())
             .filter(|&c| c != port && self.cities[c].owner == me && self.land[self.cities[c].at] == l)
             .filter(|&c| spare(&self.cities[c]) >= 100 && !self.enemy[self.cities[c].at])
@@ -1106,7 +1129,7 @@ impl Bot {
             self.enter_city(w, c);
             if self.units[w].at == self.cities[c].at {
                 let room = self.rule("cargo_max") - self.units[w].wheat - self.units[w].bread;
-                let spare = self.cities[c].stock - 2 * KEEP;
+                let spare = self.cities[c].stock - 2 * self.keep();
                 self.carry('L', w, Some(room.min(spare)));
             }
             return;
@@ -1130,7 +1153,7 @@ impl Bot {
     fn nearest_city(&self, at: usize, need: i64) -> Option<usize> {
         (0..self.cities.len())
             .filter(|&c| {
-                self.cities[c].owner == self.me && !self.enemy[self.cities[c].at] && self.cities[c].stock - KEEP >= need
+                self.cities[c].owner == self.me && !self.enemy[self.cities[c].at] && self.cities[c].stock - self.keep() >= need
             })
             .min_by_key(|&c| (self.city_field[c][at], c))
     }
@@ -1255,10 +1278,12 @@ impl Bot {
         }
     }
 
-    /// Capturers go for the nearest city no other unit is after, two to a
-    /// city; everyone else marches on the nearest enemy city.
+    /// Capturers go for the nearest city no other unit is after, as many to a
+    /// city as take it in one turn (capture_party); everyone else marches on
+    /// the nearest enemy city.
     fn spread(&mut self) {
         let me = self.me;
+        let party = self.capture_party();
         let mut plans: Vec<(i32, usize, usize)> = Vec::new();
         for u in 0..self.units.len() {
             if !self.ready(u) || self.units[u].busy || !self.types[self.units[u].ty].capture {
@@ -1279,7 +1304,7 @@ impl Bot {
                 continue;
             }
             let n = sent.entry(k).or_insert(0);
-            if *n >= 2 {
+            if *n >= party {
                 continue;
             }
             *n += 1;
@@ -1606,7 +1631,7 @@ impl Bot {
             let mut goals: Vec<usize> = Vec::new();
             if hungry {
                 for c in 0..self.cities.len() {
-                    if self.cities[c].owner == me && self.cities[c].stock >= KEEP {
+                    if self.cities[c].owner == me && self.cities[c].stock >= self.keep() {
                         goals.extend(self.port_water(c, sea));
                     }
                 }
@@ -2138,7 +2163,7 @@ impl Bot {
         }
         let need = self.guard_need(w, isle) - self.units[w].bread;
         let room = self.rule("cargo_max") - self.units[w].wheat - self.units[w].bread;
-        let amount = need.min(self.cities[c].stock - KEEP).min(room);
+        let amount = need.min(self.cities[c].stock - self.keep()).min(room);
         if amount >= 50 {
             self.carry('L', w, Some(amount));
         }
@@ -2155,7 +2180,7 @@ impl Bot {
                 continue;
             }
             let need = self.guard_need(w, s.isle) - self.units[w].bread;
-            if self.units[w].wheat > 0 || (need >= 50 && self.cities[port].stock - KEEP >= 50) {
+            if self.units[w].wheat > 0 || (need >= 50 && self.cities[port].stock - self.keep() >= 50) {
                 if self.units[w].at != port_at {
                     let f = self.city_field[port].clone();
                     self.walk(w, &f, true);
@@ -2440,7 +2465,7 @@ impl Bot {
                 continue;
             }
             let budget = if self.supply {
-                self.cities[c].stock - KEEP
+                self.cities[c].stock - self.keep()
             } else {
                 self.gold
             };
@@ -2574,7 +2599,7 @@ impl Bot {
                 self.cities[p].owner == me
                     && self.land[self.cities[p].at] == l
                     && self.ship_wanted(p, i64::MAX, count).is_some()
-                    && self.ship_wanted(p, self.cities[p].stock - KEEP, count).is_none()
+                    && self.ship_wanted(p, self.cities[p].stock - self.keep(), count).is_none()
             })
     }
 
