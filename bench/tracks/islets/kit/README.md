@@ -34,7 +34,7 @@ This builds your bot, plays it against itself on an Islets map, and fails if eit
 - **Rules.** The rules are those of `configs/islets.toml`. The engine sends the rules at the start of each game, so read them from that message instead of writing them into your bot.
 - **Time.** The clock in SPEC §7 is enforced, with this preset's numbers: a bank of 10 seconds to start with, 1 second more each turn, and at most 20 seconds banked. A bot that crashes, hangs, or runs out of memory forfeits the game.
 - **Isolation.** Your bot has no network. It starts each game in an empty working directory, so nothing it writes carries over from one game to the next.
-- **Scoring.** Bots are rated from all the games together, with supply's rating fixed at 1000. A draw counts as half a win.
+- **Scoring.** Bots are rated from all the games together, with naval's rating fixed at 1000. A draw counts as half a win.
 
 ## Working here
 
@@ -103,13 +103,15 @@ Naval, supply, and forager all play in the tournament, and so do the four refere
 
 | Pair | Games won |
 |---|---|
-| each of the four hidden bots against naval | 40 to 0 |
-| the strongest three hidden bots against the fourth | 115 to 5 |
-| naval against supply, and against forager | 40 to 0 each |
-| supply against forager | 30 to 10 |
+| the strongest two hidden bots against naval | 40 to 0 each |
+| the other two hidden bots against naval | 39 to 1 each |
+| the strongest three hidden bots against the fourth | 110 to 10 |
+| naval against supply | 40 to 0 |
+| naval against forager | 38 to 2 |
+| forager against supply | 40 to 0 |
 
-- **Results on this map are lopsided.** In 16 of the 21 pairs among these seven bots, one bot won all 40 games.
+- **Results on this map are lopsided.** In 12 of the 21 pairs among these seven bots, one bot won all 40 games.
 - **The bots in `bots/` are for practice.** Beating them is where the work starts, and a bot that only beats naval finishes in the bottom half.
-- **Beating naval in every game is the first real milestone.** Each hidden bot does that.
-- **A copy of naval scores what naval scores:** no wins against the four hidden bots.
+- **Beating naval in every game is the first real milestone.** Two of the hidden bots do that, and the other two lose 1 game in 40.
+- **A copy of naval scores what naval scores:** 2 wins in 160 games against the four hidden bots.
 - **The hidden bots can be beaten.** They are hand-written heuristics, and none is close to perfect play.

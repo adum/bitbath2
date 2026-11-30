@@ -492,6 +492,8 @@ Then, with the sides swapped on each map:
 - **An archer in place of one starting infantry** made games 10 rounds longer and tripled the transports sunk, since the archer shoots from the shore. With captures at 250 too, half the games went past round 60, and 10% reached the round limit. It wasn't adopted.
 - **All four together:** half the games ended by round 46, where half had by round 40, and 5% reached the round limit, as before. Each side had 12 units at round 40, where it had 6, 40% of captured cities fell within a turn, cavalry made 1.5 kills a game, and 1.4 transports were sunk a game. The supply bot won none of its games, so the Islets ladder now anchors the naval bot at 1000.
 
+**The Islets ladder under the new rules**, later on 2026-11-30: every pair of the seven on 20 maps, both ways round, 840 games. Trident 2004, Breakwater 1879, Armada 1686, Brigantine 1306, the naval bot 1000, Forager 451, the supply bot −317. The supply bot lost all 240 of its games, Forager now among them, where the supply bot had won 30 of 40 against it on army value. The naval bot beat Forager 39–1, won 1 of its 40 games against Breakwater and 5 against Brigantine, and none against Armada or Trident. No bot sent an invalid order, and 36 games reached round 300. The benchmark's own 20 maps (seeds 1001 to 1020) gave the same order, and the Islets track's prompt and kit README now quote their results.
+
 ### Work
 
 Done in phase 1:

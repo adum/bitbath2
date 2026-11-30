@@ -201,78 +201,78 @@
       "rules": "strategic",
       "map": "islets",
       "config": {
-        "configs/islets.toml": "3098ba2c2256f862abfd1bf74f0e0b24f56ebb48aac28094eb060b6b75d71973"
+        "configs/islets.toml": "fd503a91b38fe560dc888d7968b2ca0049ececfa66b9a6010b295f21eb18501e"
       },
       "from": "bitbath tournament",
-      "date": "2026-11-27",
-      "commit": "ca66808",
+      "date": "2026-11-30",
+      "commit": "d8f6bc8",
       "seeds": "1-20",
       "games": 840,
       "anchor": {
-        "bot": "supply",
+        "bot": "naval",
         "rating": 1000.0
       },
-      "field": ["trident", "armada", "breakwater", "brigantine", "naval", "supply", "forager"],
+      "field": ["trident", "breakwater", "armada", "brigantine", "naval", "forager", "supply"],
       "ratings": {
         "trident": {
-          "rating": 2950.7,
-          "interval": [2819.8, 3134.4],
+          "rating": 2003.7,
+          "interval": [1837.5, 2232.1],
           "games": 240,
           "wins": 221,
           "draws": 0,
           "losses": 19,
           "forfeits": 0,
           "invalid_pct": 0.0,
-          "avg_think_ms": 22.7,
-          "max_think_ms": 117,
+          "avg_think_ms": 70.5,
+          "max_think_ms": 265,
           "source": {
             "bots/trident_bot.py": "1edcbb6bf125fd6ba4b67eccb72c240c611ca3ee05335ffd42cccc6c44fb9abf",
             "kits/python/bitbath.py": "fafcb4e7ebaf237fa0073dc6b3fcf62cdccbc7fb2245707fe85ff466b3e061e4"
           }
         },
-        "armada": {
-          "rating": 2788.6,
-          "interval": [2646.9, 2972.5],
-          "games": 240,
-          "wins": 195,
-          "draws": 0,
-          "losses": 45,
-          "forfeits": 0,
-          "invalid_pct": 0.0,
-          "avg_think_ms": 17.2,
-          "max_think_ms": 61,
-          "source": {
-            "bots/armada_bot.py": "c847b2b5d2a32b2f1a5772f745712bb6585e04e812c5b46db4e68dab21bf8a9a",
-            "kits/python/bitbath.py": "fafcb4e7ebaf237fa0073dc6b3fcf62cdccbc7fb2245707fe85ff466b3e061e4"
-          }
-        },
         "breakwater": {
-          "rating": 2688.3,
-          "interval": [2564.1, 2843.5],
+          "rating": 1879.1,
+          "interval": [1723.2, 2086.5],
           "games": 240,
-          "wins": 178,
+          "wins": 202,
           "draws": 0,
-          "losses": 62,
+          "losses": 38,
           "forfeits": 0,
           "invalid_pct": 0.0,
-          "avg_think_ms": 6.6,
-          "max_think_ms": 51,
+          "avg_think_ms": 10.5,
+          "max_think_ms": 76,
           "source": {
             "bots/breakwater_bot.py": "e63afdc0293b8eea1e83fc3e27d20076c347fbd019131a1f0c0dc350a480fb30",
             "kits/python/bitbath.py": "fafcb4e7ebaf237fa0073dc6b3fcf62cdccbc7fb2245707fe85ff466b3e061e4"
           }
         },
-        "brigantine": {
-          "rating": 2302.0,
-          "interval": [2198.9, 2392.9],
+        "armada": {
+          "rating": 1685.8,
+          "interval": [1557.9, 1881.8],
           "games": 240,
-          "wins": 126,
+          "wins": 171,
           "draws": 0,
-          "losses": 114,
+          "losses": 69,
           "forfeits": 0,
           "invalid_pct": 0.0,
-          "avg_think_ms": 8.1,
-          "max_think_ms": 31,
+          "avg_think_ms": 21.8,
+          "max_think_ms": 92,
+          "source": {
+            "bots/armada_bot.py": "c847b2b5d2a32b2f1a5772f745712bb6585e04e812c5b46db4e68dab21bf8a9a",
+            "kits/python/bitbath.py": "fafcb4e7ebaf237fa0073dc6b3fcf62cdccbc7fb2245707fe85ff466b3e061e4"
+          }
+        },
+        "brigantine": {
+          "rating": 1305.8,
+          "interval": [1194.8, 1456.5],
+          "games": 240,
+          "wins": 120,
+          "draws": 0,
+          "losses": 120,
+          "forfeits": 0,
+          "invalid_pct": 0.0,
+          "avg_think_ms": 11.4,
+          "max_think_ms": 44,
           "source": {
             "bots/brigantine_bot.py": "c7ad73978d2a1028ef9249afb67007fccf910e1576d1116b4e1e9821d0d9359d",
             "bots/naval_bot.py": "eee57da410e49e347d0e40931827cc08f0de5f62d9d41a591f85827560527f1f",
@@ -282,16 +282,16 @@
           }
         },
         "naval": {
-          "rating": 1696.1,
-          "interval": [1613.1, 1767.2],
+          "rating": 1000.0,
+          "interval": [1000.0, 1000.0],
           "games": 240,
-          "wins": 80,
+          "wins": 85,
           "draws": 0,
-          "losses": 160,
+          "losses": 155,
           "forfeits": 0,
           "invalid_pct": 0.0,
-          "avg_think_ms": 6.9,
-          "max_think_ms": 36,
+          "avg_think_ms": 10.5,
+          "max_think_ms": 52,
           "source": {
             "bots/naval_bot.py": "eee57da410e49e347d0e40931827cc08f0de5f62d9d41a591f85827560527f1f",
             "bots/supply_bot.py": "5d90e96c14aff0f0675a9b325fdf22a2337c5bdaf8b99de305f1098d3e1cdbf6",
@@ -299,36 +299,36 @@
             "kits/python/bitbath.py": "fafcb4e7ebaf237fa0073dc6b3fcf62cdccbc7fb2245707fe85ff466b3e061e4"
           }
         },
-        "supply": {
-          "rating": 1000.0,
-          "interval": [1000.0, 1000.0],
+        "forager": {
+          "rating": 451.2,
+          "interval": [289.1, 603.2],
           "games": 240,
-          "wins": 30,
+          "wins": 41,
           "draws": 0,
-          "losses": 210,
+          "losses": 199,
           "forfeits": 0,
           "invalid_pct": 0.0,
-          "avg_think_ms": 4.0,
-          "max_think_ms": 13,
+          "avg_think_ms": 0.2,
+          "max_think_ms": 6,
+          "source": {
+            "bots/forager_bot.rs": "bf829f807fdde1b8bb93cd69066f3a119be79a1d875cf605d8ff7808f8eb64ed"
+          }
+        },
+        "supply": {
+          "rating": -316.7,
+          "interval": [-491.1, -156.4],
+          "games": 240,
+          "wins": 0,
+          "draws": 0,
+          "losses": 240,
+          "forfeits": 0,
+          "invalid_pct": 0.0,
+          "avg_think_ms": 6.9,
+          "max_think_ms": 39,
           "source": {
             "bots/supply_bot.py": "5d90e96c14aff0f0675a9b325fdf22a2337c5bdaf8b99de305f1098d3e1cdbf6",
             "bots/vanguard_bot.py": "c74ad3a0e1c0a95957869702dfcbe95aa5dd1c0360ba34636ea91f243e806976",
             "kits/python/bitbath.py": "fafcb4e7ebaf237fa0073dc6b3fcf62cdccbc7fb2245707fe85ff466b3e061e4"
-          }
-        },
-        "forager": {
-          "rating": 814.7,
-          "interval": [576.6, 968.9],
-          "games": 240,
-          "wins": 10,
-          "draws": 0,
-          "losses": 230,
-          "forfeits": 0,
-          "invalid_pct": 0.0,
-          "avg_think_ms": 0.0,
-          "max_think_ms": 2,
-          "source": {
-            "bots/forager_bot.rs": "bf829f807fdde1b8bb93cd69066f3a119be79a1d875cf605d8ff7808f8eb64ed"
           }
         }
       }
