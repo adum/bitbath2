@@ -691,7 +691,7 @@
     if (!at || !hasFlag(u[2], "carry")) return;
     const [wheat, bread] = [u[9] || 0, u[10] || 0];
     const [x, y, rad] = at;
-    const width = Math.max(2, rad * 0.22);
+    const width = Math.max(1.5, rad * 0.11);
     const r = rad * 1.13 + width / 2;
     // Where the rules give no limit, whatever it carries counts as full.
     const most = Math.max(cargoMax(), wheat + bread, 1);
@@ -706,7 +706,7 @@
     // Dimmed with the rest of a unit whose turn is over.
     ctx.globalAlpha = u[1] === v.state.player && u[7] & 1 ? 0.55 : 1;
     // The track is a little wider than what fills it, which gives the colors a dark edge on pale ground.
-    stretch(0, 1, "rgba(0,0,0,.5)", width + Math.max(1.5, rad * 0.1));
+    stretch(0, 1, "rgba(0,0,0,.5)", width + Math.max(1, rad * 0.06));
     if (wheat) stretch(0, wheat / most, WHEAT, width);
     if (bread) stretch(wheat / most, (wheat + bread) / most, BREAD, width);
     ctx.globalAlpha = 1;
