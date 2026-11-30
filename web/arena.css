@@ -65,6 +65,13 @@ body { margin: 0; }
   }
   #transport, #settings { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; }
   #transport { grid-area: transport; gap: 6px; }
+  /* The icons are drawn as lines, and only Play and Pause are filled in, so
+     no step looks like Play turned round. */
+  #transport button { display: inline-flex; align-items: center; justify-content: center; padding: 5px 8px; }
+  #transport svg { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  #transport svg .solid { fill: currentColor; stroke-width: 1; }
+  #play .pause, #play.playing .go { display: none; }
+  #play.playing .pause { display: block; }
   #settings { grid-area: settings; }
   #army-legend {
     grid-area: legend; justify-self: end; display: flex; flex-wrap: wrap; justify-content: flex-end;

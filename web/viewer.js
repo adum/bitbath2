@@ -2038,7 +2038,7 @@
   function stop() {
     v.playing = false;
     clearTimeout(v.timer);
-    $("play").textContent = "▶";
+    $("play").classList.remove("playing");
     draw();
   }
 
@@ -2134,7 +2134,7 @@
     if (v.playing) return stop();
     if (v.pos >= v.steps) setPos(0);
     v.playing = true;
-    $("play").textContent = "⏸";
+    $("play").classList.add("playing");
     tick();
   }
 
@@ -2378,6 +2378,17 @@
     draw();
   };
 
+  // A menu chosen from with the mouse gives the keyboard back to the replay,
+  // so the arrows up and down step through turns again, not through the menu.
+  // Chosen from with the keyboard, it keeps the focus it was given.
+  for (const id of ["speed", "view"]) {
+    const menu = $(id);
+    let byMouse = false;
+    menu.addEventListener("pointerdown", () => (byMouse = true));
+    menu.addEventListener("keydown", () => (byMouse = false));
+    menu.addEventListener("change", () => byMouse && menu.blur());
+  }
+
   $("rules-button").onclick = () => $("rules").showModal();
   // A click on the backdrop lands on the dialog itself, since its content fills it.
   $("rules").addEventListener("click", (/** @type {MouseEvent} */ e) => {
@@ -2389,7 +2400,13 @@
     // With nothing focused, a key goes to the body. That happens whenever the
     // button just clicked is redrawn away, so those keys are the board's too.
     const here = target === document.body || target === document.documentElement || $("arena").contains(target);
-    if (!v.replay || !here || target.matches("input, select") || document.querySelector("dialog[open]")) return;
+    if (!v.replay || !here || document.querySelector("dialog[open]")) return;
+    // A box to type in keeps every key. A menu keeps the keys it is chosen
+    // from with, but not the arrows left and right, which it has no need of.
+    // A slider or a checkbox keeps none of the replay's keys: on the turn
+    // slider the arrows step through orders, as they do everywhere else.
+    if (target.matches("textarea, input:not([type=range], [type=checkbox])")) return;
+    if (target.matches("select") && !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
     if (target.closest("button, label, summary, a") && ["Tab", "Enter", " "].includes(e.key)) return;
     // A game being played stays at its latest step, and has its own keys.
     if (fogged()) return v.play.key(e);

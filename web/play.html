@@ -80,13 +80,14 @@
     <div id="chart-tip"></div>
   </div>
   <div id="transport">
-    <button id="first" title="Start (Home)">⏮</button>
-    <button id="prev-turn" title="Previous turn (↑ or Shift+←)">⏪</button>
-    <button id="prev" title="Previous order (←)">◀</button>
-    <button id="play" title="Play or pause (Space)">▶</button>
-    <button id="next" title="Next order (→)">▶|</button>
-    <button id="next-turn" title="Next turn (↓ or Shift+→)">⏩</button>
-    <button id="last" title="End (End)">⏭</button>
+    <!-- One arrow steps an order, two a turn, and an arrow at a bar goes to the end. Only Play is solid. -->
+    <button id="first" title="Start (Home)" aria-label="Start"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4v8M12 4 8 8l4 4"/></svg></button>
+    <button id="prev-turn" title="Previous turn (↑ or Shift+←)" aria-label="Previous turn"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4 4 8l4 4M13 4 9 8l4 4"/></svg></button>
+    <button id="prev" title="Previous order (←)" aria-label="Previous order"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 4 6 8l4 4"/></svg></button>
+    <button id="play" title="Play or pause (Space)" aria-label="Play or pause"><svg class="go" viewBox="0 0 16 16" aria-hidden="true"><path class="solid" d="M5 3.5v9L12.5 8z"/></svg><svg class="pause" viewBox="0 0 16 16" aria-hidden="true"><path class="solid" d="M4.5 3.5h2v9h-2zM9.5 3.5h2v9h-2z"/></svg></button>
+    <button id="next" title="Next order (→)" aria-label="Next order"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg></button>
+    <button id="next-turn" title="Next turn (↓ or Shift+→)" aria-label="Next turn"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 4 4 4-4 4M8 4l4 4-4 4"/></svg></button>
+    <button id="last" title="End (End)" aria-label="End"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 4 4-4 4M12 4v8"/></svg></button>
   </div>
   <input type="range" id="slider" min="0" max="0" value="0" aria-label="Turn">
   <div id="settings">

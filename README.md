@@ -32,7 +32,7 @@ python scripts/build_web.py
 Then open `web/play.html` in a browser and choose a replay file, or drop one on the page. To open replays by URL instead, serve the repository with `python scripts/serve.py` and open `http://localhost:8000/web/play.html?replay=/runs/<game>/replay.bbr`. After rebuilding the viewer, reload the page; the viewer warns when a replay doesn't play back the way it was recorded, which usually means the viewer is out of date. In the viewer:
 
 - **Space** plays or pauses.
-- **← / →** step through orders.
+- **← / →** step through orders, also when the turn slider or a menu has the focus.
 - **All orders**, in the side panel, lists the turn's orders as the bot sent them. Hover over one to read it in plain words, with what came of it.
 - **↑ / ↓** jump between turns.
 - **Scroll** to zoom, and **drag** to pan.
