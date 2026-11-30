@@ -48,11 +48,16 @@ class TridentBot(bb.Bot):
         self.passengers_max = c.get("passengers_max", 4)
         self.ration_max = c.get("ration_max", 60)
         self.ration_cost = c.get("ration_cost", 5)
+        self.eat_base = c.get("eat_base", 1)
+        self.eat_move = c.get("eat_move", 1)
+        self.eat_attack = c.get("eat_attack", 1)
+        self.start_bread = c.get("start_bread", 300)
         self.city_bread = c.get("city_bread", 10)
+        self.capture_points = self.rules.capture_points
         self.fortify_pct = c.get("fortify_pct", 0)
         self.round_limit = c.get("round_limit", 5000)
 
-        # Dynamically identify unit roles from rules.
+        # Dynamically identify unit roles and stats from RULE / UNITTYPE lines.
         self.wagon_code = next((k for k, t in self.types.items() if t.carry), None)
         self.transport_code = next((k for k, t in self.types.items() if t.transport), None)
         self.galley_code = next(
@@ -73,6 +78,35 @@ class TridentBot(bb.Bot):
         cavs = [k for k, t in self.types.items()
                 if not t.naval and not t.carry and not t.capture and t.zoc and t.range_max == 1]
         self.cav_code = max(cavs, key=lambda k: self.types[k].move) if cavs else None
+
+        self.inf_max_hp = self.types[self.inf_code].max_hp
+        self.inf_cost = self.types[self.inf_code].cost
+        self.pike_cost = self.types[self.pike_code].cost
+        self.cav_cost = self.types[self.cav_code].cost if self.cav_code else 9999
+        self.archer_cost = self.types[self.archer_code].cost if self.archer_code else 9999
+        self.w_cost = self.types[self.wagon_code].cost if self.wagon_code else 100
+        self.w_move = self.types[self.wagon_code].move if self.wagon_code else 4
+        self.t_cost = self.types[self.transport_code].cost if self.transport_code else 150
+        self.t_move = self.types[self.transport_code].move if self.transport_code else 5
+        self.t_max_hp = self.types[self.transport_code].max_hp if self.transport_code else 100
+        self.g_cost = self.types[self.galley_code].cost if self.galley_code else 200
+        self.g_move = self.types[self.galley_code].move if self.galley_code else 5
+        self.g_range = self.types[self.galley_code].range_max if self.galley_code else 1
+        self.g_strike = self.g_move + self.g_range
+        self.g_vision = self.types[self.galley_code].vision if self.galley_code else 3
+        self.g_max_hp = self.types[self.galley_code].max_hp if self.galley_code else 100
+
+        self.one_turn_caps = max(1, math.ceil(self.capture_points / max(1, self.inf_max_hp)))
+        self.port_cap_turns = max(1, math.ceil(self.capture_points / max(1, 2 * self.inf_max_hp)))
+        self.extra_open_r = self.port_cap_turns - 1
+        self.open_g1_max_round = 4 + self.extra_open_r
+        self.rc_ratio = self.ration_cost / 5.0
+        self.cav_cheap = (
+            self.cav_code is not None
+            and self.cav_cost <= int(self.inf_cost * 1.65)
+        )
+        self.t_outruns_g = self.t_move > self.g_move
+        self._start_caps_checked = False
 
         # Precompute terrain tables.
         self.defense = {}
@@ -254,7 +288,7 @@ class TridentBot(bb.Bot):
                 self.enemies[u.id] = u
                 self.enemy_hex.add(u.hex)
                 self.enemy_types_seen[u.id] = u.type
-                if self.types[u.type].transport and s.round <= 11:
+                if self.types[u.type].transport and s.round <= 11 + self.extra_open_r:
                     pax_rf = s.passengers(u)
                     if (
                         len(pax_rf) >= 3
@@ -701,12 +735,12 @@ class TridentBot(bb.Bot):
             en_home_hexes.append(s.cities[self.enemy_port_cid].hex)
         d_en_home = min((bb.distance(e.hex, h) for h in en_home_hexes), default=99)
         # Armada 2-I (+ W + S) Home-Port Raid: sails past middle toward our Home Port keeping 2 Infantry aboard!
-        if cap_cnt >= 2 and d_home <= 7 and d_home < d_en_home:
+        if cap_cnt >= 2 and d_home <= self.t_move + 1 and d_home < d_en_home:
             return True
         near_home_coast = any(self.land.get(n) == self.home_land for n in bb.disk(e.hex, 2))
         if has_cap and (near_home_coast or (d_home <= 3 and d_home < d_mid)):
             return True
-        if allow_empty_early and d_home <= 3 and d_home < d_mid and s.round <= 11 and self.port_sea_dist <= 21:
+        if allow_empty_early and d_home <= 3 and d_home < d_mid and s.round <= 11 + self.extra_open_r and self.port_sea_dist <= 21:
             return True
         return False
 
@@ -738,11 +772,11 @@ class TridentBot(bb.Bot):
         # Track loaded enemy 2-I Transports spotted near middle early (r<=9) so if one bypasses middle
         # into fog without unloading (Armada RAIDS=True!), we instantly trigger Home-Raid alert!
         vanished_mid_raid = False
-        if s.round <= 10 and mid_sites_a:
+        if s.round <= 10 + self.extra_open_r and mid_sites_a:
             for e in self.enemies.values():
                 if self.types[e.type].transport:
                     cap_e = sum(1 for p in s.passengers(e) if self.types[p.type].capture)
-                    if cap_e >= 2 and min(bb.distance(e.hex, sh) for sh in mid_sites_a) <= 7:
+                    if cap_e >= 2 and min(bb.distance(e.hex, sh) for sh in mid_sites_a) <= self.t_move + 1:
                         prev = self.mid_loaded_t_seen.get(e.id)
                         if (
                             prev is not None
@@ -1011,6 +1045,21 @@ class TridentBot(bb.Bot):
     # Phase 0: Captures & Turn-1 Full-Bread Shuttle to Port
     # ------------------------------------------------------------------
 
+    def _last_city_crisis(self, land_id):
+        """True if we own only 1 city left, it is on land_id, and an enemy capturer is on/near it."""
+        s = self.state
+        my_c = s.my_cities()
+        if len(my_c) != 1:
+            return False
+        lc = my_c[0]
+        if self.land.get(lc.hex) != land_id:
+            return False
+        return any(
+            not e.carrier and self.types[e.type].capture and self.land.get(e.hex) == land_id
+            and (e.hex == lc.hex or bb.distance(e.hex, lc.hex) <= 4)
+            for e in self.enemies.values()
+        )
+
     def capture_in_place(self):
         by_city = {}
         for u in self.state.my_units():
@@ -1023,6 +1072,10 @@ class TridentBot(bb.Bot):
             finishers = [u for u in units if u.hp >= need]
             if finishers:
                 self.capture(min(finishers, key=lambda u: (u.hp, u.id)))
+                continue
+            # If our LAST remaining city on this island is being captured, don't waste turns on a
+            # partial recapture that cannot finish THIS turn — rush to kill the capturer on our last city!
+            if self._last_city_crisis(self.land.get(c.hex)) and sum(u.hp for u in units) < need:
                 continue
             for u in sorted(units, key=lambda u: (-u.hp, u.id)):
                 if c.owner == self.player:
@@ -1069,6 +1122,8 @@ class TridentBot(bb.Bot):
                     if acc >= need:
                         break
             else:
+                if self._last_city_crisis(self.land.get(c.hex)):
+                    continue
                 strength = self.support.get(c.hex, 0) + sum(self.worth(u) for u in group[:room])
                 if self.threat.get(c.hex, 0) > 1.3 * strength:
                     continue
@@ -1100,8 +1155,8 @@ class TridentBot(bb.Bot):
             self.opening_shuttle_done = True
             return
         port = home_ports[0]
-        t_cost = self.types[self.transport_code].cost if self.transport_code else 150
-        g_cost = self.types[self.galley_code].cost if self.galley_code else t_cost
+        t_cost = self.t_cost
+        g_cost = self.g_cost if self.galley_code else t_cost
         galley_open = (self.port_sea_dist <= 21 and bool(self.resource_isles()) and self.galley_code is not None)
         need_open_cost = g_cost if galley_open else t_cost
         if port.owner == self.player and port.bread >= need_open_cost:
@@ -1125,19 +1180,33 @@ class TridentBot(bb.Bot):
         home = s.cities[self.my_home_cid]
         if w.bread > 0:
             reach = self.reachable(w)
-            if port.owner == self.player and not port.built and port.hex in reach:
-                self.make_room(port)
-                reach = self.reachable(w)
-                if port.hex in reach:
-                    self.go(w, reach[port.hex])
-                    if w.hex == port.hex and (w.bread > 0 or w.wheat > 0):
-                        self.unload(w)
-                        self.opening_shuttle_done = True
-                        self.shuttle_wagon = None
-                    return
+            if port.owner == self.player and port.hex in reach:
+                can_unload_now = not port.built
+                if port.built:
+                    # On capture turn (port.built == True), unload immediately if overnight ration drain
+                    # still leaves >= need_open_cost on the next turn (gives W1 a full 1-turn head start
+                    # toward our home wheat site under low ration_cost!).
+                    near_u = [u for u in s.my_units() if not u.carrier and bb.distance(u.hex, port.hex) <= 1]
+                    if w not in near_u:
+                        near_u.append(w)
+                    est_drain = sum(
+                        max(0, self.ration_max - u.rations + self.eat_base + self.eat_move)
+                        for u in near_u
+                    ) * self.ration_cost
+                    if port.bread + w.bread + self.city_bread - est_drain >= need_open_cost + 4:
+                        can_unload_now = True
+                if can_unload_now:
+                    self.make_room(port)
+                    reach = self.reachable(w)
+                    if port.hex in reach:
+                        self.go(w, reach[port.hex])
+                        if w.hex == port.hex and (w.bread > 0 or w.wheat > 0):
+                            self.unload(w)
+                            self.opening_shuttle_done = True
+                            self.shuttle_wagon = None
+                        return
             # Minimize ration drain while carrying starting bread to Port!
-            # Staying clear of troops on r2 preserves ~285-295 bread -> G1 on r3 with ~90 spare bread
-            # so Port can IMMEDIATELY build an emergency 3rd Infantry on r5 if rushed!
+            # Staying clear of troops on r2 preserves maximum bread for our opening ship & home build!
             reach[w.hex] = ""
             stride = max(1, self.types[w.type].move)
             others = [u for u in s.my_units() if u.id != w.id and not u.carrier]
@@ -1150,11 +1219,11 @@ class TridentBot(bb.Bot):
                     continue
                 turns = max(1, (d + stride - 1) // stride)
                 drain = sum(
-                    (self.ration_max - u.rations + 2)
+                    (self.ration_max - u.rations + self.eat_base + self.eat_move)
                     for u in others if bb.distance(h, u.hex) <= 1
                 )
                 # NEVER end a turn adjacent to troops if their ration refill would drop our bread below opening ship cost!
-                proj_left = w.bread - (2 * self.ration_cost) * turns - drain * self.ration_cost
+                proj_left = w.bread - ((self.eat_base + self.eat_move) * self.ration_cost) * turns - drain * self.ration_cost
                 shortfall = 1 if (proj_left < need_open_cost) else 0
                 key = (shortfall, turns, drain, bb.distance(h, port.hex) <= 1, d, len(dirs), h)
                 if best is None or key < best[0]:
@@ -1163,20 +1232,22 @@ class TridentBot(bb.Bot):
                 self.go(w, best[1])
             return
 
-        # Load starting bread for Port to launch r3 G1 (200) on compact Islets (crushing Transport-first
-        # Breakwater v10 & Armada while I1+I2 garrison Home Port!) or r3 T1 (150) on wide Islands,
-        # while leaving enough bread in Home City to build W2 on Round 3-4!
+        # Load starting bread for Port to launch opening G1 on compact Islets or T1 on wide Islands,
+        # while leaving enough bread in Home City to build W2 (or I#3) on Round 3-4!
         if home.owner == self.player and home.bread > 0:
             if w.hex != home.hex:
                 self.enter_city(w, home, danger)
             if w.hex == home.hex and home.bread > 0 and (self.cargo_max - w.wheat - w.bread) > 0:
                 home_sites_exist = any(self.land.get(x.hex) == self.home_land for x in s.sites)
                 if s.round == 1 and home_sites_exist and self.transport_code and self.wagon_code:
-                    w_cost = self.types[self.wagon_code].cost
+                    w_cost = self.w_cost
+                    open_buf = max(12, 5 * self.ration_cost)
+                    # Leave enough in Home City for W2/I#3 once city_bread accrues by Port build turn
+                    home_keep = max(0, w_cost - min(3, 2 + self.extra_open_r) * self.city_bread + 2 * self.ration_cost)
                     if galley_open:
-                        shipment = min(home.bread, max(g_cost + 25, home.bread - 75))
+                        shipment = min(home.bread, max(g_cost + open_buf, home.bread - home_keep))
                     else:
-                        shipment = min(home.bread, max(t_cost + 20, home.bread - w_cost))
+                        shipment = min(home.bread, max(t_cost + max(10, 4 * self.ration_cost), home.bread - w_cost))
                     if 0 < shipment < home.bread:
                         self.load(w, shipment)
                     else:
@@ -1329,7 +1400,7 @@ class TridentBot(bb.Bot):
                     for e in self.enemies.values()
                 )
                 en_t_near_port = my_port_h_heal is not None and any(
-                    self.types[e.type].transport and bb.distance(e.hex, my_port_h_heal) <= 7
+                    self.types[e.type].transport and bb.distance(e.hex, my_port_h_heal) <= self.t_move + 1
                     for e in self.enemies.values()
                 )
                 en_home_vis = any(
@@ -1345,10 +1416,10 @@ class TridentBot(bb.Bot):
                 en_pw_h = [h for h in self.port_water[self.enemy_port_cid] if self.sea.get(h) == self.sea.get(g.hex)] if self.enemy_port_cid is not None else []
                 en_f_h = self.sea_field(en_pw_h) if en_pw_h else {}
                 en_t_safe_vis = any(
-                    self.types[e.type].transport and en_f_h.get(e.hex, 99) >= 7
+                    self.types[e.type].transport and en_f_h.get(e.hex, 99) >= self.g_strike + 1
                     for e in self.enemies.values()
                 )
-                hunt_window = 4 if en_t_safe_vis else 3
+                hunt_window = 5 if (en_t_safe_vis or (not self.ever_sank_enemy_ferry and len(self.killed_galley_ids) >= 1)) else 3
                 post_kill_t1_hunt = (
                     self.last_galley_kill_round is not None
                     and s.round <= self.last_galley_kill_round + hunt_window
@@ -1462,11 +1533,11 @@ class TridentBot(bb.Bot):
                 )
                 solo_early_hunter = (
                     my_g_count <= 2
-                    and s.round <= 14
+                    and s.round <= 14 + self.extra_open_r
                     and not self.enemy_galleys_seen
                     and not self.ever_killed_enemy_galley
                     and self.first_galley_round is not None
-                    and self.first_galley_round <= 4
+                    and self.first_galley_round <= self.open_g1_max_round
                 )
                 any_en_t_vis_rg = any(self.types[f.type].transport for f in self.enemies.values())
                 wounded_finishers = [
@@ -1486,7 +1557,7 @@ class TridentBot(bb.Bot):
                         if base <= 0:
                             continue
                         et = self.types[e.type]
-                        if is_wounded and not et.naval:
+                        if is_wounded and not et.naval and not (et.carry and en_g_live_rg == 0 and g.hp >= 35):
                             continue
                         # Never waste a Galley's turn shelling a middle Scout/Infantry when a wounded or
                         # wagon-loaded enemy Transport JUST slipped 1 hex into fog and needs immediate pursuit!
@@ -1505,9 +1576,9 @@ class TridentBot(bb.Bot):
                             # to shell land units — only shell from our Port or sheltered back-side hexes!
                             spots = [h for h in spots if h in my_pw_set or en_p_field.get(h, 999) >= d_my_port]
                         if my_g_count == 1 and s.round >= 7 and not et.naval and en_p_field and self.land.get(e.hex) != self.home_land:
-                            # NEVER park our solo Galley inside enemy Port's 6-hex fresh-Galley launch zone
+                            # NEVER park our solo Galley inside enemy Port's fresh-Galley launch zone
                             # on r7+ just to shell a stranded wagon or land unit!
-                            spots = [h for h in spots if en_p_field.get(h, 99) >= 7]
+                            spots = [h for h in spots if en_p_field.get(h, 99) >= self.g_strike + 1]
                         if not spots:
                             continue
                         pax_e = s.passengers(e) if et.transport else ()
@@ -1546,22 +1617,78 @@ class TridentBot(bb.Bot):
                             if ret_dmg >= g.hp:
                                 ret_loss += gt.cost * 0.5
                         # Never sacrifice a wounded (<58 HP) Galley inside enemy Galley / enemy Port launch range
-                        # alone — EXCEPT allow wounded Galleys into multi-ship `opts_by_enemy` when healthy
-                        # wingmen are present (best_kill enforces wounded ONLY deals the 0-retaliation killing blow!).
-                        if is_wounded and (
+                        # alone — EXCEPT:
+                        #   1) allow wounded Galleys into multi-ship `opts_by_enemy` when healthy wingmen exist, AND
+                        #   2) allow a wounded Galley (>= 35 HP) to take a ZERO-retaliation hit on an enemy Transport
+                        #      when 0 live enemy Galleys exist and best_h is completely safe (sets up kill next turn!).
+                        safe_wounded_t_hit = (
+                            is_wounded
+                            and (et.transport or et.carry)
+                            and g.hp >= 35
+                            and ret_dmg == 0
+                            and en_g_live_rg == 0
+                            and best_h not in galley_d
+                            and best_h not in shore_d
+                            and (
+                                (et.transport and (left == 0 or en_p_field.get(best_h, 99) >= 1))
+                                or (et.carry and en_p_field.get(best_h, 99) >= self.g_strike + 1)
+                            )
+                        )
+                        if is_wounded and not safe_wounded_t_hit and (
                             (not et.naval)
                             or (left > 0 and len(healthy) == 0)
-                            or (left == 0 and (best_h in galley_d or en_p_field.get(best_h, 99) <= 6) and len(healthy) == 0)
+                            or (left == 0 and (best_h in galley_d or en_p_field.get(best_h, 99) <= self.g_strike) and len(healthy) == 0)
                         ):
                             continue
-                        # Never dive solo G1 inside enemy Port's 6-hex Galley launch zone to finish an EMPTY Transport
-                        # once an enemy Galley is live (or late enough that a fresh G can spawn next turn)!
+                        # Anti-Bait-Transport Guard: when enemy did NOT open Transport-first (no T seen by
+                        # first_galley_round + 3) and 0 enemy Galleys have been seen/killed yet, enemy likely
+                        # has a camping G1 in fog behind their R8-10 T1 — NEVER dive solo G1 inside ef <= g_strike+1
+                        # for a NON-KILL scratch (left > 0) on their T1!
+                        early_en_t_rg = any(r <= 7 + self.extra_open_r for r in self.enemy_transports_first_seen.values())
+                        if (
+                            my_g_count == 1
+                            and et.transport
+                            and left > 0
+                            and not self.enemy_galleys_seen
+                            and not self.ever_killed_enemy_galley
+                            and not early_en_t_rg
+                            and s.round >= 8 + self.extra_open_r
+                            and en_p_field.get(best_h, 99) <= self.g_strike + 1
+                        ):
+                            continue
+                        # Never dive solo G1 onto enemy Port-water (d == 0, multi-hex port) for a NON-KILL
+                        # on an empty transport once enemy can build a fresh Galley next turn (traps G1 at d <= 5!).
+                        if (
+                            my_g_count == 1
+                            and et.transport
+                            and left > 0
+                            and pass_val == 0
+                            and len(en_pw_all) >= 2
+                            and best_h in en_pw_all
+                            and s.round >= 9 + self.extra_open_r
+                        ):
+                            continue
+                        # Never dive solo G1 inside enemy Port's Galley launch zone to finish an EMPTY Transport
+                        # once an enemy Galley is live (or late enough that a fresh G can spawn next turn) —
+                        # EXCEPT if the transport is sitting at a middle resource island picking up 1000 wheat,
+                        # OR all live enemy Galleys are visibly far across the map (> g_strike + 2 away)!
+                        t_at_mid_rg = et.transport and any(
+                            self.land.get(n) in self.resource_isles()
+                            for n in bb.neighbors(e.hex)
+                        )
+                        all_en_g_far = (
+                            en_g_live_rg > 0
+                            and len(en_g_list) >= en_g_live_rg
+                            and all(bb.distance(f_g.hex, best_h) > self.g_strike + 2 for f_g in en_g_list)
+                        )
                         if (
                             my_g_count == 1
                             and et.transport
                             and pass_val == 0
-                            and en_p_field.get(best_h, 99) <= 6
-                            and (en_g_live_rg >= 1 or (s.round >= 10 and en_p_field.get(g.hex, 99) > 3))
+                            and not (t_at_mid_rg and (en_g_live_rg == 0 or all_en_g_far))
+                            and not all_en_g_far
+                            and en_p_field.get(best_h, 99) <= self.g_strike
+                            and (en_g_live_rg >= 1 or (s.round >= 10 + self.extra_open_r and en_p_field.get(g.hex, 99) > self.g_vision))
                         ):
                             continue
                         # Solo early G1 Transport-Hunter discipline: NEVER waste G1's turn shelling land units
@@ -1584,7 +1711,7 @@ class TridentBot(bb.Bot):
                         # Always allow 1-hit kills on enemy Transports (sinking a 20-HP wheat ferry T2
                         # saves 950 wheat and ALWAYS beats a 25-dmg coastal land scratch!).
                         opts_by_enemy.setdefault(e.id, []).append((g, best_h, reach[best_h], hit, ret_loss, is_wounded))
-                        if is_wounded:
+                        if is_wounded and not safe_wounded_t_hit:
                             continue
 
                         gain = et.cost * (e.hp - left) / et.max_hp
@@ -1620,15 +1747,15 @@ class TridentBot(bb.Bot):
                             in_en_port_water = (
                                 e.hex in en_pw_all
                                 or en_p_field.get(e.hex, 99) <= 2
-                                or (s.round >= 13 and en_p_field.get(best_h, 99) <= 6 and not self.ever_sank_enemy_ferry)
+                                or (s.round >= 13 + self.extra_open_r and en_p_field.get(best_h, 99) <= self.g_strike and not self.ever_sank_enemy_ferry)
                             )
                             local_my_g = sum(
                                 1 for u in s.my_units()
-                                if u.type == self.galley_code and u.hp >= 58 and bb.distance(u.hex, e.hex) <= 8
+                                if u.type == self.galley_code and u.hp >= 58 and bb.distance(u.hex, e.hex) <= self.g_strike + 2
                             )
                             local_en_g = sum(
                                 1 for f_g in en_g_list
-                                if bb.distance(f_g.hex, best_h) <= 6
+                                if bb.distance(f_g.hex, best_h) <= self.g_strike
                             )
                             can_escape_g = any(h not in galley_d and h not in shore_d for h in reach)
                             if (
@@ -1646,8 +1773,9 @@ class TridentBot(bb.Bot):
                                 gain += 40
                         if not et.naval:
                             # While staying at sea wounded (< 58 HP) strictly for post_kill_t1_hunt, NEVER waste
-                            # turns poking Scouts or non-kill land units when we should be chasing/sinking T1!
-                            if g.hp < 58 and not self.home_invasion_active() and (left > 0 or et.skirmish):
+                            # turns poking Scouts or non-kill land units when we should be chasing/sinking T1 —
+                            # EXCEPT ALWAYS allow 0-retaliation shots on enemy Wagons (denies 500-1,000 middle wheat!).
+                            if g.hp < 58 and not self.home_invasion_active() and not et.carry and (left > 0 or et.skirmish):
                                 continue
                             # Early/mid-game solo-Galley Transport-Hunter discipline: NEVER stall for 4 turns
                             # bombarding a non-kill middle-island Scout/Infantry (21 dmg/turn) while an enemy
@@ -1669,7 +1797,7 @@ class TridentBot(bb.Bot):
                                 # Prioritize enemy Infantry/capturers over Scouts, but NEVER outrank an enemy Galley!
                                 gain += 75 if et.capture else (12 if et.skirmish else 50)
                             if et.carry:
-                                gain += 75
+                                gain += (175 if e.wheat >= 200 else 85)
                             elif e.hex in self.city_at:
                                 c_at = s.cities[self.city_at[e.hex]]
                                 e_land_id = self.land.get(e.hex)
@@ -1814,7 +1942,7 @@ class TridentBot(bb.Bot):
                                         break
                                     if not s.passengers(e) and g.mp > 0 and any(
                                         u.id not in prev_nav and self.types[u.type].naval and not self.types[u.type].transport
-                                        and bb.distance(g.hex, u.hex) <= 6
+                                        and bb.distance(g.hex, u.hex) <= self.g_strike
                                         for u in self.enemies.values()
                                     ):
                                         aborted_bk = True
@@ -1855,7 +1983,7 @@ class TridentBot(bb.Bot):
                                 break
                             if not s.passengers(e) and g.mp > 0 and any(
                                 u.id not in prev_nav and self.types[u.type].naval and not self.types[u.type].transport
-                                and bb.distance(g.hex, u.hex) <= 6
+                                and bb.distance(g.hex, u.hex) <= self.g_strike
                                 for u in self.enemies.values()
                             ):
                                 aborted_bs = True
@@ -1930,6 +2058,12 @@ class TridentBot(bb.Bot):
             if ship.id not in self.state.units or ship.mp <= 0 or self.out_of_time():
                 break
             cur_d = field.get(ship.hex, 1 << 30)
+            en_zoc_water = {
+                w for e in self.enemies.values()
+                if not e.carrier and self.types[e.type].zoc
+                for w in bb.neighbors(e.hex)
+                if w in self.sea_hexes
+            }
             best = None
             for d, n, cost in self.sea_nbrs.get(ship.hex, ()):
                 if cost > ship.mp or n in self.enemy_hex or self.occ.get(n, 0) >= self.limit:
@@ -1937,8 +2071,10 @@ class TridentBot(bb.Bot):
                 nd = field.get(n)
                 if nd is None:
                     continue
-                pen = (14 if n in hard_avoid else 0) + (5 if n in avoid else 0)
-                cur_pen = (14 if ship.hex in hard_avoid else 0) + (5 if ship.hex in avoid else 0)
+                zoc_pen = 6 if (n in en_zoc_water and nd > 0 and ship.mp > cost) else 0
+                cur_zoc = 6 if (ship.hex in en_zoc_water and cur_d > 0 and ship.mp > cost) else 0
+                pen = (14 if n in hard_avoid else 0) + (5 if n in avoid else 0) + zoc_pen
+                cur_pen = (14 if ship.hex in hard_avoid else 0) + (5 if ship.hex in avoid else 0) + cur_zoc
                 if nd + pen >= cur_d + cur_pen:
                     continue
                 key = (nd + pen, n)
@@ -2001,7 +2137,7 @@ class TridentBot(bb.Bot):
         local_near_g = sum(
             1 for u in s.my_units()
             if u.type == self.galley_code and u.hp >= 58 and self.sea.get(u.hex) == sea
-            and bb.distance(u.hex, g.hex) <= 5
+            and bb.distance(u.hex, g.hex) <= self.g_move
         )
         # Respect galley first-strike danger (including RECENT GHOST galleys!) unless we LOCALLY outnumber them!
         respect_g = galley_d if (my_galleys <= en_g_threat_cnt or local_near_g <= len(en_galleys)) else ()
@@ -2022,8 +2158,8 @@ class TridentBot(bb.Bot):
                     best_r = min(
                         safe_out,
                         key=lambda h: (
-                            0 if en_f_0.get(h, 99) >= 7 else 1,
-                            -en_f_0.get(h, 99) if en_f_0.get(h, 99) < 7 else 0,
+                            0 if en_f_0.get(h, 99) >= self.g_strike + 1 else 1,
+                            -en_f_0.get(h, 99) if en_f_0.get(h, 99) < self.g_strike + 1 else 0,
                             my_f_s.get(h, 99),
                             len(reach[h]),
                         ),
@@ -2054,7 +2190,7 @@ class TridentBot(bb.Bot):
         ):
             self.saw_unescorted_mid_foe = True
         unescorted_mid_foe = self.saw_unescorted_mid_foe
-        early_en_transport = any(r <= 7 for r in self.enemy_transports_first_seen.values())
+        early_en_transport = any(r <= 7 + self.extra_open_r for r in self.enemy_transports_first_seen.values())
         galley_first_foe = (not early_en_transport) and (not unescorted_mid_foe)
         opening_ambush_armed = False
         post_g1_ambush_armed = False
@@ -2084,11 +2220,11 @@ class TridentBot(bb.Bot):
         )
         solo_press_en = (
             my_galleys <= 2
-            and s.round <= 14
+            and s.round <= 14 + self.extra_open_r
             and not self.enemy_galleys_seen
             and not self.ever_killed_enemy_galley
             and self.first_galley_round is not None
-            and self.first_galley_round <= 4
+            and self.first_galley_round <= self.open_g1_max_round
             and my_home_caps_p >= 2
         )
         en_home_caps_s1 = any(
@@ -2099,23 +2235,44 @@ class TridentBot(bb.Bot):
             my_galleys == 1
             and len(en_galleys) == 1
             and en_g_threat_cnt <= 1
-            and en_f_sec1.get(en_galleys[0].hex, 99) >= 8
-            and my_f_s1.get(en_galleys[0].hex, 99) <= 6
+            and en_f_sec1.get(en_galleys[0].hex, 99) >= self.g_strike + 2
+            and my_f_s1.get(en_galleys[0].hex, 99) <= self.g_strike
             and d_cur_s1 < en_f_sec1.get(en_galleys[0].hex, 99)
         )
+        r_isles_s1 = self.resource_isles()
+        def _t_at_mid(e_t):
+            return any(self.land.get(n) in r_isles_s1 for n in bb.neighbors(e_t.hex))
         en_trans = [
             e for e in self.enemies.values()
             if self.types[e.type].transport and self.sea.get(e.hex) == sea
-            and (not inv_active or len(s.passengers(e)) > 0 or (not en_home_caps_s1 and bb.distance(g.hex, e.hex) <= 5))
+            and (not inv_active or len(s.passengers(e)) > 0 or (not en_home_caps_s1 and bb.distance(g.hex, e.hex) <= self.g_move))
             and (not post_g1_ambush_armed or en_f_sec1.get(e.hex, 99) >= 10)
-            and (not (my_galleys == 1 and s.round >= 10 and d_cur_s1 > 3 and len(s.passengers(e)) == 0 and en_f_sec1.get(e.hex, 99) <= 6))
-            and (not (my_galleys == 1 and d_cur_s1 <= 2 and len(s.passengers(e)) == 0 and bb.distance(g.hex, e.hex) > 4))
+            and (
+                not (
+                    my_galleys == 1
+                    and s.round >= 10 + self.extra_open_r
+                    and d_cur_s1 > self.g_vision
+                    and len(s.passengers(e)) == 0
+                    and en_f_sec1.get(e.hex, 99) <= self.g_strike
+                    and not (_t_at_mid(e) and en_g_recent_live == 0)
+                    and not (not self.t_outruns_g and en_g_recent_live == 0 and en_f_sec1.get(e.hex, 99) >= 1 and bb.distance(g.hex, e.hex) <= self.g_move)
+                )
+            )
+            and (
+                not (
+                    my_galleys == 1
+                    and d_cur_s1 <= 2
+                    and len(s.passengers(e)) == 0
+                    and not (_t_at_mid(e) and en_g_recent_live == 0)
+                    and bb.distance(g.hex, e.hex) > (self.g_move if not self.t_outruns_g else 4)
+                )
+            )
             and (not en_galleys or en_g_away_at_my_port or (my_galleys > len(en_galleys) and len(s.passengers(e)) > 0))
             and not (
                 solo_press_en
                 and d_cur_s1 <= d_my_s1
                 and my_f_s1.get(e.hex, 99) < en_f_sec1.get(e.hex, 99)
-                and bb.distance(g.hex, e.hex) > 6
+                and bb.distance(g.hex, e.hex) > self.g_strike
             )
         ]
         if en_trans and not opening_ambush_armed:
@@ -2146,19 +2303,19 @@ class TridentBot(bb.Bot):
                 for tid, (th, thp, tr, tc, taslt, twag) in self.en_trans_mem.items()
                 if s.round - tr <= 2 and self.sea.get(th) == sea
                 and tid not in self.enemies
-                and ((taslt and tc) or thp <= 55 or (not inv_active and (twag or (tc and s.round >= 8))))
+                and ((taslt and tc) or thp <= 55 or (not inv_active and (twag or (tc and s.round >= (6 if (not self.enemy_galleys_seen and not self.ever_killed_enemy_galley) else 8)))))
                 and (not en_home_vis_1a or thp <= 55)
                 and not (
                     taslt
                     and solo_press_en
-                    and (thp > 55 or bb.distance(g.hex, th) > 6)
+                    and (thp > 55 or bb.distance(g.hex, th) > self.g_strike)
                 )
             ]
             if recent_t:
                 recent_t.sort(key=lambda x: (0 if x[2] <= 55 else 1, 0 if (x[5] and x[4]) else 1, 0 if x[6] else 1, -x[3], bb.distance(g.hex, x[1])))
                 _, th, thp, tr, _, taslt, twag = recent_t[0]
                 t_f = self.sea_field([th])
-                step_lim = 6 * max(1, s.round - tr)
+                step_lim = self.t_move * max(1, s.round - tr)
                 if taslt:
                     home_coast_1a = [
                         h for h in self.coast
@@ -2189,8 +2346,8 @@ class TridentBot(bb.Bot):
                         ehc_f = self.sea_field(en_home_coast_1a)
                         en_f_t = self.sea_field(en_pw_sec1) if en_pw_sec1 else {}
                         d_th = ehc_f.get(th, 99)
-                        avoid_blind = (my_galleys == 1 and s.round >= 10)
-                        if d_th <= 3 and thp <= 55 and s.round <= 11:
+                        avoid_blind = (my_galleys == 1 and s.round >= 10 + self.extra_open_r)
+                        if d_th <= 3 and thp <= 55 and s.round <= 11 + self.extra_open_r:
                             # We JUST hit a fresh enemy ferry T2 to <=55 HP heading out from enemy Port —
                             # enemy just spent 150 bread on T2 (no Galley ready when 0 seen!), so chase it
                             # toward the middle resource island at full speed to sink it before 1,000 wheat!
@@ -2207,7 +2364,7 @@ class TridentBot(bb.Bot):
                                     h for h, dt in t_f.items()
                                     if dt <= step_lim and self.sea.get(h) == sea and h not in shore_d
                                     and mid_f_1a.get(h, 99) < d_mid_th
-                                    and (not blind_out or en_f_t.get(h, 99) not in (4, 5, 6))
+                                    and (not blind_out or not (self.g_vision < en_f_t.get(h, 99) <= self.g_strike))
                                 ]
                                 if corridor:
                                     best_cut = sorted(
@@ -2221,7 +2378,7 @@ class TridentBot(bb.Bot):
                             h for h, dt in t_f.items()
                             if dt <= step_lim and self.sea.get(h) == sea and h not in shore_d
                             and ehc_f.get(h, 99) < d_th
-                            and (not avoid_blind or en_f_t.get(h, 99) not in (4, 5, 6))
+                            and (not avoid_blind or not (self.g_vision < en_f_t.get(h, 99) <= self.g_strike))
                         ]
                         if corridor:
                             best_cut = sorted(
@@ -2338,12 +2495,12 @@ class TridentBot(bb.Bot):
                 if d_now is not None and s.round <= self.first_galley_round + 6:
                     en_moves = (s.round - self.first_galley_round) if self.player == 2 else (s.round - self.first_galley_round - 1)
                     delta_now = d_now - self.types[g.type].move * max(0, en_moves)
-                    if delta_now <= 6:
+                    if delta_now <= self.g_strike:
                         return self._step_sail_galley(g, en_field, max_steps=g.mp, avoid=shore_d, hard_avoid=respect_g)
-                    elif delta_now <= 9:
+                    elif delta_now <= self.g_strike + 3:
                         return False
                     else:
-                        steps = min(g.mp, delta_now - 9)
+                        steps = min(g.mp, delta_now - (self.g_strike + 3))
                         return self._step_sail_galley(g, en_field, max_steps=steps, avoid=shore_d, hard_avoid=respect_g)
 
         # 2b-open: Universal Home-Corridor Mod-5 First-Strike Trap (Islets D <= 25)!
@@ -2397,7 +2554,7 @@ class TridentBot(bb.Bot):
                         if self.sea.get(h) == sea and h not in shore_d and h not in respect_g
                         and ef.get(h, -1) == trap_ring
                     ]
-                k_before = (s.round - self.first_galley_round) if self.player == 2 else (s.round - self.first_galley_round - 1)
+                k_before = s.round - self.first_galley_round - 1
                 if k_before >= m_moves:
                     # Enemy G1 would ALREADY have reached ef == 10 and didn't appear — release into step-by-step!
                     self.swept_my_crossing = True
@@ -2436,7 +2593,7 @@ class TridentBot(bb.Bot):
                 ambush = [
                     h for h, d in my_f.items()
                     if d <= 2 and self.sea.get(h) == sea and h not in shore_d
-                    and en_f.get(h, -1) % 5 == 2 and abs(en_f.get(h, 999) - d_p) <= 2
+                    and en_f.get(h, -1) % max(1, self.g_move) == 2 and abs(en_f.get(h, 999) - d_p) <= 2
                 ]
                 goals = ambush or my_pw
                 if g.hex not in goals:
@@ -2459,15 +2616,32 @@ class TridentBot(bb.Bot):
             self.swept_my_crossing = True
             en_p_h = s.cities[self.enemy_port_cid].hex if self.enemy_port_cid is not None else None
             en_pw_2c = [h for h in self.port_water[self.enemy_port_cid] if self.sea.get(h) == sea] if self.enemy_port_cid is not None else []
-            en_f_2c = self.sea_field(en_pw_2c) if (en_pw_2c and my_galleys == 1 and s.round >= 8) else {}
-            for isle in sorted(self.resource_isles()):
+            # Stay outside enemy Port's ambush/strike zone when solo and no early enemy Transport has been seen yet!
+            need_2c_floor = bool(en_pw_2c) and my_galleys == 1 and (s.round >= 8 or (not self.enemy_transports_seen and not unescorted_mid_foe))
+            en_f_2c = self.sea_field(en_pw_2c) if need_2c_floor else {}
+            early_probe_floor = (
+                self.first_galley_round is not None
+                and s.round <= self.first_galley_round + 5
+                and not self.enemy_transports_seen
+                and not unescorted_mid_foe
+            )
+            min_2c_ef = (self.g_strike + (3 if self.player == 2 else 2)) if early_probe_floor else (self.g_strike + 1)
+            my_p_h_2c = s.cities[self.my_port_cid].hex if self.my_port_cid is not None else g.hex
+            r_isles_2c = self.resource_isles()
+            for isle in sorted(r_isles_2c):
+                sites_2c = r_isles_2c[isle]
                 spots = [
                     h for h in self.isle_landings(isle)
                     if self.sea.get(h) == sea and h not in shore_d
-                    and (not en_f_2c or en_f_2c.get(h, 99) >= 7)
+                    and (not en_f_2c or en_f_2c.get(h, 99) >= min_2c_ef)
                 ]
                 if spots:
-                    if en_p_h is not None:
+                    if early_probe_floor and sites_2c:
+                        # Hug the home-facing flank of the middle wheat island so vision-3 IMMEDIATELY spots
+                        # Armada's T1/W4/S3 on R6-7 WITHOUT wrapping into Breakwater's ef=4..5 camping G1!
+                        spots.sort(key=lambda h: (min(bb.distance(h, x.hex) for x in sites_2c), bb.distance(h, my_p_h_2c), h))
+                        target_spots = spots[:max(1, min(3, len(spots)))]
+                    elif en_p_h is not None:
                         spots.sort(key=lambda h: bb.distance(h, en_p_h))
                         target_spots = spots[:max(1, min(3, len(spots)))]
                     else:
@@ -2508,50 +2682,56 @@ class TridentBot(bb.Bot):
                 and self.sea.get(u.hex) == sea and bb.distance(u.hex, g.hex) <= 7
                 for u in s.my_units()
             )
-            act_solo_cork = (my_galleys == 1) or (my_galleys == 2 and not other_g_near and field.get(g.hex, 99) <= 6)
+            act_solo_cork = (my_galleys == 1) or (my_galleys == 2 and not other_g_near and field.get(g.hex, 99) <= self.g_strike)
             if act_solo_cork and s.round >= 7:
                 # After killing opening G1 when enemy built T1 / landed on middle (Anti-T1 patrol!):
                 # Patrol the ENEMY-FACING side of the middle island (staying outside enemy Port blind zone
-                # [4..6] — and outside d <= 7 when g.hp <= 55 so a fresh G2 can NEVER one-shot kill us!)
-                if len(self.killed_galley_ids) == 1 and not self.ever_sank_enemy_ferry and self.port_sea_dist <= 21 and s.round <= 18:
-                    # After sinking enemy's opening G1 (0 live Galleys left!), cork their Port at d == 2
-                    # (seeing ALL port water hexes, escaping 2+5=7>6 if G2 spawns!) so their returning T1
-                    # carrying 1,000 middle wheat is ALWAYS intercepted & sunk instead of slipping around middle!
-                    if s.round <= 16 and not en_galleys and en_g_recent_live == 0:
-                        cork2_pg = [
-                            h for h, d in field.items()
-                            if d == 2 and self.sea.get(h) == sea and h not in shore_d
-                        ]
-                        if cork2_pg:
-                            my_p_h = s.cities[self.my_port_cid].hex if self.my_port_cid is not None else g.hex
-                            mid_l_pg = [
-                                h for isle in sorted(self.resource_isles())
-                                for h in self.isle_landings(isle)
-                                if self.sea.get(h) == sea
+                # — and outside d <= g_strike+1 when g.hp <= 55 so a fresh G2 can NEVER one-shot kill us!)
+                if len(self.killed_galley_ids) == 1 and not self.ever_sank_enemy_ferry and self.port_sea_dist <= 21 and s.round <= 18 + self.extra_open_r:
+                    # After sinking enemy's opening G1 (0 live Galleys left!), hard-blockade single-hex enemy Port
+                    # on off[0] (d == 0) OR cork multi-hex Port at d == 2 (seeing ALL port water hexes, escaping
+                    # cleanly if G2 spawns!) so returning T1 carrying 1,000 middle wheat is ALWAYS intercepted!
+                    if s.round <= 16 + self.extra_open_r and not en_galleys and en_g_recent_live == 0:
+                        if len(off) == 1 and off[0] not in shore_d:
+                            best_pg = off
+                        else:
+                            cork_d_pg = max(1, (self.g_strike + 1) - self.g_move)
+                            cork2_pg = [
+                                h for h, d in field.items()
+                                if d == cork_d_pg and self.sea.get(h) == sea and h not in shore_d
                             ]
-                            best_pg = sorted(
-                                cork2_pg,
-                                key=lambda h: (
-                                    1 if max((bb.distance(h, p) for p in off), default=0) > 3 else 0,
-                                    max((bb.distance(h, p) for p in off), default=0),
-                                    min((bb.distance(h, m) for m in mid_l_pg), default=bb.distance(h, my_p_h)),
-                                    bb.distance(h, my_p_h),
-                                    h,
-                                ),
-                            )[:2]
+                            best_pg = []
+                            if cork2_pg:
+                                my_p_h = s.cities[self.my_port_cid].hex if self.my_port_cid is not None else g.hex
+                                mid_l_pg = [
+                                    h for isle in sorted(self.resource_isles())
+                                    for h in self.isle_landings(isle)
+                                    if self.sea.get(h) == sea
+                                ]
+                                best_pg = sorted(
+                                    cork2_pg,
+                                    key=lambda h: (
+                                        1 if max((bb.distance(h, p) for p in off), default=0) > self.g_vision else 0,
+                                        max((bb.distance(h, p) for p in off), default=0),
+                                        min((bb.distance(h, m) for m in mid_l_pg), default=bb.distance(h, my_p_h)),
+                                        bb.distance(h, my_p_h),
+                                        h,
+                                    ),
+                                )[:2]
+                        if best_pg:
                             if g.hex not in best_pg:
                                 return self._step_sail_galley(g, self.sea_field(best_pg), avoid=shore_d, hard_avoid=respect_g)
                             return False
                     mid_guard = []
                     en_p_h = s.cities[self.enemy_port_cid].hex if self.enemy_port_cid is not None else g.hex
-                    danger_en_d = (0, 1, 2, 3, 4, 5, 6, 7) if g.hp < 58 else (4, 5, 6)
+                    danger_en_d = set(range(0, self.g_strike + 2)) if g.hp < self.g_max_hp * 0.58 else set(range(self.g_vision + 1, self.g_strike + 1))
                     for isle in sorted(self.resource_isles()):
                         spots = [
                             h for h in self.isle_landings(isle)
                             if self.sea.get(h) == sea and h not in shore_d and field.get(h, 99) not in danger_en_d
                         ]
                         if not spots:
-                            spots = [h for h in self.isle_landings(isle) if self.sea.get(h) == sea and h not in shore_d and (g.hp > 55 or field.get(h, 99) > 6)]
+                            spots = [h for h in self.isle_landings(isle) if self.sea.get(h) == sea and h not in shore_d and (g.hp > 55 or field.get(h, 99) > self.g_strike)]
                         if spots:
                             spots.sort(key=lambda h: bb.distance(h, en_p_h))
                             mid_guard.extend(spots[:3])
@@ -2560,57 +2740,45 @@ class TridentBot(bb.Bot):
                             return self._step_sail_galley(g, self.sea_field(mid_guard), avoid=shore_d, hard_avoid=respect_g)
                         return False
                 d_cur = field.get(g.hex, 99)
-                # TWO-STAGE SOLO GALLEY CHECKMATE (r6..22):
-                #   Stage A (r6..8 while enemy T1 has NOT been sunk yet!): hold at `d == 2` off enemy Port!
-                #     - Both North & South channels from middle converge at enemy Port, so T1 returning with
-                #       650-1000 wheat CANNOT bypass us on the opposite side of the island!
-                #     - At `d == 2`, vision-3 sees `d == 0` (enemy Port) AND `2 + 5 = 7 > 6`, so if enemy
-                #       spawns a fresh G1 at Port, we escape cleanly to `d == 7` outside its 6-hex strike zone!
-                #   Stage B (once T1 is sunk OR r9..22!): hold at `d == 7` (Universal Mod-5 Open-Water Picket):
-                #     - Any fresh enemy G1 moving 5/turn out of Port (0 -> 5) lands at dist 2 with 0 MP and
-                #       ZERO port heal -> 100% open-water First Strike & Kill!
-                #     - Once our 2nd Galley G2 joins (my_galleys >= 2), BOTH advance together to cork enemy Port!
+                # TWO-STAGE SOLO GALLEY CHECKMATE:
+                #   Stage A: hold cork off enemy Port (d == 0 on 1-hex ports; d == 1 ZOC seal during early
+                #     pre-galley ferry return window; d == cork_d outside that window so we escape fresh G1).
+                #   Stage B: hold at picket_d = g_strike + 1 (Universal Open-Water First-Strike Picket!).
+                picket_d = self.g_strike + 1
+                cork_d = max(1, picket_d - self.g_move)
                 if (not en_galleys) or en_g_away_at_my_port:
-                    # Stage A Cork (d == 2 from enemy port_water, i.e. dist 3 from enemy Port city!):
-                    # - Vision-3 SEES every enemy port_water hex (so any fresh G1 spawned at d == 0 with 0 MP is
-                    #   immediately spotted next turn -> we retreat 2 + 5 = 7 > 6 cleanly for open-water First Strike!).
-                    # - Stay active until T1 is sunk OR enemy spawns G1 (up to first_galley_round + 8, covering BOTH
-                    #   r3-port maps and r4-port maps where T1 returns on r9-11!).
-                    # - Position on the MIDDLE-ISLAND side of enemy Port (covering all enemy port_water hexes!)
-                    #   so returning T1 sails straight through our vision + ZOC and gets sunk BEFORE unloading!
                     cork_lo = (self.first_galley_round + 1) if self.first_galley_round is not None else 6
-                    cork_hi = 30 if (self.first_galley_round is not None and self.first_galley_round <= 4) else ((self.first_galley_round + 12) if self.first_galley_round is not None else 20)
-                    # Enter/hold Stage A cork whenever:
-                    # - we already have vision of enemy Port (d_cur <= 3) — NEVER abandon an empty enemy Port
-                    #   on r14+ just to sit idle at d == 7 while enemy rebuilds r16 T2! — OR
-                    # - enemy opened Transport-first (early_en_transport), OR
-                    # - we opened r3/r4 G1 (first_galley_round <= 4) and saw 0 enemy Galleys by r8-11
-                    #   (proving enemy did NOT open Galley-first even if their flanking T1 stayed in fog!).
+                    cork_hi = 30 if (self.first_galley_round is not None and self.first_galley_round <= self.open_g1_max_round) else ((self.first_galley_round + 12) if self.first_galley_round is not None else 20)
                     opened_g1_uncontested = (
                         self.first_galley_round is not None
-                        and self.first_galley_round <= 4
+                        and self.first_galley_round <= self.open_g1_max_round
                         and not self.enemy_galleys_seen
                         and not self.ever_killed_enemy_galley
                     )
-                    # Enter/hold Stage A cork even after saw_home_raid (Breakwater v10 sends T1/T2 for 1000
-                    # middle wheat after a home landing and has 0 Galleys until r12-15! At d == 2 our vision-3
-                    # sees enemy Port every turn so any fresh enemy G1 is spotted at spawn -> safe retreat 2->7!).
+                    # Only dive solo into enemy Port's Stage A Cork (d == 2) once enemy's opening is confirmed
+                    # Transport-first (early_en_transport / unescorted_mid_foe) OR we're already at enemy Port —
+                    # never dive solo into an unseen Galley-first camping ambush at ef == 2..5!
+                    confirmed_no_camp_g = (
+                        early_en_transport
+                        or unescorted_mid_foe
+                        or (bool(self.enemy_transports_seen) and s.round <= self.first_galley_round + 4)
+                    )
                     cork_entry_safe = (
-                        (d_cur <= 3)
+                        (d_cur <= self.g_vision)
                         or en_g_away_at_my_port
-                        or (s.round <= (14 if (early_en_transport or opened_g1_uncontested) else 7))
+                        or (confirmed_no_camp_g and s.round <= 14 + self.extra_open_r)
                     )
                     if (
                         ((not self.enemy_galleys_seen and not self.ever_killed_enemy_galley) or en_g_away_at_my_port)
                         and cork_lo <= s.round <= cork_hi
                         and cork_entry_safe
                     ):
-                        # Never end a late approach (r >= 9) inside the blind dead-zone d in (4, 5, 6):
-                        # stage at d == 7 this turn, then jump 7 -> 2 cleanly next turn!
-                        if s.round >= 9 and d_cur > g.mp + 3 and d_cur - g.mp in (4, 5, 6):
+                        # Never end a late approach inside the blind dead-zone (g_vision < d <= g_strike):
+                        # stage at picket_d this turn, then jump into cork cleanly next turn!
+                        if s.round >= 9 + self.extra_open_r and d_cur > g.mp + self.g_vision and (self.g_vision < d_cur - g.mp <= self.g_strike):
                             picket_a = [
                                 h for h, d in field.items()
-                                if d == 7 and self.sea.get(h) == sea and h not in shore_d
+                                if d == picket_d and self.sea.get(h) == sea and h not in shore_d
                             ]
                             if picket_a:
                                 my_p_h = s.cities[self.my_port_cid].hex if self.my_port_cid is not None else g.hex
@@ -2619,14 +2787,14 @@ class TridentBot(bb.Bot):
                                     return self._step_sail_galley(g, self.sea_field(best_pa), avoid=shore_d, hard_avoid=respect_g)
                                 return False
                         # If enemy Port has ONLY 1 port-water hex (len(off) == 1) and 0 enemy Galleys exist,
-                        # park DIRECTLY ON off[0] (d == 0): 100% hard-blockades enemy Port so they can NEVER
-                        # launch T2 or G1 or unload middle wheat! Otherwise hold d == 2 on the middle side.
+                        # park DIRECTLY ON off[0] (d == 0): 100% hard-blockades enemy Port!
+                        # Otherwise ALWAYS hold d == cork_d (2) so 2 + g_move > g_strike escapes fresh enemy G!
                         if len(off) == 1 and off[0] not in shore_d and s.round <= 25:
                             best_cork = off
                         else:
                             cork2 = [
                                 h for h, d in field.items()
-                                if d == 2 and self.sea.get(h) == sea and h not in shore_d
+                                if d == cork_d and self.sea.get(h) == sea and h not in shore_d
                             ]
                             best_cork = []
                             if cork2:
@@ -2639,7 +2807,7 @@ class TridentBot(bb.Bot):
                                 best_cork = sorted(
                                     cork2,
                                     key=lambda h: (
-                                        1 if max((bb.distance(h, p) for p in off), default=0) > 3 else 0,
+                                        1 if max((bb.distance(h, p) for p in off), default=0) > self.g_vision else 0,
                                         max((bb.distance(h, p) for p in off), default=0),
                                         min((bb.distance(h, m) for m in mid_l), default=bb.distance(h, my_p_h)),
                                         bb.distance(h, my_p_h),
@@ -2651,12 +2819,29 @@ class TridentBot(bb.Bot):
                                 return self._step_sail_galley(g, self.sea_field(best_cork), avoid=shore_d, hard_avoid=respect_g)
                             return False
                     elif 7 <= s.round <= 22:
+                        # Hold strictly outside enemy camping-G1's strike zone (P2: ef == 10 through R9 so P1's
+                        # ef=4..5 camping G1 can never strike on R9; P1: ef == 9 through R10!) while 0 enemy ships
+                        # are confirmed; drops immediately to picket_d once Transport-first is confirmed!
+                        p2_hold = (self.player == 2 and s.round <= self.first_galley_round + 5)
+                        p1_hold = (self.player == 1 and s.round <= self.first_galley_round + 6)
+                        if opened_g1_uncontested and not confirmed_no_camp_g and p2_hold:
+                            use_picket_d = picket_d + 3
+                        elif opened_g1_uncontested and not confirmed_no_camp_g and p1_hold:
+                            use_picket_d = picket_d + 2
+                        else:
+                            use_picket_d = picket_d
                         picket = [
                             h for h, d in field.items()
-                            if d == 7 and self.sea.get(h) == sea and h not in shore_d
+                            if d == use_picket_d and self.sea.get(h) == sea and h not in shore_d
                         ] or [
                             h for h, d in field.items()
-                            if d == 8 and self.sea.get(h) == sea and h not in shore_d
+                            if d == max(picket_d, use_picket_d - 1) and self.sea.get(h) == sea and h not in shore_d
+                        ] or [
+                            h for h, d in field.items()
+                            if d == picket_d + 1 and self.sea.get(h) == sea and h not in shore_d
+                        ] or [
+                            h for h, d in field.items()
+                            if d == picket_d and self.sea.get(h) == sea and h not in shore_d
                         ]
                         if picket:
                             my_pw_pk = [h for h in self.port_water[self.my_port_cid] if self.sea.get(h) == sea] if self.my_port_cid is not None else []
@@ -2668,7 +2853,7 @@ class TridentBot(bb.Bot):
                                 if self.sea.get(h) == sea
                             ]
                             if mid_pk and not self.ever_sank_enemy_ferry:
-                                # Position our d == 7 picket ON the Middle <-> Enemy Port wheat highway so we
+                                # Position our picket ON the Middle <-> Enemy Port wheat highway so we
                                 # intercept & sink enemy's returning ferry while STILL staying safe from fresh enemy G1!
                                 best_pickets = sorted(
                                     picket,
@@ -2687,12 +2872,12 @@ class TridentBot(bb.Bot):
                             if g.hex not in best_pickets:
                                 return self._step_sail_galley(g, self.sea_field(best_pickets), avoid=shore_d, hard_avoid=respect_g)
                             return False
-                if s.round > 22 and d_cur > g.mp + 3:
+                if s.round > 22 and d_cur > g.mp + self.g_vision:
                     picket = [
                         h for h, d in field.items()
-                        if d == 7 and self.sea.get(h) == sea and h not in shore_d
+                        if d == picket_d and self.sea.get(h) == sea and h not in shore_d
                     ]
-                    if picket and d_cur - g.mp in (4, 5, 6):
+                    if picket and (self.g_vision < d_cur - g.mp <= self.g_strike):
                         my_p_h = s.cities[self.my_port_cid].hex if self.my_port_cid is not None else g.hex
                         best_pickets = sorted(picket, key=lambda h: bb.distance(h, my_p_h))[:3]
                         if g.hex not in best_pickets:
@@ -2700,28 +2885,33 @@ class TridentBot(bb.Bot):
                         return False
             elif my_galleys == 2 and s.round >= 8 and not en_galleys:
                 d_cur = field.get(g.hex, 99)
-                # Fleet Cohesion: if our 2nd healthy Galley is catching up from behind (3..16 hexes further
-                # from enemy Port!), hold at d == 7..14 so BOTH Galleys jump into enemy Port TOGETHER (2v1 kill!)
-                # instead of arriving one-by-one and feeding a free first strike!
+                picket_d2 = self.g_strike + 1
+                my_pw_fc = set(self.port_water[self.my_port_cid]) if self.my_port_cid is not None else set()
+                # Fleet Cohesion: ONLY wait when an enemy Galley is live/expected (en_g_recent_live > 0 or
+                # enemy_galleys_seen) AND our 2nd healthy Galley is actually sailing out (NOT parked healing at Port!).
+                # NEVER freeze a 100-HP Galley in mid-ocean while enemy has 0 Galleys and ferries 950 wheat home!
                 trailing = [
                     u for u in s.my_units()
-                    if u.id != g.id and u.type == self.galley_code and u.hp >= 65
+                    if u.id != g.id and u.type == self.galley_code and not u.fresh and u.hp >= 65
+                    and not (u.hex in my_pw_fc and u.hp < self.g_max_hp * 0.85)
                     and self.sea.get(u.hex) == sea and field.get(u.hex, 99) > d_cur + 2
                     and field.get(u.hex, 99) <= d_cur + 16
                 ]
-                if trailing and 6 <= d_cur <= 14 and d_cur not in (4, 5, 6):
-                    return False
-                # Universal Mod-5 First-Strike Stepping (12 -> 7 -> 2): NEVER end in blind dead-zones
-                # (9, 10, 11) against Galley-first rivals or (4, 5, 6) when enemy already has Galleys!
-                # When 2 full-HP Galleys are UNITED with 0 enemy Galleys seen (r<=14), rush straight in to
-                # 1-turn sink enemy T2 / hard-blockade Port before 1,000 wheat unloads!
-                stage_d = None
-                if d_cur > g.mp + 3 and d_cur - g.mp in (4, 5, 6) and (
-                    bool(self.enemy_galleys_seen) or self.ever_killed_enemy_galley or s.round > 14 or not other_g_near
+                if (
+                    trailing
+                    and (en_g_recent_live > 0 or (bool(self.enemy_galleys_seen) and not self.ever_killed_enemy_galley))
+                    and picket_d2 <= d_cur <= 14
                 ):
-                    stage_d = 7
-                elif galley_first_foe and s.round >= 11 and d_cur >= 12 and d_cur - g.mp in (9, 10, 11):
-                    stage_d = 12
+                    return False
+                # Universal First-Strike Stepping: NEVER end in blind dead-zone (g_vision < d <= g_strike)
+                # when enemy already has live Galleys!
+                stage_d = None
+                if d_cur > g.mp + self.g_vision and (self.g_vision < d_cur - g.mp <= self.g_strike) and (
+                    en_g_recent_live > 0 or (bool(self.enemy_galleys_seen) and not self.ever_killed_enemy_galley) or s.round > 14 or not other_g_near
+                ):
+                    stage_d = picket_d2
+                elif galley_first_foe and en_g_recent_live > 0 and s.round >= 11 and d_cur >= self.g_move * 2 + 2 and (self.g_strike + 2 < d_cur - g.mp < self.g_move * 2 + 2):
+                    stage_d = self.g_move * 2 + 2
                 if stage_d is not None:
                     picket = [
                         h for h, d in field.items()
@@ -2846,7 +3036,7 @@ class TridentBot(bb.Bot):
         # never stealing 180 bread from our Port on r13-16 while troops still have 40+ rations!
         if all(g.rations >= 26 for g in guards):
             return 0
-        return min(240, 50 * len(guards))
+        return min(int(48 * self.ration_cost), 10 * self.ration_cost * len(guards))
 
     def _step_ferry(self, t, f, isle, sites, danger):
         s = self.state
@@ -2972,7 +3162,7 @@ class TridentBot(bb.Bot):
                     for e in self.enemies.values()
                 )
                 or any(
-                    self.types[e.type].transport and len(s.passengers(e)) > 0 and bb.distance(e.hex, port.hex) <= 6
+                    self.types[e.type].transport and len(s.passengers(e)) > 0 and bb.distance(e.hex, port.hex) <= self.t_move
                     for e in self.enemies.values()
                 )
             )
@@ -3015,7 +3205,7 @@ class TridentBot(bb.Bot):
                             self.ferry_wagons.pop(w.id, None)
                         continue
                     need_b = self._ferry_guard_bread_need(w, isle)
-                    if need_b - w.bread >= 50 and port.bread >= 150:
+                    if need_b - w.bread >= max(20, 10 * self.ration_cost) and port.bread >= self.t_cost:
                         self.enter_city(w, port, danger)
                         if w.hex == port.hex:
                             self._load_guard_bread(w, port, isle)
@@ -3057,7 +3247,7 @@ class TridentBot(bb.Bot):
                         for e in self.enemies.values()
                     )
                     enemy_trans_near_home = any(
-                        self.types[e.type].transport and bb.distance(e.hex, port.hex) <= 7
+                        self.types[e.type].transport and bb.distance(e.hex, port.hex) <= self.t_move + 1
                         for e in self.enemies.values()
                     )
                     # NEVER strip our Home Island of its last capturer! Always reserve 1 Infantry on our Home Port
@@ -3088,7 +3278,7 @@ class TridentBot(bb.Bot):
                     )
                     en_aslt_live = (
                         bool(self.en_assault_t_ids)
-                        and s.round <= 11
+                        and s.round <= 11 + self.extra_open_r
                         and not self.ever_sank_enemy_transport
                         and self.home_kills_during_alert == 0
                     )
@@ -3099,9 +3289,9 @@ class TridentBot(bb.Bot):
                         or self.home_invasion_active()
                         or (
                             not sea_supremacy_dk
-                            and not (first_rush and s.round <= 9 and (have_g_dk or home_caps_dk <= 2))
+                            and not (first_rush and s.round <= 9 + self.extra_open_r and (have_g_dk or home_caps_dk <= 2))
                             and not (
-                                s.round <= 11
+                                s.round <= 11 + self.extra_open_r
                                 and my_caps_isle_dk == 0
                                 and (self.isle_known_capturers(isle) >= 2 or have_g_dk)
                                 and not enemy_on_home
@@ -3109,7 +3299,7 @@ class TridentBot(bb.Bot):
                             )
                             and (
                                 self.port_sea_dist <= 21
-                                or (not self.ever_killed_enemy_galley and not self.enemy_galleys_seen and s.round <= 14)
+                                or (not self.ever_killed_enemy_galley and not self.enemy_galleys_seen and s.round <= 14 + self.extra_open_r)
                             )
                         )
                     )
@@ -3293,7 +3483,7 @@ class TridentBot(bb.Bot):
                     sum(1 for p in s.passengers(e) if self.types[p.type].capture)
                     for e in self.enemies.values()
                     if self.types[e.type].transport
-                    and any(bb.distance(e.hex, x.hex) <= 7 for x in sites)
+                    and any(bb.distance(e.hex, x.hex) <= self.t_move + 1 for x in sites)
                 )
 
             en_caps_seaborne = _seaborne_en_caps()
@@ -3384,12 +3574,25 @@ class TridentBot(bb.Bot):
                         f["phase"], f["waited"] = "wait", 0
                         return True
                 else:
-                    # If our ferry wagon STILL has 0 MP (just boarded this turn so it CANNOT unload anyway!),
-                    # hold our ready combat troops safely aboard T1 for this ONE turn (zero delay for W!)
-                    # instead of dumping them into P1's 3-hex walk-and-strike kill zone — next turn T1 pulls
-                    # right up for an instant Amphibious First Strike OR lands all 4 together on a safe beach!
+                    # Hold ready combat troops safely aboard T1 for ONE turn (never dumping them onto exposed 0%
+                    # plains in P1's 1-turn kill zone!) when our ferry wagon is still sleeping OR all adjacent
+                    # beaches are suicidal 0% plains under 2+ enemy Infantry strike range!
                     wagon_sleeping = any(self.types[p.type].carry and p.mp <= 0 for p in s.passengers(t))
-                    if wagon_sleeping and t.hex not in galley_d_a and f.get("ambush_wait", 0) < 1:
+                    adj_beaches_a = [
+                        b for b in bb.neighbors(t.hex)
+                        if self.land.get(b) == isle and b not in self.enemy_hex and self.occ.get(b, 0) < self.limit
+                    ]
+                    beaches_suicidal = (
+                        bool(cur_en_caps)
+                        and bool(adj_beaches_a)
+                        and all(
+                            self.defense.get(b, 0) < 25
+                            and danger.get(b, 0.0) >= 1.5
+                            and not any(bb.distance(b, e.hex) == 1 for e in cur_en_caps)
+                            for b in adj_beaches_a
+                        )
+                    )
+                    if (wagon_sleeping or beaches_suicidal) and t.hex not in galley_d_a and f.get("ambush_wait", 0) < 1:
                         # If Scout-First just stepped ashore to reveal the island, pull Scout right back aboard T1
                         # before holding so we NEVER abandon Scout alone to die 3v1!
                         if scout_u is not None and scout_u.id in s.units and not scout_u.carrier:
@@ -3566,10 +3769,10 @@ class TridentBot(bb.Bot):
                     if not self.types[p.type].carry and not self.types[p.type].skirmish and p.mp <= 0
                 ]
                 en_t_near_mid = any(
-                    self.types[e.type].transport and any(bb.distance(e.hex, x.hex) <= 7 for x in sites)
+                    self.types[e.type].transport and any(bb.distance(e.hex, x.hex) <= self.t_move + 1 for x in sites)
                     for e in self.enemies.values()
                 ) or any(
-                    s.round - tr <= 2 and any(bb.distance(th, x.hex) <= 7 for x in sites)
+                    s.round - tr <= 2 and any(bb.distance(th, x.hex) <= self.t_move + 1 for x in sites)
                     for _, (th, _, tr, _, _, _) in self.en_trans_mem.items()
                 )
                 hold_wagon_for_escort = (
@@ -3593,12 +3796,16 @@ class TridentBot(bb.Bot):
                         reach = self.reachable(p)
                         opts = [h for h in reach if self.land.get(h) == isle]
                         if opts:
-                            # Scouts avoid landing adjacent to enemy melee (stay safe to snipe wagons next turn!)
+                            # Scouts avoid landing adjacent to enemy melee AND leave an open slot on the landing
+                            # beach when a Wagon is still aboard T so W never gets stack-locked inside T!
                             if self.types[p.type].skirmish and not self.types[p.type].capture:
+                                w_still_aboard = any(self.types[q.type].carry for q in s.passengers(t))
+                                t_adj_b = set(bb.neighbors(t.hex)) if w_still_aboard else set()
                                 best_h = max(
                                     opts,
                                     key=lambda h: (
-                                        -4.0 * danger.get(h, 0.0)
+                                        -(15.0 if (w_still_aboard and h in t_adj_b and self.occ.get(h, 0) >= self.limit - 1) else 0.0)
+                                        - 4.0 * danger.get(h, 0.0)
                                         + self.defense.get(h, 0) / 20.0
                                         - min(self.site_field[x.id].get(h, 99) for x in sites) * 0.5,
                                     ),
@@ -3748,7 +3955,7 @@ class TridentBot(bb.Bot):
                     continue
                 sf_sb = self.sea_field([e_sb.hex])
                 beaches_sb = {
-                    b for sh, sd in sf_sb.items() if sd <= 5
+                    b for sh, sd in sf_sb.items() if sd <= self.types[e_sb.type].move
                     for b in bb.neighbors(sh)
                     if self.land.get(b) == isle and self.occ.get(b, 0) == 0
                 }
@@ -3797,10 +4004,18 @@ class TridentBot(bb.Bot):
                     or (enemy_on_isle and w.wheat >= 600)
                 )
                 # Evacuate wagon onto transport immediately if in 1-turn lethal danger!
-                # NEVER ping-pong an EMPTY wagon back onto T1 when we are NOT outnumbered and w's hex is non-lethal
-                # (staging ashore beside the site saves 2-3 harvest turns once our Infantry clear the enemy Scout/Wagon!).
+                # NEVER ping-pong an EMPTY wagon back onto T1 when a safe inland hex exists on middle
+                # (staging ashore out of enemy Galley/Infantry reach saves 4-6 turns once our G1/I1+I2 win!).
+                has_safe_mid_hex = (
+                    w.wheat == 0
+                    and not enemy_outnumbers
+                    and any(
+                        self.land.get(h) == isle and w_dmg.get(h, 0) < w.hp and seaborne_site_dmg.get(h, 0) < w.hp
+                        for h in self.reachable(w)
+                    )
+                )
                 wagon_in_danger = (
-                    w_dmg.get(w.hex, 0) >= w.hp
+                    (w_dmg.get(w.hex, 0) >= w.hp and not has_safe_mid_hex)
                     or (w_dmg.get(w.hex, 0) >= w.hp * 0.65 and w.wheat >= 100)
                     or (enemy_outnumbers and (w.wheat > 0 or not avail_sites))
                     or (enemy_on_isle and w.wheat > 0 and not avail_sites)
@@ -3913,14 +4128,14 @@ class TridentBot(bb.Bot):
             # while our wagon is still ashore harvesting on middle, immediately reposition T1 to a safe
             # middle-coast berth out of galley_d (within 1-turn wagon boarding reach when possible) so no
             # enemy Galley can ever get free hits on our waiting Transport!
-            if not evacuated_home and ashore and not t.fresh and not t.acted and t.mp > 0:
+            if not evacuated_home and (ashore or (aboard_empty_wagon and my_guards)) and not t.fresh and not t.acted and t.mp > 0:
                 galley_d_w2, shore_d_w2 = self.naval_danger()
                 if t.hex in galley_d_w2 or t.hex in shore_d_w2:
                     sea_w2 = self.sea.get(t.hex)
                     reach_tw2 = self.reachable(t)
                     reach_tw2[t.hex] = ""
-                    w_ref = ashore[0]
-                    w_stride = max(1, self.types[w_ref.type].move)
+                    ref_hex_w2 = ashore[0].hex if ashore else my_guards[0].hex
+                    w_stride = max(1, self.w_move)
                     my_pw_w2 = self.port_water[self.my_port_cid] if self.my_port_cid is not None else []
                     my_f_w2 = self.sea_field(my_pw_w2) if my_pw_w2 else {}
                     safe_berths = [
@@ -3932,9 +4147,9 @@ class TridentBot(bb.Bot):
                         best_sb = min(
                             safe_berths,
                             key=lambda h: (
-                                0 if bb.distance(h, w_ref.hex) <= w_stride else 1,
+                                0 if bb.distance(h, ref_hex_w2) <= w_stride else 1,
                                 my_f_w2.get(h, 99),
-                                bb.distance(h, w_ref.hex),
+                                bb.distance(h, ref_hex_w2),
                                 h,
                             ),
                         )
@@ -3943,15 +4158,16 @@ class TridentBot(bb.Bot):
                     else:
                         safe_sea = [h for h in reach_tw2 if h not in galley_d_w2 and h not in shore_d_w2]
                         if safe_sea:
-                            best_ss = min(safe_sea, key=lambda h: (bb.distance(h, w_ref.hex), my_f_w2.get(h, 99), h))
+                            best_ss = min(safe_sea, key=lambda h: (bb.distance(h, ref_hex_w2), my_f_w2.get(h, 99), h))
                             if reach_tw2[best_ss]:
                                 self.go(t, reach_tw2[best_ss])
 
             if not evacuated_home:
                 if not ashore:
+                    galley_d_chk, _ = self.naval_danger()
                     if aboard_has_wheat or not aboard_empty_wagon:
                         f["phase"], f["waited"] = "back", 0
-                    elif f["waited"] >= (6 if (my_guards and t.hex not in galley_d_em) else 2):
+                    elif f["waited"] >= (6 if (my_guards and (t.hex not in galley_d_chk or t.hp > 60)) else 2):
                         f["aborted_trip"] = s.round
                         f["phase"], f["waited"] = "back", 0
                 elif aboard_has_wheat and f["waited"] >= 8:
@@ -3982,10 +4198,22 @@ class TridentBot(bb.Bot):
                     not w.carrier and w.wheat == 0 and self.land.get(w.hex) == self.home_land
                     for w in my_fws
                 )
-                need_standoff = (
-                    (have_g_sh == 0 and 10 <= my_port_sh.bread < g_cost_sh)
-                    or (have_g_sh == 1 and not empty_fw_waiting and 40 <= my_port_sh.bread < g_cost_sh)
-                )
+                est_drain_sh = sum(
+                    max(0, self.ration_max - u.rations)
+                    for u in [t] + list(s.passengers(t))
+                ) * self.ration_cost
+                if self.ration_cost >= 4:
+                    need_standoff = (
+                        (have_g_sh == 0 and 10 <= my_port_sh.bread < g_cost_sh)
+                        or (have_g_sh == 1 and not empty_fw_waiting and 40 <= my_port_sh.bread < g_cost_sh)
+                    )
+                else:
+                    need_standoff = (
+                        est_drain_sh > 0
+                        and my_port_sh.bread < g_cost_sh
+                        and (have_g_sh == 0 or (have_g_sh == 1 and not empty_fw_waiting))
+                        and my_port_sh.bread + self.city_bread >= g_cost_sh - est_drain_sh
+                    )
                 if need_standoff:
                     galley_d_sh, shore_d_sh = self.naval_danger()
                     sea_sh = self.sea.get(t.hex)
@@ -4109,6 +4337,11 @@ class TridentBot(bb.Bot):
             not u.carrier and u.rations < 22 and bb.distance(u.hex, city.hex) <= 1
             for u in s.my_units()
         )
+        # Under low ration_cost (<= 3), overnight ration drain is minimal — always unload wheat immediately
+        # so Port builds T1/G2/G3 with zero deadlock and our wagon gets right back to work!
+        if self.ration_cost <= 3:
+            self.unload(w, w.wheat)
+            return
         # Only ration-shield during r7..26 when building our core 2-4 Galley navy (never on a galley-blockaded
         # port where we need full bread immediately to pump coastal Archers!).
         if w_in_danger or any_hungry or city.built or (is_port and self.galley_blockaded(city)) or s.round < 7 or s.round > 26:
@@ -4121,26 +4354,27 @@ class TridentBot(bb.Bot):
         if is_port:
             have_g_j = sum(1 for u in s.my_units() if u.type == self.galley_code) if self.galley_code else 4
             en_g_j = sum(1 for eid, r in self.enemy_galleys_seen.items() if s.round - r <= 14 and eid not in self.killed_galley_ids)
-            # Only JIT-split when we actually want another ship/galley next turn!
-            if have_g_j >= (4 if en_g_j >= 2 else 2):
+            # Only JIT-split when we actually want another ship/galley next turn (under cheap rations,
+            # overnight drain is tiny once >= 1 Galley is out and Port needs full bread for multi-ship bursts!).
+            if have_g_j >= (4 if en_g_j >= 2 else 2) or (self.ration_cost <= 3 and have_g_j >= 1 and s.round >= 12 + self.extra_open_r):
                 self.unload(w, w.wheat)
                 return
-            g_cost_j = self.types[self.galley_code].cost if self.galley_code else 200
+            g_cost_j = self.g_cost
             # Match build_all()'s exact bread threshold (0 keep during r<=20 or naval arms race!)
-            extra_keep = 0 if (s.round <= 20 or en_g_j >= 1) else 50
+            extra_keep = 0 if (s.round <= 20 or en_g_j >= 1) else max(16, 10 * self.ration_cost)
             target_b = g_cost_j + extra_keep
         else:
-            # Inland Home City: fund 1 Archer/Infantry (120 + 30 keep = 150) without burning leftover 180 bread!
-            a_cost_j = self.types[self.archer_code].cost if self.archer_code else 120
-            target_b = max(self.types[self.inf_code].cost, a_cost_j) + 30
+            # Inland Home City: fund 1 Archer/Cavalry/Infantry without burning surplus bread!
+            a_cost_j = self.archer_cost if self.archer_code else self.inf_cost
+            target_b = max(self.inf_cost, a_cost_j) + max(12, 6 * self.ration_cost)
         need = max(0, target_b - city.bread)
         if need == 0 and (not is_port or self.launch_hex(city) is not None):
             # City ALREADY has enough bread for this turn's single build (cities can only build 1 unit/turn!).
-            # Keep our wheat safely inside the Wagon until next turn so overnight rations don't burn 180 bread!
+            # Keep our wheat safely inside the Wagon until next turn so overnight rations don't burn surplus!
             return
-        if is_port and city.bread + w.wheat < target_b and s.round <= 11:
+        if is_port and city.bread + w.wheat < target_b and s.round <= 11 + self.extra_open_r:
             have_t_j = any(u.type == self.transport_code for u in s.my_units()) if self.transport_code else True
-            t_cost_j = self.types[self.transport_code].cost if self.transport_code else 150
+            t_cost_j = self.t_cost
             saving_for_g2_j = (
                 (not have_t_j)
                 and self.ever_built_galley
@@ -4156,11 +4390,8 @@ class TridentBot(bb.Bot):
             )
             tot_b = city.bread + w.wheat
             if saving_for_g2_j and (tot_b >= target_b - 25 or tot_b < t_cost_j or en_g_j > have_g_j):
-                # Port is saving for G2 (200) and either hits 200 within 1-2 turns, cannot even afford T1 yet,
-                # or faces a live enemy Galley — hold wheat safely inside Wagon so overnight rations don't vaporize it!
-                # (If 150 <= tot_b < 175 with 0 live enemy Galleys, unload now so build_all() launches T1 immediately!)
                 return
-        if need > 0 and w.wheat >= need + 100:
+        if need > 0 and w.wheat >= need + self.inf_cost:
             self.unload(w, need)
         else:
             self.unload(w, w.wheat)
@@ -4174,9 +4405,9 @@ class TridentBot(bb.Bot):
             if self.state.round - r <= 18 and eid not in self.killed_galley_ids
         )
         need_ship_res = self.galley_code and (have_g_lg < 2 or (en_g_lg >= 1 and have_g_lg < 4))
-        reserve = (self.types[self.galley_code].cost + 10) if need_ship_res else 80
+        reserve = (self.g_cost + max(4, 2 * self.ration_cost)) if need_ship_res else max(30, 16 * self.ration_cost)
         avail = min(need_b, port.bread - reserve, self.cargo_max - w.wheat - w.bread)
-        if avail >= 50:
+        if avail >= max(20, 10 * self.ration_cost):
             self.load(w, avail)
 
     def _land_wagon_in_port(self, w, port, isle):
@@ -4274,7 +4505,7 @@ class TridentBot(bb.Bot):
             # Keep coastal archers ashore if enemy ships are near our home island!
             en_ships_near = any(
                 self.types[e.type].naval and any(
-                    bb.distance(e.hex, c.hex) <= 5
+                    bb.distance(e.hex, c.hex) <= max(self.g_move, self.t_move)
                     for c in s.my_cities() if self.land.get(c.hex) == self.home_land
                 )
                 for e in self.enemies.values()
@@ -4305,9 +4536,10 @@ class TridentBot(bb.Bot):
                     caps_in = sum(1 for u in aboard if self.types[u.type].capture) + sum(
                         1 for uid in coming if self.types[s.units[uid].type].capture
                     )
+                    need_caps_boat = min(self.passengers_max, self.one_turn_caps)
                     cands = [u for u in unassigned if u.id not in self.crew_of]
                     cands.sort(key=lambda u: (
-                        (0 if self.types[u.type].capture else 1) if caps_in < 2 else 0,
+                        (0 if self.types[u.type].capture else 1) if caps_in < need_caps_boat else (0 if u.type == self.cav_code else 1),
                         self.types[u.type].skirmish,
                         self.city_field[port.id].get(u.hex, 1 << 30),
                         u.id,
@@ -4331,10 +4563,12 @@ class TridentBot(bb.Bot):
             if adj:
                 self.move_unit_toward(u, self.distance_field(adj), danger, caution=1.0)
 
-        # Launch logic: coordinate waves if we have 2+ assault transports!
+        # Launch logic: coordinate waves if we have 2+ assault transports, and respect capture_points
+        # (requiring >= one_turn_caps units per invasion boat when cities take 250+ capture points)!
+        min_wave_unit = min(self.passengers_max, max(2, self.one_turn_caps))
         other_almost_ready = sum(
             1 for t in assault_ts
-            if self.assaults[t.id]["phase"] == "gather" and len(s.passengers(t)) >= 2
+            if self.assaults[t.id]["phase"] == "gather" and len(s.passengers(t)) >= min_wave_unit
         )
         for t in assault_ts:
             if self.out_of_time() or t.id not in s.units or t.fresh:
@@ -4354,8 +4588,8 @@ class TridentBot(bb.Bot):
                     if (
                         (full and not pair_wait)
                         or (urgent and len(aboard) >= 2)
-                        or (len(aboard) >= 3 and a["waited"] >= 2)
-                        or (len(aboard) >= 2 and not coming and a["waited"] >= 3)
+                        or (len(aboard) >= min_wave_unit and not pair_wait and a["waited"] >= 2)
+                        or (len(aboard) >= 2 and not coming and a["waited"] >= (4 if self.one_turn_caps >= 3 else 3))
                         or a["waited"] >= 5
                     ):
                         for uid in coming:
@@ -4402,10 +4636,45 @@ class TridentBot(bb.Bot):
         if not goals:
             return
         galley_d, shore_d = self.naval_danger()
-        safe_goals = [w for w in goals if w not in shore_d] or goals
-        if t.hex not in goals:
-            self.safe_sail(t, self.sea_field(safe_goals), avoid=shore_d, hard_avoid=galley_d)
-        if t.id in s.units and t.hex in goals:
+        # If enemy coastal Archers cover ALL primary city landings, ALSO consider undefended back-beaches
+        # on the same enemy island so our assault wave lands unopposed and slaughters the Archers overland!
+        safe_goals = [w for w in goals if w not in shore_d and w not in galley_d]
+        land_goals = list(goals)
+        if not safe_goals and target[0] == "city":
+            en_isle_l = self.land.get(s.cities[target[1]].hex)
+            if en_isle_l is not None:
+                all_isle_w = [w for w in self.isle_landings(en_isle_l) if self.sea.get(w) == sea]
+                safe_back = [w for w in all_isle_w if w not in shore_d and w not in galley_d]
+                if safe_back:
+                    safe_goals = safe_back
+                    land_goals = list(set(goals) | set(safe_back))
+        if not safe_goals:
+            safe_goals = [w for w in goals if w not in galley_d] or goals
+        if t.hex not in land_goals:
+            reach_t = self.reachable(t)
+            direct_land = [w for w in land_goals if w in reach_t and w not in galley_d]
+            if direct_land:
+                # Storm the beach immediately whenever a landing hex is reachable THIS turn (our troops
+                # disembark right away — never freeze outside enemy Archers for 50 turns!).
+                t_hex = s.cities[target[1]].hex if target[0] == "city" else direct_land[0]
+                best_dl = min(
+                    direct_land,
+                    key=lambda w: (1 if w in shore_d else 0, bb.distance(w, t_hex), len(reach_t[w]), w),
+                )
+                self.go(t, reach_t[best_dl])
+            else:
+                # If all target landings are inside shore_d (or we've stalled 2+ turns outside Archers with healthy HP),
+                # push straight through shore_d instead of ping-ponging forever!
+                all_in_shore = all(w in shore_d for w in safe_goals)
+                push_shore = all_in_shore or (t.hp >= int(self.t_max_hp * 0.6) and a.get("sea_stall", 0) >= 2)
+                prev_h_a = t.hex
+                self.safe_sail(t, self.sea_field(safe_goals), avoid=() if push_shore else shore_d, hard_avoid=galley_d)
+                if t.id in s.units and t.hex == prev_h_a:
+                    a["sea_stall"] = a.get("sea_stall", 0) + 1
+                else:
+                    a["sea_stall"] = 0
+        if t.id in s.units and t.hex in land_goals:
+            a["sea_stall"] = 0
             self._land_assault(t, target)
             if not s.passengers(t):
                 a["phase"], a["waited"] = "return", 0
@@ -4708,7 +4977,15 @@ class TridentBot(bb.Bot):
                     skip_plan = False
                     if et_k.skirmish and not et_k.capture and not et_k.naval:
                         plan_uids = {u.id for u, _, _ in plan}
-                        if len(plan) >= 2 and any(
+                        e_on_mid = self.land.get(e.hex) in self.resource_isles()
+                        # On middle island 2I+S vs 2I+S brawls, a 1-turn Scout kill costs ~12 HP retaliation
+                        # and immediately wins the numbers advantage (unless we can 1-turn kill an enemy capturer!).
+                        can_kill_cap_here = any(
+                            self.types[f.type].capture and self.land.get(f.hex) == self.land.get(e.hex)
+                            and sum(x[4] for x in opts_by_enemy.get(f.id, ())) >= f.hp
+                            for f in self.enemies.values()
+                        )
+                        if len(plan) >= 2 and (not e_on_mid or can_kill_cap_here) and any(
                             sc > 10.0 and u.id in plan_uids and self.types[f.type].capture
                             and self.land.get(f.hex) == self.land.get(e.hex)
                             for sc, u, f, _, _ in all_singles
@@ -4725,15 +5002,17 @@ class TridentBot(bb.Bot):
                             # Don't take Scout-bait into 2+ enemy Infantry on exposed plains!
                             skip_plan = True
                     # NEVER let heavy combat units waste their turn in best_kill finishing an enemy Wagon
-                    # when enemy Infantry are right beside them — UNLESS the wagon is carrying >= 500 wheat,
-                    # OR >= 250 wheat while only <= 1 enemy Infantry remains (vaporizes Breakwater's r7 350-750 wheat!)!
+                    # when enemy Infantry are right beside them — UNLESS the wagon is carrying >= 250 wheat
+                    # (or >= 200 / sitting ON a middle wheat site about to harvest 500-1000 wheat!).
                     if not skip_plan and et_k.carry and any(not self.types[u.type].skirmish for u, _, _ in plan):
                         en_heavy_k = sum(
                             1 for f in self.enemies.values()
                             if f.id != e.id and not f.carrier and self.types[f.type].capture
                             and self.land.get(f.hex) == self.land.get(e.hex)
                         )
-                        low_value_w = e.wheat < (250 if en_heavy_k <= 1 else 500)
+                        e_on_mid_w = self.land.get(e.hex) in self.resource_isles()
+                        harvesting_mid = e_on_mid_w and (e.wheat >= 200 or (e.hex in self.site_at and self.known_site_wheat.get(self.site_at[e.hex], 0) >= 200))
+                        low_value_w = (not harvesting_mid) and e.wheat < (250 if en_heavy_k <= 1 else 500)
                         if low_value_w:
                             plan_uids = {u.id for u, _, _ in plan}
                             if any(
@@ -4826,7 +5105,7 @@ class TridentBot(bb.Bot):
                 and self.land.get(f.hex) == e_land
                 for f in self.enemies.values()
             )
-            if en_heavy_here:
+            if en_heavy_here and not (e_land in self.resource_isles() and (is_kill_plan or new_e_hp == 0)):
                 gain *= 0.42
         elif et.capture and not et.naval:
             gain *= 1.35
@@ -5003,12 +5282,18 @@ class TridentBot(bb.Bot):
                         self.move_unit_toward(u, self.distance_field(goals), danger, caution=0.5)
                 elif en_isle:
                     # Hold >=25% Forest/Hill cover and FORTIFY instead of walking onto 0% plains inside
-                    # enemy Infantry's 2-shot kill range (forces Breakwater's march() onto 0% plains!).
+                    # enemy Infantry's 2-shot kill range — UNLESS we are far (> 2) from enemy Infantry AND
+                    # not yet adjacent to the wheat sites while an enemy Wagon is on the island (contest the wheat!).
                     if (
                         ut.capture
                         and en_caps_here
                         and self.defense.get(u.hex, 0) >= 25
                         and min(bb.distance(u.hex, e.hex) for e in en_caps_here) <= 3
+                        and not (
+                            en_wagons
+                            and min(bb.distance(u.hex, e.hex) for e in en_caps_here) >= 2
+                            and min(bb.distance(u.hex, x.hex) for x in r_isles[l]) >= 2
+                        )
                     ):
                         # Only step closer if there is a >=25% cover hex closer to enemy Infantry!
                         reach_m = self.reachable(u)
@@ -5029,6 +5314,56 @@ class TridentBot(bb.Bot):
                                 ),
                             )
                             self.go(u, reach_m[best_cs])
+                        continue
+                    if ut.skirmish and not ut.capture and en_caps_here:
+                        # NEVER park our Scout inside enemy 2-Infantry strike range (inf_move + 1 = 3 hexes!)
+                        # where Breakwater 2I+S one-turn kills S for ~12 HP retaliation! Prioritize MAXIMIZING
+                        # distance from enemy Infantry FIRST (even stepping off our I1+I2 stack!) so S stays alive!
+                        my_caps_m = [
+                            x for x in s.my_units()
+                            if not x.carrier and self.land.get(x.hex) == l and self.types[x.type].capture
+                        ]
+                        reach_sc_m = self.reachable(u)
+                        reach_sc_m[u.hex] = ""
+                        inf_reach_sc = max((self.types[e.type].move + self.types[e.type].range_max for e in en_caps_here), default=3)
+                        need_gap = (inf_reach_sc + 1) if len(en_caps_here) >= 2 else max(3, inf_reach_sc)
+                        safe_sc = [
+                            h for h in reach_sc_m
+                            if self.land.get(h) == l and danger.get(h, 0.0) < 1.0
+                            and min(bb.distance(h, e.hex) for e in en_caps_here) >= need_gap
+                        ] or [
+                            h for h in reach_sc_m
+                            if self.land.get(h) == l and danger.get(h, 0.0) < 1.3
+                            and min(bb.distance(h, e.hex) for e in en_caps_here) >= 3
+                        ] or [
+                            h for h in reach_sc_m
+                            if self.land.get(h) == l
+                            and min(bb.distance(h, e.hex) for e in en_caps_here) >= 2
+                        ]
+                        if safe_sc:
+                            if my_caps_m:
+                                best_sc_m = min(
+                                    safe_sc,
+                                    key=lambda h: (
+                                        -min(need_gap, min(bb.distance(h, e.hex) for e in en_caps_here)),
+                                        danger.get(h, 0.0),
+                                        min(bb.distance(h, c_u.hex) for c_u in my_caps_m),
+                                        -self.defense.get(h, 0),
+                                        len(reach_sc_m[h]),
+                                        h,
+                                    ),
+                                )
+                            else:
+                                best_sc_m = max(
+                                    safe_sc,
+                                    key=lambda h: (
+                                        min(bb.distance(h, e.hex) for e in en_caps_here),
+                                        self.defense.get(h, 0),
+                                        -danger.get(h, 0.0),
+                                    ),
+                                )
+                            if reach_sc_m[best_sc_m]:
+                                self.go(u, reach_sc_m[best_sc_m])
                         continue
                     goals = [e.hex for e in en_caps_here] if (ut.capture and en_caps_here) else [e.hex for e in en_isle]
                     self.move_unit_toward(u, self.distance_field(goals), danger, caution=1.15)
@@ -5070,7 +5405,7 @@ class TridentBot(bb.Bot):
                             e for e in self.enemies.values()
                             if self.types[e.type].transport
                             and sum(1 for p in s.passengers(e) if self.types[p.type].capture) >= 1
-                            and any(bb.distance(e.hex, b) <= 7 for b in isle_beaches)
+                            and any(bb.distance(e.hex, b) <= self.t_move + 1 for b in isle_beaches)
                         ]
                         if en_t_mid:
                             threat_b = {
@@ -5094,27 +5429,49 @@ class TridentBot(bb.Bot):
                                         far_t = max(min(bb.distance(h, b) for b in threat_b) for h in all_mid_l)
                                         pool = [h for h in all_mid_l if min(bb.distance(h, b) for b in threat_b) == far_t] or pool
                         if not en_t_mid:
+                            en_p_sc = s.cities[self.enemy_port_cid].hex if self.enemy_port_cid is not None else None
+                            my_p_sc = s.cities[self.my_port_cid].hex if self.my_port_cid is not None else None
+                            my_caps_m0 = [
+                                x for x in s.my_units()
+                                if not x.carrier and self.land.get(x.hex) == l and self.types[x.type].capture
+                            ]
+                            min_cap_en_d = (
+                                min(bb.distance(c_u.hex, en_p_sc) for c_u in my_caps_m0)
+                                if (en_p_sc is not None and my_caps_m0) else 0
+                            )
+                            # NEVER walk our Scout closer to enemy Port than our own middle Infantry!
+                            # Stage behind/beside our Infantry on the home-port side so an enemy landing
+                            # cannot 1-turn isolate & snipe our Scout before our Infantry engage!
+                            behind_caps = [
+                                h for h in (near_sites or pool)
+                                if en_p_sc is None or bb.distance(h, en_p_sc) >= min_cap_en_d
+                            ]
+                            cand_sc = behind_caps or pool
                             deep_sc = [
-                                h for h in near_sites
+                                h for h in cand_sc
                                 if not isle_beaches or min(bb.distance(h, b) for b in isle_beaches) >= 2
                             ]
-                            if deep_sc:
+                            if deep_sc and en_p_sc is not None and my_p_sc is not None:
+                                best_sc_h = max(
+                                    deep_sc,
+                                    key=lambda h: (
+                                        bb.distance(h, en_p_sc) - bb.distance(h, my_p_sc),
+                                        self.defense.get(h, 0),
+                                    ),
+                                )
+                                pool = [best_sc_h]
+                            elif deep_sc:
                                 pool = deep_sc
-                            else:
-                                # Prefer cover hexes on the FRIENDLY/HOME-PORT side (away from enemy Port's
-                                # approach beaches!) so an enemy Transport landing from their side cannot 1-shot Scout!
-                                en_p_sc = s.cities[self.enemy_port_cid].hex if self.enemy_port_cid is not None else None
-                                my_p_sc = s.cities[self.my_port_cid].hex if self.my_port_cid is not None else None
-                                if en_p_sc is not None and my_p_sc is not None:
-                                    best_sc_h = max(
-                                        pool,
-                                        key=lambda h: (
-                                            self.defense.get(h, 0) >= 25,
-                                            bb.distance(h, en_p_sc) - bb.distance(h, my_p_sc),
-                                            self.defense.get(h, 0),
-                                        ),
-                                    )
-                                    pool = [best_sc_h]
+                            elif en_p_sc is not None and my_p_sc is not None:
+                                best_sc_h = max(
+                                    cand_sc,
+                                    key=lambda h: (
+                                        self.defense.get(h, 0) >= 25,
+                                        bb.distance(h, en_p_sc) - bb.distance(h, my_p_sc),
+                                        self.defense.get(h, 0),
+                                    ),
+                                )
+                                pool = [best_sc_h]
                     if pool:
                         top_def = max(self.defense.get(h, 0) for h in pool)
                         best_hills = [h for h in pool if self.defense.get(h, 0) >= max(25, top_def - 15)] or pool
@@ -5312,8 +5669,9 @@ class TridentBot(bb.Bot):
                     else next((c for c in local_mine_h if self.port_seas[c.id]), local_mine_h[0] if local_mine_h else None)
                 )
                 if ut.skirmish and not ut.capture:
+                    t_warn_d = max(4, self.t_move - 1)
                     near_raid_t = any(
-                        self.types[e.type].transport and len(s.passengers(e)) > 0 and bb.distance(e.hex, u.hex) <= 4
+                        self.types[e.type].transport and len(s.passengers(e)) > 0 and bb.distance(e.hex, u.hex) <= t_warn_d
                         for e in self.enemies.values()
                     )
                     if near_raid_t and target_c is not None:
@@ -5323,7 +5681,7 @@ class TridentBot(bb.Bot):
                         home_coast_land = [
                             h for h, lid in self.land.items()
                             if lid == l and any(n in self.sea_hexes for n in bb.neighbors(h))
-                            and not any(self.types[e.type].transport and len(s.passengers(e)) > 0 and bb.distance(e.hex, h) <= 4 for e in self.enemies.values())
+                            and not any(self.types[e.type].transport and len(s.passengers(e)) > 0 and bb.distance(e.hex, h) <= t_warn_d for e in self.enemies.values())
                         ]
                         if home_coast_land:
                             sweep = min(home_coast_land, key=lambda h: bb.distance(h, ref_h))
@@ -5435,7 +5793,7 @@ class TridentBot(bb.Bot):
                 # once enemy G1 is dead or T1 is built, move Scout back to Port to board T1 for vision 4 on middle!
                 if ut.skirmish and not ut.capture and self.lookout_hex:
                     near_t_sc = any(
-                        self.types[e.type].transport and len(s.passengers(e)) > 0 and bb.distance(e.hex, u.hex) <= 4
+                        self.types[e.type].transport and len(s.passengers(e)) > 0 and bb.distance(e.hex, u.hex) <= max(4, self.t_move - 1)
                         for e in self.enemies.values()
                     )
                     if near_t_sc and local_mine:
@@ -5713,14 +6071,14 @@ class TridentBot(bb.Bot):
                 and w.wheat == 0 and w.bread == 0
                 and local_ports and safe_inland
                 and (
-                    (not have_t and local_ports[0].bread < 150 and safe_inland[0].bread >= 160)
-                    or ((have_t or home_caps_lw >= 3) and have_g_lw < 2 and local_ports[0].bread < 200 and safe_inland[0].bread >= 120)
+                    (not have_t and local_ports[0].bread < self.t_cost and safe_inland[0].bread >= self.t_cost + 10)
+                    or ((have_t or home_caps_lw >= 3) and have_g_lw < 2 and local_ports[0].bread < self.g_cost and safe_inland[0].bread >= self.inf_cost + 20)
                 )
             ):
                 if w.hex != safe_inland[0].hex:
                     self.enter_city(w, safe_inland[0], danger)
-                if w.hex == safe_inland[0].hex and safe_inland[0].bread >= 100:
-                    self.load(w, min(self.cargo_max, safe_inland[0].bread - 30))
+                if w.hex == safe_inland[0].hex and safe_inland[0].bread >= self.inf_cost:
+                    self.load(w, min(self.cargo_max, safe_inland[0].bread - max(12, 6 * self.ration_cost)))
                 continue
 
             if local_sites:
@@ -5859,42 +6217,51 @@ class TridentBot(bb.Bot):
                     and bool(self.resource_isles())
                     and self.galley_code is not None
                     and have_g_lw0 < 2
-                    and s.round <= 11
+                    and s.round <= 11 + self.extra_open_r
                     and (self.saw_home_raid or bool(self.en_assault_t_ids) or inv_active or en_home_vis_now or en_g_live_lw0 > have_g_lw0)
                 )
+                other_home_wheat = sum(
+                    u.wheat for u in s.my_units()
+                    if u.id != w.id and u.type == self.wagon_code and not u.carrier
+                    and self.land.get(u.hex) == l
+                )
                 if (not have_t) and (self.ever_built_galley or about_to_build_g1) and local_ports:
-                    # Wait 1 extra turn ONLY if needed so ONE single home-site load guarantees G2 (during a home raid!)
-                    # or T1 immediately, accounting for ration drain at Port!
+                    # Wait 1 extra turn ONLY if needed so ONE single home-site load guarantees G2 (during a home raid
+                    # or when W1 is already bringing T1's wheat!) or T1 immediately, accounting for ration drain!
                     port0 = local_ports[0]
-                    g_cost = self.types[self.galley_code].cost if self.galley_code else 200
+                    g_cost = self.g_cost
                     g_deduct = g_cost if about_to_build_g1 else 0
                     rem_bread = max(0, port0.bread - g_deduct)
                     walk_turns = max(1, math.ceil(self.city_field[port0.id].get(site.hex, 4) / max(1, self.types[w.type].move)))
                     walk_income = 0 if (want_g2_first_lw or inv_active or rem_bread < 50) else self.city_bread * max(0, walk_turns - 1)
-                    eff_rem = max(0, rem_bread - (20 if (want_g2_first_lw or inv_active) else 0))
-                    ship_need = g_cost if want_g2_first_lw else t_cost
-                    min_load = max(120, min(site.cap, ship_need - eff_rem - walk_income))
+                    eff_rem = max(0, rem_bread - (4 * self.ration_cost if (want_g2_first_lw or inv_active) else 0))
+                    t1_covered = other_home_wheat + eff_rem + walk_income >= t_cost
+                    ship_need = g_cost if (want_g2_first_lw or t1_covered) else t_cost
+                    min_load = max(120, min(site.cap, ship_need - (0 if t1_covered else eff_rem) - walk_income))
                 elif (have_t or total_w >= 2) and self.galley_code and local_ports and sum(1 for u in s.my_units() if u.type == self.galley_code) < 2:
-                    # Prevent the 190-bread cliff (including 4-turn port maps where W2 reaches the home site on r4
-                    # before T1 is built at end of r4!): compute exact port bread upon arrival so ONE load hits G1 (200)!
+                    # Prevent the 180-bread G2 cliff: account for overnight ship/unit ration refill drain at Port
+                    # so ONE single home-site load reliably delivers >= g_cost to build G2 3-4 turns earlier!
                     port0 = local_ports[0]
-                    g_cost_w = self.types[self.galley_code].cost
+                    g_cost_w = self.g_cost
                     proj_port_bread = max(0, port0.bread - t_cost) if (not have_t and port0.bread >= t_cost) else port0.bread
                     walk_turns = max(1, math.ceil(self.city_field[port0.id].get(site.hex, 4) / max(1, self.types[w.type].move)))
                     if inv_active or caps_ret_lw > 0:
-                        # Returning evacuation ferry + Infantry drain all Port bread + walk income overnight;
-                        # load 210 instead of 180 so Port hits >= 200 for G1 on arrival instead of stranding at 180!
                         proj_port_bread = 0
                         walk_income = 0
                     else:
-                        walk_income = self.city_bread * walk_turns
-                    g_need = g_cost_w - proj_port_bread - walk_income
+                        # Conservative net port income after unit/ship ration refills while wagon walks back
+                        net_per_turn = max(0, self.city_bread - (3 * self.ration_cost))
+                        walk_income = net_per_turn * max(0, walk_turns - 1)
+                    g_need = g_cost_w + 2 * self.ration_cost - proj_port_bread - walk_income
                     if 100 < g_need <= min(site.cap, self.cargo_max) and g_need <= site.wheat + 90:
                         min_load = g_need
                     else:
-                        min_load = 100 if (s.round <= 12 or port0.bread < 250) else 180
+                        min_load = 100 if (s.round <= 12 + self.extra_open_r or port0.bread < g_cost_w + 50) else 180
+                elif not local_ports and safe_inland and self.archer_code and have_a_now < 2:
+                    # Port is Galley-blockaded! Deliver wheat ASAP to inland Home City to spawn Anti-Blockade Archers!
+                    min_load = max(60, min(site.cap, self.archer_cost - safe_inland[0].bread))
                 else:
-                    min_load = 100 if (s.round <= 12 or (local_ports and local_ports[0].bread < 250)) else 180
+                    min_load = 100 if (s.round <= 12 + self.extra_open_r or (local_ports and local_ports[0].bread < self.g_cost + 50)) else 180
                 if w.hex == site.hex and site.wheat >= min(min_load, site.cap) and (self.cargo_max - w.wheat - w.bread) > 0:
                     self.load(w)
 
@@ -5916,7 +6283,7 @@ class TridentBot(bb.Bot):
                 if self.land.get(x.hex) == f["isle"]:
                     income += x.output
         stock = sum(c.bread for c in s.my_cities()) + sum(u.bread + u.wheat for u in s.my_units())
-        eats_per_unit = max(1.0, 1.35 * self.ration_cost)
+        eats_per_unit = max(1.0, (self.eat_base + 0.35 * self.eat_move) * self.ration_cost)
         return max(8, int((income + stock / 70.0) / eats_per_unit))
 
     def build_all(self):
@@ -5936,6 +6303,8 @@ class TridentBot(bb.Bot):
         have_g = counts.get(self.galley_code, 0)
         have_w = counts.get(self.wagon_code, 0)
         have_a = counts.get(self.archer_code, 0) if self.archer_code else 0
+        have_k = counts.get(self.cav_code, 0) if self.cav_code else 0
+        have_p = counts.get(self.pike_code, 0) if self.pike_code else 0
         if have_g > 0:
             self.ever_built_galley = True
 
@@ -5963,7 +6332,7 @@ class TridentBot(bb.Bot):
         home_port_galley_blockaded = any(self.galley_blockaded(c) for c in home_ports)
         enemy_ships_near_home = home_port_galley_blockaded or any(
             self.types[e.type].naval and not self.types[e.type].transport and any(
-                bb.distance(e.hex, c.hex) <= 5
+                bb.distance(e.hex, c.hex) <= self.g_move
                 for c in s.my_cities() if self.land.get(c.hex) == self.home_land
             )
             for e in self.enemies.values()
@@ -6010,14 +6379,14 @@ class TridentBot(bb.Bot):
             for u in s.my_units()
         )
         port_bread_max = max((c.bread for c in home_ports), default=0)
-        t_cost_b = self.types[self.transport_code].cost if self.transport_code else 150
-        g2_achievable_now = (en_g_live > have_g) or (port_bread_max >= 175) or (port_bread_max < t_cost_b) or home_w_near_g2
+        t_cost_b = self.t_cost
+        g2_achievable_now = (en_g_live > have_g) or (port_bread_max >= self.g_cost - 25) or (port_bread_max < t_cost_b) or home_w_near_g2
         want_g2_before_t1 = (
             g_open_islets
             and self.ever_built_galley
             and have_g < 2
             and have_t == 0
-            and s.round <= 11
+            and s.round <= 11 + self.extra_open_r
             and g2_achievable_now
             and (
                 self.saw_home_raid
@@ -6028,13 +6397,19 @@ class TridentBot(bb.Bot):
                 or en_g_live > have_g
             )
         )
+        cheap_rations = self.ration_cost <= 3
+        max_g = 8 if cheap_rations else 5
         naval_arms_race = (en_galleys_recent >= 2) or (en_g_live >= 2) or (en_galleys_vis >= 2)
+        ports_bread_sum = sum(c.bread for c in self.my_ports())
         if naval_arms_race:
-            want_g = min(5, max(4, en_galleys_recent + 2, en_galleys_vis + 2))
+            want_g = min(max_g, max(5 if cheap_rations else 4, en_g_live + 3, en_galleys_recent + 2, en_galleys_vis + 3))
         else:
-            want_g = min(4, max(2 if (have_t >= 1 or g_open_islets) else 0, en_galleys_recent + 1, en_galleys_vis + 2))
+            base_g = 3 if (cheap_rations and ports_bread_sum >= 2 * self.g_cost and have_t >= 1) else 2
+            want_g = min(max_g - 1, max(base_g if (have_t >= 1 or g_open_islets) else 0, en_g_live + 2, en_galleys_recent + 1, en_galleys_vis + 2))
         if r_isles:
-            if have_g >= (4 if naval_arms_race else 2) and combat_now >= 7 and sum(c.bread for c in self.my_ports()) >= 450:
+            if cheap_rations and have_g >= 3 and combat_now >= 10 and ports_bread_sum >= 2 * self.t_cost:
+                want_t = 4
+            elif have_g >= (4 if naval_arms_race else 2) and combat_now >= (6 if cheap_rations else 7) and ports_bread_sum >= (2 * self.t_cost if cheap_rations else 450):
                 want_t = 3
             elif have_g >= (3 if naval_arms_race else 2) and combat_now >= 4:
                 want_t = 2
@@ -6043,7 +6418,7 @@ class TridentBot(bb.Bot):
         else:
             want_t = 2 if combat_now >= 4 else 1
 
-        # Build a 2nd wagon once T1 is out (or after r5 I#3 on r10+) so our home wheat site is harvested continuously!
+        # Build a 2nd wagon once T1 is out (or in early opening) so our home wheat site is harvested continuously!
         want_w = (
             3 if (self.ferries and have_g >= 2 and combat_now >= 6)
             else (2 if (home_sites_exist and (have_t >= 1 or (g_open_islets and s.round >= 10 and counts.get(self.inf_code, 0) >= 3))) else 1)
@@ -6053,6 +6428,11 @@ class TridentBot(bb.Bot):
             c for c in sorted(s.my_cities(), key=lambda c: (not bool(self.port_seas[c.id]), -c.bread, c.id))
             if not c.built and c.hex not in self.enemy_hex
         ]
+        # When cities take >= 3 capturers to 1-turn capture (capture_points=250) OR rations are cheap (ration_cost<=3),
+        # build W2 at Home City on r4-5 instead of I#3: 2-Infantry Port blitzes can no longer 1-turn capture our Port
+        # and dual home-wagon throughput launches T1 2 turns earlier + funds G2/G3 continuously!
+        open_w2_priority = (not g_open_islets) or self.one_turn_caps >= 3 or cheap_rations
+        pike_thresh = 1 if self.cav_cheap else 2
 
         for c in build_cities:
             if self.out_of_time():
@@ -6062,10 +6442,7 @@ class TridentBot(bb.Bot):
             blockaded = is_port and self.blockaded(c)
 
             # Opening discipline: do NOT spend Home City bread before shuttle wagon loads opening ship bread!
-            # Once shuttle wagon leaves Home City, build W2 (100 bread) on Round 3-4 so we have TWO wagons
-            # harvesting our Home Wheat Site continuously (funding r6-7 T1 after our r3 G1 on Islets, or r7 G1 on Islands!).
-            g_open_islets = (self.port_sea_dist <= 21 and bool(r_isles) and home_sites_exist and self.galley_code is not None)
-            open_ship_cost = self.types[self.galley_code].cost if g_open_islets else (self.types[self.transport_code].cost if self.transport_code else 150)
+            open_ship_cost = self.g_cost if g_open_islets else self.t_cost
             shuttle_loaded = self.opening_shuttle_done or (
                 self.shuttle_wagon in s.units and s.units[self.shuttle_wagon].bread >= open_ship_cost
             )
@@ -6073,17 +6450,15 @@ class TridentBot(bb.Bot):
                 continue
             if (
                 not is_port
+                and not open_w2_priority
                 and g_open_islets
                 and home_sites_exist
-                and s.round <= 8
+                and s.round <= 8 + self.extra_open_r
                 and counts.get(self.inf_code, 0) < 3
                 and home_caps_now < 3
                 and self.occ.get(c.hex, 0) < self.limit
             ):
-                # On compact Islets (r3/4 G1 opening), build r5 I#3 directly INSIDE Home City (0 delay to G1,
-                # 0 delay to T1, 100% garrisoned Home City + Port, crushes 2 I + S home raids 3v2 while keeping
-                # I#1 + I#2 ready at Port to instant-board T1!) instead of feeding a naked r5 W2 to raiders!
-                if c.bread >= self.types[self.inf_code].cost:
+                if c.bread >= self.inf_cost:
                     if self.build(c, self.inf_code):
                         counts[self.inf_code] += 1
                         home_combat_now += 1
@@ -6094,15 +6469,16 @@ class TridentBot(bb.Bot):
                     continue
             if (
                 not is_port
-                and not g_open_islets
+                and open_w2_priority
                 and home_sites_exist
                 and self.wagon_code is not None
-                and s.round <= 8
+                and s.round <= 8 + self.extra_open_r
                 and have_w < 2
                 and not enemy_on_home
+                and not self.saw_home_raid
                 and self.occ.get(c.hex, 0) < self.limit
             ):
-                if c.bread >= self.types[self.wagon_code].cost:
+                if c.bread >= self.w_cost:
                     if self.build(c, self.wagon_code):
                         counts[self.wagon_code] += 1
                         have_w += 1
@@ -6112,8 +6488,13 @@ class TridentBot(bb.Bot):
             if not is_port and not self.opening_shuttle_done and s.round <= 2:
                 continue
 
-            # Keep small reserve early while units have full rations, bigger later!
-            keep = 10 if s.round <= 12 else (50 if is_port else 30)
+            # Keep small reserve scaled to ration_cost (0 reserve at inland Home City if Home has 0 capturers!)
+            if cheap_rations:
+                keep = max(4, 2 * self.ration_cost) if s.round <= 18 + self.extra_open_r else (max(10, 5 * self.ration_cost) if is_port else max(8, 4 * self.ration_cost))
+            else:
+                keep = max(4, 2 * self.ration_cost) if s.round <= 12 + self.extra_open_r else (max(16, 10 * self.ration_cost) if is_port else max(12, 6 * self.ration_cost))
+            if (not is_port) and self.land.get(c.hex) == self.home_land and home_caps_now == 0 and s.round >= 9 + self.extra_open_r:
+                keep = 0
             budget = c.bread - keep
 
             # 1. Emergency home land defense (active invasion OR loaded transport just approached in fog!)
@@ -6188,7 +6569,7 @@ class TridentBot(bb.Bot):
                 and not enemy_on_home
                 and (not en_trans_at_door or eff_home_caps >= 2)
                 and (not enemy_trans_near_home or home_caps_now >= 1)
-                and c.bread >= 150
+                and c.bread >= int(self.g_cost * 0.75)
             )
             port_save_g2_calm = (
                 is_port
@@ -6197,7 +6578,7 @@ class TridentBot(bb.Bot):
                 and want_g2_before_t1
                 and not en_cap_near_port
                 and home_caps_now >= 2
-                and c.bread >= 120
+                and c.bread >= int(self.g_cost * 0.60)
             )
             need_emerg_inf_now = (enemy_on_home and (home_caps_now < 3 or en_home_vis >= 4))
             if (not port_prioritize_g2) and (not port_prioritize_t1) and (not port_save_g1_calm) and (not port_save_g2_calm) and (need_emerg_inf_now or (enemy_trans_near_home and eff_home_caps < 2) or (need_home_inf and home_caps_now < 3) or (inland_raid_inf and home_caps_now < 3)) and self.land.get(c.hex) == self.home_land and self.occ.get(c.hex, 0) < self.limit:
@@ -6207,7 +6588,7 @@ class TridentBot(bb.Bot):
                     and self.archer_code
                     and have_a < 1
                     and home_caps_now >= 3
-                    and c.bread >= self.types[self.archer_code].cost
+                    and c.bread >= self.archer_cost
                 ):
                     if self.build(c, self.archer_code):
                         counts[self.archer_code] += 1
@@ -6216,10 +6597,19 @@ class TridentBot(bb.Bot):
                         total_units += 1
                         self.occ[c.hex] = self.occ.get(c.hex, 0) + 1
                     continue
-                code = self.pike_code if (en_cav_seen >= 2 and c.bread >= self.types[self.pike_code].cost) else self.inf_code
+                if en_cav_seen >= pike_thresh and c.bread >= self.pike_cost:
+                    code = self.pike_code
+                elif self.cav_cheap and home_caps_now >= 2 and have_k == 0 and c.bread >= self.cav_cost:
+                    code = self.cav_code
+                else:
+                    code = self.inf_code
                 if c.bread >= self.types[code].cost:
                     if self.build(c, code):
                         counts[code] += 1
+                        if code == self.cav_code:
+                            have_k += 1
+                        elif code == self.pike_code:
+                            have_p += 1
                         home_combat_now += 1
                         if self.types[code].capture:
                             home_caps_now += 1
@@ -6435,7 +6825,7 @@ class TridentBot(bb.Bot):
                 and not enemy_on_home
                 and (have_g == 0 or (g_open_islets and (have_t == 0 or have_g < 2)))
                 and home_caps_now >= 2
-                and s.round <= 12
+                and s.round <= 12 + self.extra_open_r
                 and bool(home_ports)
                 and not home_port_galley_blockaded
             ):
@@ -6447,23 +6837,48 @@ class TridentBot(bb.Bot):
             )
             cap_total = sum(n for k, n in counts.items() if self.types[k].capture)
 
-            # Combined arms assault army: ~65% capturers (I/P) + ~35% Archers (A)!
+            # Combined arms assault army:
+            # - When Cavalry is cheap (e.g. K=150 on Islets): ~60% capturers (I + P vs enemy K) + ~25% Cavalry + ~15% Archers!
+            #   Pairs cleanly with capture_points=250 (3 capturers + 1 Cavalry per 4-seat transport).
+            # - When Cavalry is expensive (e.g. K=225 on Islands): ~65% capturers (I/P) + ~35% Archers (A).
             pick = None
-            if cap_total * 10 < combat_total * 6 or combat_total < 5:
-                if en_cav_seen >= 2 and budget >= self.types[self.pike_code].cost:
+            if self.cav_cheap:
+                need_cap_core = (cap_total * 10 < combat_total * 6) or (cap_total < max(3, self.one_turn_caps))
+                if need_cap_core:
+                    if en_cav_seen >= 1 and have_p < max(2, en_cav_seen + 1) and budget >= self.pike_cost:
+                        pick = self.pike_code
+                    elif budget >= self.inf_cost:
+                        pick = self.inf_code
+                elif have_k * 4 < combat_total and budget >= self.cav_cost:
+                    pick = self.cav_code
+                elif self.archer_code and have_a * 5 < combat_total and budget >= self.archer_cost:
+                    pick = self.archer_code
+                elif have_k * 3 < combat_total and budget >= self.cav_cost:
+                    pick = self.cav_code
+                elif en_cav_seen >= 1 and have_p < max(2, en_cav_seen + 1) and budget >= self.pike_cost:
                     pick = self.pike_code
-                elif budget >= self.types[self.inf_code].cost:
+                elif budget >= self.inf_cost:
                     pick = self.inf_code
-            elif self.archer_code and have_a * 3 < combat_total and budget >= self.types[self.archer_code].cost:
-                pick = self.archer_code
-            elif budget >= self.types[self.inf_code].cost:
-                pick = self.inf_code
+            else:
+                if cap_total * 10 < combat_total * 6 or combat_total < 5:
+                    if en_cav_seen >= 2 and budget >= self.pike_cost:
+                        pick = self.pike_code
+                    elif budget >= self.inf_cost:
+                        pick = self.inf_code
+                elif self.archer_code and have_a * 3 < combat_total and budget >= self.archer_cost:
+                    pick = self.archer_code
+                elif budget >= self.inf_cost:
+                    pick = self.inf_code
 
             if pick is not None:
                 if self.build(c, pick):
                     counts[pick] += 1
                     if pick == self.archer_code:
                         have_a += 1
+                    elif pick == self.cav_code:
+                        have_k += 1
+                    elif pick == self.pike_code:
+                        have_p += 1
                     total_units += 1
                     self.occ[c.hex] = self.occ.get(c.hex, 0) + 1
 
@@ -6481,6 +6896,12 @@ class TridentBot(bb.Bot):
     # ------------------------------------------------------------------
 
     def on_turn(self, state):
+        if not self._start_caps_checked:
+            self._start_caps_checked = True
+            start_caps = max(1, sum(1 for u in state.my_units() if self.types[u.type].capture))
+            self.port_cap_turns = max(1, math.ceil(self.capture_points / max(1, start_caps * self.inf_max_hp)))
+            self.extra_open_r = self.port_cap_turns - 1
+            self.open_g1_max_round = 4 + self.extra_open_r
         for entry in state.logs:
             if entry[0] == "HIT" and len(entry) >= 8:
                 eid, code = int(entry[1]), entry[2]
@@ -6569,7 +6990,7 @@ class TridentBot(bb.Bot):
                 self.enemy_transports_first_seen.setdefault(e.id, state.round)
                 pax_end = state.passengers(e)
                 cap_end = sum(1 for p in pax_end if self.types[p.type].capture)
-                if state.round <= 9 and cap_end >= 2 and mid_sites_end and min(bb.distance(e.hex, sh) for sh in mid_sites_end) <= 7:
+                if state.round <= 9 + self.extra_open_r and cap_end >= 2 and mid_sites_end and min(bb.distance(e.hex, sh) for sh in mid_sites_end) <= self.t_move + 1:
                     self.mid_loaded_t_seen[e.id] = (e.hex, state.round)
                 has_w_end = any(self.types[p.type].carry for p in pax_end)
                 is_a_end = (
@@ -6580,29 +7001,27 @@ class TridentBot(bb.Bot):
                 pm_end = self.en_trans_mem.get(e.id)
                 if pm_end and len(pm_end) >= 5 and pm_end[4] and len(pax_end) > 0:
                     is_a_end = True
-                if is_a_end and state.round <= 11:
+                if is_a_end and state.round <= 11 + self.extra_open_r:
                     self.en_assault_t_ids.add(e.id)
                 self.en_trans_mem[e.id] = (e.hex, e.hp, state.round, len(pax_end) > 0, is_a_end, has_w_end)
-        if state.round >= 12 or self.home_kills_during_alert >= 2 or any(
+        if state.round >= 12 + self.extra_open_r or self.home_kills_during_alert >= 2 or any(
             self.isle_known_capturers(i) >= 2 for i in self.resource_isles()
         ):
             self.en_assault_t_ids.clear()
 
         self.build_all()
-        # Instant Round 3-4 Fresh-Transport Boarding: board our starting W1 + 2 I + S onto our freshly-built
-        # T1 ON THE SAME TURN T1 IS BUILT (zero overnight Port ration drain + full MP to unload onto middle
-        # on Round 4 — 1 full turn ahead of rivals!).
-        # Hold Infantry at home if we spotted an un-sunk enemy assault transport (3+ combat units, 0 wagon) en route!
+        # Instant Fresh-Transport Boarding: board 1 wagon + 2 I + S onto our freshly-built
+        # T1 ON THE SAME TURN T1 IS BUILT (leaving W2 at home to harvest continuously!).
         en_aslt_fresh_block = (
             bool(self.en_assault_t_ids)
-            and state.round <= 11
+            and state.round <= 11 + self.extra_open_r
             and not self.ever_sank_enemy_transport
             and self.home_kills_during_alert == 0
         )
         if (
             self.naval
             and self.transport_code
-            and state.round <= 9
+            and state.round <= 9 + self.extra_open_r
             and self.resource_isles()
             and not self.home_invasion_active()
             and not en_aslt_fresh_block
@@ -6634,13 +7053,19 @@ class TridentBot(bb.Bot):
                     ),
                 )
                 cap_boarded = sum(1 for p in state.passengers(ft) if self.types[p.type].capture)
+                w_boarded = sum(1 for p in state.passengers(ft) if self.types[p.type].carry)
                 for u in cands_b:
                     if len(state.passengers(ft)) >= self.passengers_max:
                         break
+                    if self.types[u.type].carry and w_boarded >= 1:
+                        continue
                     if self.types[u.type].capture and cap_boarded >= 2:
                         continue
-                    if self.board_transport(u, ft) and self.types[u.type].capture:
-                        cap_boarded += 1
+                    if self.board_transport(u, ft):
+                        if self.types[u.type].capture:
+                            cap_boarded += 1
+                        if self.types[u.type].carry:
+                            w_boarded += 1
         if self.supply:
             bread = sum(c.bread for c in state.my_cities())
             ships = sum(1 for u in state.my_units() if self.types[u.type].naval)
