@@ -5,25 +5,28 @@ plays for the middle island's wheat, and for the enemy's cities whenever
 its army is seen away from them:
 
 - The middle island's wheat. Its first wagon carries the home city's bread
-  to the port, which builds a transport at once. The transport takes that
-  wagon, the scout and the starting infantry to the sites out at sea,
-  which grow more than everything on the home island together, and waits
-  for the wagon on the side of the island away from the enemy, or, once a
-  warship has been seen, on the side farthest from that. When the wagon
-  has all it can carry, the transport comes round to it: if it is whole,
-  whatever lies off the island, since it can take one blow from a warship
-  and still sail, and a loaded wagon left ashore is lost to the next
-  landing. The wagon is landed on the side of the island away from the
-  enemy to begin with. A transport holed on its way out turns back, lands
-  everyone, and is mended in port before it tries again. A second
-  wagon hauls the home site's wheat.
+  to the port, which builds a transport at once. The wagon goes aboard on
+  the turn the transport is built, as the guards do, so that it lands the
+  turn the transport arrives. The transport takes that wagon, the scout
+  and the starting infantry to the sites out at sea, which grow more than
+  everything on the home island together, and waits for the wagon on the
+  side of the island away from the enemy, or, once a warship has been
+  seen, on the side farthest from that. When the wagon has all it can
+  carry, the transport comes round to it: if it is whole, whatever lies
+  off the island, since it can take one blow from a warship and still
+  sail, and a loaded wagon left ashore is lost to the next landing. The
+  wagon is landed on the side of the island away from the enemy to begin
+  with. A transport holed on its way out turns back, lands everyone, and
+  is mended in port before it tries again. A second wagon hauls the home
+  site's wheat.
 - Guards. The starting infantry sail with the wagon and stay aboard beside
   the island. A unit on the island is struck first by whoever lands beside
   it, so they land only to strike: when enemy units are on the island,
   wagons too, and they are the stronger, counting a scout for less than
-  its HP. The transport pulls up beside one, a wagon for choice, and they
-  strike as they land, from the best ground beside him, also on the turn
-  the transport arrives and first sees who is there. If no one is in sight
+  its HP. The transport pulls up beside one, a wagon for choice and then
+  one that hits as hard as infantry before a scout, and they strike as
+  they land, from the best ground beside him, also on the turn the
+  transport arrives and first sees who is there. If no one is in sight
   from where it lies, it goes round to where they were last seen. The
   first blow counts in their favour when strengths are compared. They go
   aboard the transport on the turn it is built, so as to be ready to land
@@ -36,32 +39,37 @@ its army is seen away from them:
 - The scout and the port. The scout lands on the middle island with the
   wagon and stays there as the lookout: what it sees land there is what
   sends the guards to the enemy's cities. With everyone gone the port
-  stands empty, and an empty city is taken by the first two infantry to
-  walk in, so the port builds a second scout to stand in it as soon as it
-  has the bread. In the first rounds an enemy transport seen with infantry
-  aboard, near the port or while no one stands in it, brings the transport
-  back to put the guards into the port before the landing. Enemy units
-  landed on the home island bring it back as well.
-- Raids. An enemy whose army is away has left its cities thin. When two
-  or more enemy units that can capture are seen on the middle island, or
+  stands empty, and an empty city is taken by the first infantry to walk
+  in, at once or on their second turn there, so the port builds a second
+  scout to stand in it as soon as it has the bread. In the first rounds an
+  enemy transport seen with infantry aboard, near the port or while no one
+  stands in it, brings the transport back to put the guards into the port
+  before the landing. Enemy units landed on the home island bring it back
+  as well.
+- Raids. An enemy whose army is away has left its cities thin. When two or
+  more enemy units that can capture are seen on the middle island, or
   three at sea aboard a transport, or two landed on the home island, the
   transport takes the guards it has aboard to the enemy's cities, whatever
   else it was doing, and without waiting for the wagon: if the wagon is
   loaded and can come aboard that same turn it is fetched on the way, and
   one already aboard goes along. It starts no raid with a warship known
-  near where it would land. Two kinds of transport go on such a raid
-  unbidden. One has the guards and the loaded wagon aboard after an enemy
-  warship has been seen: the warship lies in wait by the port, and the
-  wheat is worth as much in a city taken from the enemy. The other is one
-  that one more hit would sink and that has no load to bring home: it
-  makes no more trips for wheat, and has nothing better left to do. On its
-  way in the transport first goes to where it can see into the city, and
-  if someone stands in it, makes for the other one with the moves it has
-  left. The guards land on the port if no one stands in it, and take it at
-  once. A city found held they leave for the other one, unless they have
-  three times the strength in it. Ashore they walk into an empty city
-  before they fight for a held one: every hit taken is strength they can't
-  capture with.
+  near where it would land. A raid goes with the two starting guards at
+  full strength, or with what takes a city in one turn if that is less.
+  Two kinds of transport go on such a raid unbidden. One has the guards
+  and the loaded wagon aboard after an enemy warship has been seen: the
+  warship lies in wait by the port, and the wheat is worth as much in a
+  city taken from the enemy. The other, where a transport can outrun a
+  warship, is one that one more hit would sink and that has no load to
+  bring home: it makes no more trips for wheat, and has nothing better
+  left to do. On its way in the transport first goes to where it can see
+  into the city, and if someone stands in it, makes for the other one with
+  the moves it has left. The guards land on the port if no one stands in
+  it, and take it: at once where their HP reach the city's capture points,
+  and on their second turn in it where they don't, as on Islets, where a
+  city takes 250. A city found held they leave for the other one, unless
+  they have three times the strength in it. Ashore they walk into an empty
+  city before they fight for a held one: every hit taken is strength they
+  can't capture with.
 - A city across the sea. The loaded wagon lands behind the guards and
   unloads in the first city they take: its wheat buys infantry there, one
   a turn, sooner than it could be carried home past a warship. One unit
@@ -93,6 +101,16 @@ its army is seen away from them:
   builds no transport there. Once it has its galleys it builds two
   archers, who shoot at ships from two hexes inland, where a galley can't
   bombard them.
+- Slow transports. The rules give each ship's move and range. Where a
+  transport's move is less than a galley's move and range together, as on
+  Islets since transports went from 6 to 5, it can't sail out of the reach
+  of a galley beside it, and escorts keep up with it. Under such rules a
+  transport that the next blow would sink puts everyone aboard ashore at
+  once, with a warship about: on the island a raid was bound for if that
+  is in reach, and otherwise at home or on the middle island. It goes home
+  empty to be mended, no one boards it, and it starts no raid. And the sea
+  is its own with one galley out for each warship the enemy has shown
+  lately, where it otherwise takes two.
 - Galleys. Once the enemy has shown a warship, two galleys come before a
   new transport, before the archers, and before any infantry the home city
   would build, and four before any more infantry at all: the side with
@@ -123,7 +141,9 @@ it goes for infantry before scouts. In a close fight on land it strikes
 what can hit back before it strikes a wagon; in a one-sided one the wagon
 goes first. Its own wagon works on beside enemy scouts when a guard is
 ashore to see to them. It reads the map and the rules from the init
-message. It needs supply and ships: under other rules it only walks at
+message: what each unit costs, has in HP, and moves, what a ration costs,
+and how many capture points a city takes are all taken from there, not
+assumed. It needs supply and ships: under other rules it only walks at
 the nearest city.
 
 Usage: python bots/armada_bot.py
@@ -305,6 +325,16 @@ class ArmadaBot(bb.Bot):
         takers = [t for t in land if t.capture]
         ref = punch(min(takers, key=lambda t: t.cost)) if takers else 0
         self.weight = {t.code: min(1.5, max(0.3, punch(t) / ref)) if ref and not t.carry else 1.0 for t in land}
+        # The strength a raid goes with: the guards at full strength, or what
+        # takes a city in one turn if that is less. Where a city takes more
+        # capture points than the guards have HP, as on Islets since it went
+        # from 200 to 250, an empty city is theirs on their second turn in it.
+        self.unit_hp = min(takers, key=lambda t: t.cost).max_hp if takers else 100
+        self.raid_hp = min(self.rules.capture_points, GUARDS * self.unit_hp)
+        # Whether a transport with a warship beside it can sail out of its
+        # reach: its move against the warship's move and range. It can where
+        # transports move 6 and galleys 5, and not where both move 5.
+        self.outrun = min((t.move for t in types if t.transport), default=0) >= self.reach
 
     # Fields and movement.
 
@@ -465,6 +495,47 @@ class ArmadaBot(bb.Bot):
             if best is not None and far(best) > far(t.hex):
                 return bool(self.move(t, reach[best]))
         return False
+
+    def whole(self, t):
+        """Whether t can take a warship's blow and still sail."""
+        blow = max((self.rules.damage.get(k.code, {}).get(t.type, 0) for k in self.rules.unit_types.values()
+                    if k.naval), default=0)
+        return t.hp > blow
+
+    def fit(self, t):
+        """Whether units may go aboard t: where a transport can't outrun a
+        warship, not one that the next blow would sink."""
+        return self.outrun or self.whole(t)
+
+    def abandon(self, t, isles):
+        """A transport that the next blow would sink, with people aboard and
+        a warship about, where it can't outrun one: to a shore it can reach
+        this turn on one of the islands given, the first of them for choice,
+        and everyone ashore. Returns whether anyone landed."""
+        s = self.state
+        spots = {t.hex: ""}
+        if t.mp > 0 and self.can_act(t):
+            spots.update((h, d) for h, d in self.reachable(t).items() if self.map.navigable(h))
+        taken = {e.hex for e in s.enemy_units() if not e.carrier}
+        best = None
+        for x, dirs in spots.items():
+            land = [h for h in self.shores.get(x, []) if self.isle[h] in isles and h not in taken]
+            if land:
+                key = (min(isles.index(self.isle[h]) for h in land), self.exposed(x), len(dirs), x)
+                if best is None or key < best[0]:
+                    best = (key, x, dirs)
+        if best is None:
+            return False
+        _, x, dirs = best
+        if x != t.hex:
+            self.move(t, dirs)
+        if t.hex != x:
+            return False
+        first = min(isles.index(self.isle[h]) for h in self.shores[x] if self.isle[h] in isles)
+        field = {h: 0 for h in self.shores[x] if self.isle[h] == isles[first]}
+        landed = sum(1 for u in sorted(s.passengers(t), key=lambda u: u.id) if self.land(u, field))
+        self.debug_text("armada: holed, %d ashore" % landed)
+        return landed > 0
 
     def berth(self, port):
         """Where transports wait and unload at home: the water by the port, or
@@ -677,7 +748,7 @@ class ArmadaBot(bb.Bot):
                     holders[holder.id] = c.hex
                     rest.remove(holder)
             theirs = [c for c in self.foreign_cities(isle) if c.owner != 0]
-            need = self.rules.capture_points
+            need = self.raid_hp
             have = sum(u.hp for u in rest)
 
             def inside(c):
@@ -1024,7 +1095,7 @@ class ArmadaBot(bb.Bot):
         land = [u for u in mine if not self.unit_type(u).naval and not self.unit_type(u).carry]
         posts = [c for c in s.cities if self.isle[c.hex] == self.home_isle]
         posts.sort(key=lambda c: (not self.map.is_port(c.hex), c.id))
-        self.want_guards = min(GUARDS + -(-mid_hp // 100), MAX_GUARDS) if self.mid_sites() else 0
+        self.want_guards = min(GUARDS + -(-mid_hp // self.unit_hp), MAX_GUARDS) if self.mid_sites() else 0
         for u in sorted(land, key=lambda u: u.id):
             if u.id in self.roles:
                 continue
@@ -1074,9 +1145,15 @@ class ArmadaBot(bb.Bot):
 
     def sea_ours(self):
         """Whether a transport can go about its trips: no enemy warship seen
-        for a while, or galleys of our own out to deal with one."""
+        for a while, or galleys of our own out to deal with one. That takes
+        ESCORT of them where a transport outruns a warship and they can't
+        stay with it. Where it doesn't, they keep up with it, and one for
+        each warship the enemy has shown lately is enough."""
         rnd = self.state.round
-        return len(self.galleys) >= ESCORT or not any(rnd - r <= SEA_CLEAR for r in self.sighted.values())
+        seen = sum(1 for r in self.sighted.values() if rnd - r <= SEA_CLEAR)
+        if not self.outrun:
+            return len(self.galleys) >= seen
+        return len(self.galleys) >= ESCORT or not seen
 
     def invasion(self):
         """Whether an enemy army is on its way to the home island, or on it:
@@ -1120,6 +1197,12 @@ class ArmadaBot(bb.Bot):
         for u in sorted(s.my_units(), key=lambda u: (not self.unit_type(u).capture, u.id)):
             if self.roles.get(u.id) == "guard" and not u.carrier and not u.moved and self.can_act(u):
                 self.board(u, t)
+        # The wagon too, if it is empty and has yet to move: aboard now, it
+        # lands the turn the transport arrives.
+        w = s.units.get(self.midw)
+        if (w is not None and not w.carrier and not w.moved and w.mp > 0 and not (w.wheat or w.bread)
+                and self.isle.get(w.hex) == self.home_isle):
+            self.board(w, t)
 
     def quay(self, port):
         """Where a loaded transport lands its wagon: the water whose shore is
@@ -1207,6 +1290,9 @@ class ArmadaBot(bb.Bot):
             least = BIG_PILE if w.wheat >= FAIR_LOAD else MIN_PILE
             return [x for x in sites if self.est[x.id] >= least and not s.enemy_at(x.hex) and safe(x.hex)]
 
+        if (not self.outrun and not whole and self.sea_danger() and s.passengers(t)
+                and self.abandon(t, [self.home_isle, isle])):
+            return
         # Boarding comes first, since the transport sails afterward.
         if w is not None and not w.carrier:
             if self.isle[w.hex] == self.home_isle:
@@ -1228,7 +1314,7 @@ class ArmadaBot(bb.Bot):
                 if w.hex == site.hex and site.wheat > 0:
                     self.load(w)
                     self.est[site.id] = site.wheat
-            else:
+            elif self.fit(t) or not safe(w.hex):
                 self.board(w, t)  # nothing left to load, or an enemy too near
         # The guards wait in the port. They sail to strike: when enemy units
         # are on the island, wagons too, and there are more of us than of them.
@@ -1252,7 +1338,7 @@ class ArmadaBot(bb.Bot):
         if ready and port.owner == self.player and not self.threat(self.home_isle):
             for g in can:
                 self.board(g, t)
-        if not threat:
+        if not threat and self.fit(t):
             for g in mates:
                 self.board(g, t)  # nothing left for them to fight there
         # The scout goes too, to be the lookout on the island: what it sees
@@ -1320,6 +1406,8 @@ class ArmadaBot(bb.Bot):
                 self.sail(t, berth)
         elif not out:
             self.sail(t, berth)
+        elif not self.fit(t) and not s.passengers(t):
+            self.sail(t, berth)  # holed and empty: home to be mended
         elif w_mid or (fetch and not haul and not relief):
             # Waiting for the wagon or for the guards: beside the island, and
             # no nearer a warship than CLOSE. It doesn't run off and leave them.
@@ -1460,8 +1548,8 @@ class ArmadaBot(bb.Bot):
                 beside = [h for h in self.shores.get(x, []) if h not in taken and bb.distance(h, e.hex) == 1]
                 if beside:
                     ground = max(self.map.terrain(h).defense for h in beside)
-                    key = (self.unit_type(e).carry, -self.map.terrain(e.hex).defense, ground, min(len(beside), 2),
-                           -len(dirs))
+                    key = (self.unit_type(e).carry, self.weight.get(e.type, 1.0) >= 1.0,
+                           -self.map.terrain(e.hex).defense, ground, min(len(beside), 2), -len(dirs))
                     if best is None or key > best[0]:
                         best = (key, x, dirs, e)
         if best is None:
@@ -1564,8 +1652,8 @@ class ArmadaBot(bb.Bot):
         not its army has been seen away."""
         s = self.state
         t, w = s.units.get(self.ferry), s.units.get(self.midw)
-        if t is None or s.round < FORLORN:
-            return False
+        if t is None or s.round < FORLORN or not self.outrun:
+            return False  # where it can't outrun a warship, a holed transport takes no one anywhere
         blow = max((self.rules.damage.get(k.code, {}).get(t.type, 0) for k in self.rules.unit_types.values()
                     if k.naval), default=0)
         if t.hp > blow:
@@ -1584,7 +1672,7 @@ class ArmadaBot(bb.Bot):
         if w.carrier != t.id or w.wheat < LADEN_LOAD:
             return False
         guards = sum(u.hp for u in s.passengers(t) if self.roles.get(u.id) == "guard" and self.unit_type(u).capture)
-        return guards >= self.rules.capture_points
+        return guards >= self.raid_hp
 
     def run_raid(self, t):
         """Takes the guards to an enemy city left empty and lands them on it,
@@ -1604,6 +1692,14 @@ class ArmadaBot(bb.Bot):
             # No raid to go on, or none to start with a warship where it would land.
             self.lurking = False
             return False
+        if not self.fit(t):
+            # Holed. The raiders aboard go ashore now, on the island they were
+            # bound for if it is in reach, and no one else boards.
+            self.lurking = False
+            if s.passengers(t) and self.sea_danger():
+                mids = sorted(self.mid_isles())
+                return self.abandon(t, [self.isle[city.hex], self.home_isle] + mids)
+            return False
         there = self.isle[city.hex]
 
         def punch(units):
@@ -1613,10 +1709,11 @@ class ArmadaBot(bb.Bot):
         near = [g for g in guards if not g.carrier and self.isle[g.hex] != there and g.mp > 0
                 and not self.foreign_cities(self.isle[g.hex]) and self.unit_type(g).capture
                 and self.can_act(g) and t.hex in self.reachable(g)]
-        need = self.rules.capture_points
+        need = self.raid_hp
         spare = [g for g in guards if not g.carrier and self.isle[g.hex] == self.home_isle and self.unit_type(g).capture]
         if not aboard and len(spare) > len(near):
-            need = max(need, 100 * min(RAID_FORCE, len(spare)))  # the others are on their way to the port
+            # The others are on their way to the port.
+            need = max(need, self.unit_hp * min(RAID_FORCE, len(spare)))
         if punch(aboard) + punch(near) < need:
             self.lurking = False
             return False  # too few to take a city with at once
@@ -1626,12 +1723,12 @@ class ArmadaBot(bb.Bot):
         spots = self.landing_for(city.hex)
         field = self.sea_to(spots) if spots else {}
         if w is not None and not w.carrier and self.isle[w.hex] not in (self.home_isle, there):
-            if w.wheat and punch(aboard) >= self.rules.capture_points:
+            if w.wheat and punch(aboard) >= self.raid_hp:
                 self.fetch_wagon(t, w, field)  # its wheat goes with them
             else:
                 self.board(w, t)  # not left behind among the enemy
         aboard = [u for u in s.passengers(t) if self.roles.get(u.id) == "guard"]
-        if punch(aboard) < self.rules.capture_points:
+        if punch(aboard) < self.raid_hp:
             self.lurking = False
             return False
         self.lurking = True
