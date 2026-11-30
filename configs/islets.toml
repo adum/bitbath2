@@ -6,8 +6,9 @@
 # by transport can harvest. The Play page's Islets map is this one.
 #
 # The rest is the strategic preset (configs/strategic.toml) as it stands,
-# except that the sites grow and hold half as much, and the clock gives half
-# as long for a turn.
+# except that the sites grow and hold half as much, the clock gives half as
+# long for a turn, a ration costs 2 bread, a city takes 250 points to
+# capture, cavalry cost 150, and transports move 5 (STRATEGIC.md §3).
 
 map_layout = "islands"
 map_width = 24
@@ -15,6 +16,7 @@ map_height = 18            # must be even
 neutral_cities = 2         # one port on each home island
 sites = 4                  # one near each home, and the pair in the middle
 round_limit = 300          # the tiebreak counts cities, then armies
+capture_points = 250       # three full-strength capturers take a city in one turn, two can't
 
 # The clock (SPEC §7): 1 second a turn, where the strategic preset gives 2,
 # so that a tournament's games take at most half as long. The bank starts
@@ -41,9 +43,14 @@ ration_max = 60
 eat_base = 1               # rations a unit eats each turn,
 eat_move = 1               # plus this if it moved,
 eat_attack = 1             # plus this if it attacked
-ration_cost = 5            # bread per ration
+ration_cost = 2            # bread per ration: a full refill costs about an infantry
 starve_hp = 10
 start_units = "I,I,S,W"
+
+# Cavalry cost 150, where the other presets charge 225. At 225 the bots
+# built almost none on Islets, and those they built made one kill in 420
+# games; at 150 they make about as many kills per unit as infantry.
+unit.K.cost = 150
 
 # Resource sites are terrain R: <name> <move_cost> <defense> <vision_bonus> <conceal>
 terrain.R = "site 1 0 0 0"
@@ -60,9 +67,10 @@ damage.S.W = 40
 # Ships (STRATEGIC.md §6, §7) sail on water, which takes them at a move cost
 # of 1. Ports build them. Transports carry land units and can't attack;
 # galleys fight at sea and bombard the coast. From land, only archers can
-# hurt a ship.
+# hurt a ship. Transports move 5, as galleys do, where the other presets
+# give them 6: escorts keep up with them, and galleys can catch them.
 terrain.water.naval_move_cost = 1
-unit.T = "transport 150 100 6 2 1 1 naval,transport"
+unit.T = "transport 150 100 5 2 1 1 naval,transport"
 unit.G = "galley 200 100 5 3 1 1 naval,zoc"
 damage.A.T = 40
 damage.A.G = 40

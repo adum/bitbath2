@@ -68,6 +68,7 @@ The default game stays as it is.
   - **Islets** is the same map at 24 × 18, for quicker games: [configs/islets.toml](configs/islets.toml), and the play page's Islets. On maps under 30 hexes high the coasts wobble proportionally less, so a small map keeps the large one's shapes. On any size, the middle island lies out at sea, with water a quarter of the map's height wide or more between it and each home island, and a home stands 2 hexes inland of its island's anchor on a small map as on a large one. On Islets the home islands are 60 to 76 hexes, 4 to 6 hexes of sea part them from the middle island, and homes stand 5 or 6 hexes from the sea. At 40 × 30 the maps are as before.
     - Islets' sites grow and hold half as much, from 2026-11-25. Each home site grows 30 wheat a round and piles up to 850, where it grew 60 and piled up to 1,700. Each site in the middle grows 50 and piles up to 1,500, where it grew 100 and piled up to 3,000. At the full rate, wheat came in faster than two cities could build with it. With the caps halved too, a site still fills in about 30 rounds.
     - Islets' clock gives 1 second a turn, from 2026-11-27, where the strategic preset gives 2. The bank is that preset's: 10 seconds to start with, and 20 at most. With both bots using all their time, a 300-round game lasts about 10 minutes at the most, where it could last 20.
+    - Islets' rules differ from the strategic preset's in four more ways, from 2026-11-30: a ration costs 2 bread, where it costs 5; a city takes 250 capture points, where it takes 200; cavalry cost 150, where they cost 225; and transports move 5, as galleys do, where they move 6. §12 has the tournaments behind them, and §14 the reasons.
 
 ## 4. Wheat and bread
 
@@ -482,6 +483,15 @@ Then, with the sides swapped on each map:
 - **Islets:** the naval bot 1817, the supply bot 1000, Forager 814. The naval bot won all 80 of its games by elimination, in rounds 58 to 108. The supply bot and Forager played all 40 of theirs to round 300, and army value gave the supply bot 30 of them. It builds no ships, and Forager eliminated it in none.
 - **The islands map:** the naval bot 1972, Forager 1829, the supply bot 1000. The naval bot beat Forager 28–12 and the supply bot 40–0, and Forager beat the supply bot 40–0. All but 2 games ended by elimination, in rounds 41 to 201, 63 at the median. The other 2 reached round 500 and were decided on cities.
 
+**Islets' rules**, on 2026-11-30 (§3). The seven reference bots that play Islets (Trident, Armada, Breakwater, Brigantine, the naval and supply bots, and Forager) played every pair on 10 maps, both ways round, 420 games under the old rules and 420 under each change.
+
+- **Food capped the armies.** At 5 bread a ration, each side held about 6 units from round 10 to round 40 while its bread piled up, to about 400 by round 40. A full refill of 60 rations cost 300 bread, the price of three infantry. At 2 bread, armies grew to 9, 12, and 15 units by rounds 20, 40, and 60, and bread held near 290, spent as it came in. Twice as many galleys were built, and 1.0 transports were sunk a game, where 0.4 had been. At 1 bread, armies grew a little more, to 17 by round 60, and bread piled up again. Carrying 20 rations instead of 60, at 5 bread each, changed nothing: armies stayed at 6.
+- **Transports as fast as galleys.** With transports moving 5, about a quarter more of them were sunk, 0.51 a game where 0.40 had been, and games ran 2 rounds longer. The bots' order didn't change. Galleys moving 6, with transports at 5, did about the same.
+- **Cities fell in one turn.** At 200 capture points, 57% of the cities taken from an enemy fell within a single turn, before the defender could answer. At 250, 42% did, the first city fell around round 41 instead of 31, and the neutral port took a turn longer to take.
+- **Cavalry did nothing.** At 225 the bots built almost none, and those they built made 1 kill in 420 games. Trident, Armada, and Breakwater build none at any price. At 150, the bots that weigh units by their price built about 2 a game, which made about as many kills per unit as infantry. Letting cavalry capture, at 225 or 175, did little.
+- **An archer in place of one starting infantry** made games 10 rounds longer and tripled the transports sunk, since the archer shoots from the shore. With captures at 250 too, half the games went past round 60, and 10% reached the round limit. It wasn't adopted.
+- **All four together:** half the games ended by round 46, where half had by round 40, and 5% reached the round limit, as before. Each side had 12 units at round 40, where it had 6, 40% of captured cities fell within a turn, cavalry made 1.5 kills a game, and 1.4 transports were sunk a game. The supply bot won none of its games, so the Islets ladder now anchors the naval bot at 1000.
+
 ### Work
 
 Done in phase 1:
@@ -510,6 +520,7 @@ Done in phase 2:
 - **Forager at sea.** Each of its transports fills up with land units that have nothing left to do at home and sails alone for the best city or site overseas, preferring ones no other transport is after. It ferries wheat from sites overseas as the naval bot does. Its galleys raid enemy transports and otherwise lie off enemy ports. Its wagons carry bread to a port that's saving for a ship, and it keeps a garrison on a small home island.
 - **Islets** (§3), the islands map at 24 × 18, and fixes to both bots for its short crossings and blockades, and to the naval bot's invasions (results above).
 - **Standing ladders** on Islets and the islands map, kept in [bots/ratings.json](bots/ratings.json) (results above).
+- **Islets' rules** (§3): cheaper rations, harder captures, cheaper cavalry, and transports no faster than galleys (results above).
 
 Still to do:
 
@@ -586,3 +597,16 @@ Settled on 2026-11-27:
 
 - **Islets' clock gives 1 second a turn** (§3), with the bank it had. The other strategic presets keep 2 seconds a turn.
   - *Why:* a tournament on Islets takes at most half as long. The bots that play the map answer in about a tenth of a second at the most, so their games don't change, and the limit is for slower bots to come.
+
+Settled on 2026-11-30, for Islets only (§3, §12). The other presets keep their values.
+
+- **A ration costs 2 bread,** where it cost 5.
+  - *Why:* at 5, food capped an army at about 6 units while bread piled up, and a full refill cost three infantry. At 2, armies grow through the game, bread gets spent, and an offensive still needs supplying: a unit that moves and attacks eats 6 bread a turn.
+  - *Rejected:* 1 bread, where food was nearly free and bread piled up again, and carrying 20 rations, which changed nothing.
+- **A city takes 250 points to capture,** where it took 200. Two full-strength capturers no longer take a city in one turn, so a defender has a turn to answer a small landing.
+- **Cavalry cost 150,** where they cost 225. At 225 they were the dearest land unit, couldn't capture or hurt ships, and on small islands their speed bought little.
+  - *Rejected:* letting cavalry capture. It did little, and it would make cities easier to take.
+- **Transports move 5, as galleys do,** where they moved 6. Escorts keep up with them, and galleys can catch the transports they see.
+- **Two infantry still start,** with the scout and the wagon.
+  - *Dropped:* an archer in place of one of them. It slowed games more than the four changes together.
+- **The Islets ladder anchors the naval bot at 1000** (README: Ratings), where it anchored the supply bot, which builds no ships and wins almost nothing under these rules.

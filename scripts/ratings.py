@@ -50,7 +50,8 @@ LADDERS = {
         "about": "The bots that know the strategic rules and are made for Islets, each pair on every seed, "
                  "both ways round.",
         "rules": "strategic", "map": "islets", "config": "configs/islets.toml", "seeds": "1-20",
-        "anchor": "supply=1000",
+        # The supply bot builds no ships, and under Islets' rules it wins almost nothing.
+        "anchor": "naval=1000",
     },
     "islands": {
         "about": "The bots that know the strategic rules and are made for Islands, each pair on every seed, "
