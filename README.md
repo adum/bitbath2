@@ -67,7 +67,7 @@ The maps marked **ships and food** play the strategic ruleset ([STRATEGIC.md](ST
 
 - **Bread** is kept by each city. The number at the foot of a city's hex is its bread, and a site's is its wheat, for every city and site you can see. Selecting a city shows what it can build with its own bread; only a port, a city next to water, builds ships.
 - **Sites** have no owners, so **C** doesn't capture them. Any wagon on a site can load its wheat, and a unit standing on one keeps the enemy's wagons off it.
-- **A wagon** on a site, or on one of your cities, gets **Load (L)** and **Unload (U)**. The field beside them takes an amount, and empty moves everything. A wagon can't move after either. A loaded wagon shows a crate: yellow for wheat, brown for bread.
+- **A wagon** on a site, or on one of your cities, gets **Load (L)** and **Unload (U)**. The field beside them takes an amount, and empty moves everything. A wagon can't move after either. A wagon has a gauge around the top of its rim that fills from left to right as it loads: yellow for wheat, then brown for bread, and all the way round when it is full.
 - **Boarding:** with a land unit selected, right-click one of your transports next to it. Selecting the transport's hex lists the units aboard; pick one, and the land it can step onto is outlined.
 - **Rations** are listed with each unit. A unit running short gets an amber mark, and a red one when it has none left; the turn's report says which units are starving.
 

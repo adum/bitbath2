@@ -668,36 +668,47 @@
   const WHEAT = "#ffd43b";
   const BREAD = "#d9822b";
 
+  /** The most a wagon carries under the rules of the replay shown, or 0 if they don't say. */
+  function cargoMax() {
+    if (cargoMax.replay !== v.replay) {
+      cargoMax.replay = v.replay;
+      cargoMax.most = parseRules(v.replay.header.setup).c.cargo_max || 0;
+    }
+    return cargoMax.most;
+  }
+  cargoMax.replay = /** @type {any} */ (null);
+  cargoMax.most = 0;
+
   /**
-   * What a wagon carries, with supply on: a small crate on its lower right,
-   * yellow for wheat and brown for bread, half and half for both. An empty
-   * wagon has none. Drawn where the unit was last drawn.
+   * How full a wagon is, with supply on: a gauge around the top of its rim
+   * that fills from left to right, yellow for its wheat and then brown for
+   * its bread. All the way round to the right is a full wagon, and an empty
+   * one shows only the gauge's dark track. Drawn where the unit was last drawn.
    * @param {CanvasRenderingContext2D} ctx @param {any[]} u
    */
   function drawCargo(ctx, u) {
     const at = v.unitPos.get(u[0]);
+    if (!at || !hasFlag(u[2], "carry")) return;
     const [wheat, bread] = [u[9] || 0, u[10] || 0];
-    if (!at || (!wheat && !bread)) return;
     const [x, y, rad] = at;
-    const side = Math.max(5, rad * 0.62);
-    const [bx, by] = [x + rad * 0.82 - side / 2, y + rad * 0.42 - side / 2];
+    const width = Math.max(2, rad * 0.22);
+    const r = rad * 1.13 + width / 2;
+    // Where the rules give no limit, whatever it carries counts as full.
+    const most = Math.max(cargoMax(), wheat + bread, 1);
+    /** A stretch of the gauge, between two shares of a full load. */
+    const stretch = (/** @type {number} */ from, /** @type {number} */ to, /** @type {string} */ color, /** @type {number} */ w) => {
+      ctx.beginPath();
+      ctx.arc(x, y, r, Math.PI * (1 + from), Math.PI * (1 + to));
+      ctx.strokeStyle = color;
+      ctx.lineWidth = w;
+      ctx.stroke();
+    };
     // Dimmed with the rest of a unit whose turn is over.
     ctx.globalAlpha = u[1] === v.state.player && u[7] & 1 ? 0.55 : 1;
-    ctx.fillStyle = wheat ? WHEAT : BREAD;
-    ctx.fillRect(bx, by, side, side);
-    if (wheat && bread) {
-      ctx.fillStyle = BREAD;
-      ctx.fillRect(bx + side / 2, by, side / 2, side);
-    }
-    ctx.lineWidth = Math.max(1, side * 0.16);
-    ctx.strokeStyle = "rgba(0,0,0,.8)";
-    ctx.strokeRect(bx, by, side, side);
-    // The crate's band.
-    ctx.beginPath();
-    ctx.moveTo(bx, by + side / 2);
-    ctx.lineTo(bx + side, by + side / 2);
-    ctx.lineWidth = Math.max(1, side * 0.1);
-    ctx.stroke();
+    // The track is a little wider than what fills it, which gives the colors a dark edge on pale ground.
+    stretch(0, 1, "rgba(0,0,0,.5)", width + Math.max(1.5, rad * 0.1));
+    if (wheat) stretch(0, wheat / most, WHEAT, width);
+    if (bread) stretch(wheat / most, (wheat + bread) / most, BREAD, width);
     ctx.globalAlpha = 1;
   }
 
