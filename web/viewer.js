@@ -961,8 +961,9 @@
 
   /**
    * Draws, under the units, what the current turn's orders did so far: the
-   * path of each move, and a line for each attack with an X where a unit
-   * died. While units slide during playback, their paths grow behind them.
+   * path of each move, and a line for each attack, with ticks around the hex
+   * it struck and an X where a unit died. While units slide during playback,
+   * their paths grow behind them.
    * @param {CanvasRenderingContext2D} ctx @param {number} persp
    */
   function drawTrails(ctx, persp) {
@@ -977,6 +978,16 @@
       } else if (m.op === "A" && m.hexes.length === 2) {
         const pts = centers(m.hexes);
         polyline(ctx, pts);
+        // Eight short ticks around the hex that was struck, from its edge
+        // inward, which a move's trail never has.
+        const [x, y] = pts[1];
+        ctx.beginPath();
+        for (let i = 0; i < 8; i++) {
+          const turn = (Math.PI / 4) * (i + 0.5);
+          ctx.moveTo(x + s * 0.78 * Math.cos(turn), y + s * 0.78 * Math.sin(turn));
+          ctx.lineTo(x + s * 0.9 * Math.cos(turn), y + s * 0.9 * Math.sin(turn));
+        }
+        ctx.stroke();
         if (m.kill) cross(ctx, pts[1], s * 0.3);
       }
     };
