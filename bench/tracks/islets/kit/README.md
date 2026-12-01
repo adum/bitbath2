@@ -103,15 +103,15 @@ Naval, supply, and forager all play in the tournament, and so do the four refere
 
 | Pair | Games won |
 |---|---|
-| the strongest two hidden bots against naval | 40 to 0 each |
-| the other two hidden bots against naval | 39 to 1 each |
-| the strongest three hidden bots against the fourth | 110 to 10 |
+| the strongest three hidden bots against naval | 40 to 0 each |
+| the fourth hidden bot against naval | 38 to 2 |
+| the strongest three hidden bots against the fourth | 105 to 15 |
 | naval against supply | 40 to 0 |
 | naval against forager | 38 to 2 |
-| forager against supply | 40 to 0 |
+| forager against supply | 39 to 1 |
 
 - **Results on this map are lopsided.** In 12 of the 21 pairs among these seven bots, one bot won all 40 games.
 - **The bots in `bots/` are for practice.** Beating them is where the work starts, and a bot that only beats naval finishes in the bottom half.
-- **Beating naval in every game is the first real milestone.** Two of the hidden bots do that, and the other two lose 1 game in 40.
+- **Beating naval in every game is the first real milestone.** Three of the hidden bots do that, and the fourth loses 2 games in 40.
 - **A copy of naval scores what naval scores:** 2 wins in 160 games against the four hidden bots.
 - **The hidden bots can be beaten.** They are hand-written heuristics, and none is close to perfect play.

@@ -41,10 +41,10 @@
   "prompt": {
     "opposition": [
       "The kit's bots/ directory holds three of the reference bots: naval, supply, and forager. Naval is by far the best of them: it won 78 of its 80 games against the other two.",
-      "Four more reference bots are held back, so you can't see them. Each of them won at least 39 of its 40 games against naval, and the strongest three won 110 of their 120 games against the fourth. None of them is close to perfect play: they are hand-written heuristics, and a better bot can beat them all.",
+      "Four more reference bots are held back, so you can't see them. Each of them won at least 38 of its 40 games against naval, and the strongest three won 105 of their 120 games against the fourth. None of them is close to perfect play: they are hand-written heuristics, and a better bot can beat them all.",
       "So a bot that only beats naval finishes in the bottom half. Beating naval in every game is the first real milestone, and doing well means going well beyond that. A copy of naval scores what naval scores: 2 wins in 160 games against those four."
     ],
     "practice": "the kit's three bots on Islets maps, with naval's rating fixed at 1000",
-    "caveat": "These three are the weakest bots in the real tournament, and each of the four reference bots you can't see won at least 39 of its 40 games against naval. Coming first here is not a good result yet: a strong bot wins every game in this table. It is also only four seeds, so it is a rough guide and not a measurement."
+    "caveat": "These three are the weakest bots in the real tournament, and each of the four reference bots you can't see won at least 38 of its 40 games against naval. Coming first here is not a good result yet: a strong bot wins every game in this table. It is also only four seeds, so it is a rough guide and not a measurement."
   }
 }

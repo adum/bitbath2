@@ -434,7 +434,7 @@ class Run(unittest.TestCase):
                 self.assertIn(f"on a map like those of {track['check_config']}, on a seed", prompt)
         micro, islets = (task(tracks.load(name), sitting="", **fields) for name in ("micro", "islets"))
         self.assertIn("greedy is the best of them", micro)
-        self.assertIn("Each of them won at least 39 of its 40 games against naval", islets)
+        self.assertIn("Each of them won at least 38 of its 40 games against naval", islets)
         for word in ("greedy", "micro"):
             self.assertNotIn(word, islets)
         # Work that is spread over sittings is told so, as one more line of the list.
