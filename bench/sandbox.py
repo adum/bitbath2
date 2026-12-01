@@ -19,6 +19,15 @@ ROOT = Path(__file__).resolve().parents[1]
 CLAUDE_SECCOMP = ROOT / "containers" / "claude-seccomp.json"
 # The user a model and its bot run as in a build container.
 AGENT_USER = "1000:1000"
+# The image that holds PyTorch, for a run with a GPU, and the directory of it
+# that such a run's build container gets (containers/train.Dockerfile).
+TRAIN_IMAGE = "bitbath-train"
+TRAIN = "/opt/train"
+# The processes and threads a build container may hold, and what one with a
+# GPU may. PyTorch and NumPy start a thread for each CPU they see, in every
+# process that loads them, and they see the host's CPUs: sixteen such
+# processes on a 36-CPU host are over the first limit before they do any work.
+PIDS, TRAIN_PIDS = 512, 4096
 # The most a submission's archive may hold. The runner's own check holds the
 # bot directory to less; this bounds what is read off an untrusted container.
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
@@ -119,7 +128,7 @@ def archive_of(files):
 class Docker:
     """Starts, fills, and removes the benchmark's containers."""
 
-    def __init__(self, image, *, cpus=4, memory="8g"):
+    def __init__(self, image, *, cpus=4, memory="8g", gpu=False):
         if not shutil.which("docker"):
             raise BenchmarkError("Docker is required: install and start Docker Desktop or Docker Engine")
         if not re.fullmatch(r"[1-9][0-9]*[mgMG]", memory):
@@ -127,6 +136,10 @@ class Docker:
         self.image = image
         self.cpus = cpus
         self.memory = memory
+        # With `gpu`, the build container gets the host's NVIDIA cards and the
+        # training image's PyTorch. No other container gets either.
+        self.gpu = gpu
+        self.train = None
         self.prefix = "bb-" + uuid.uuid4().hex[:12]
         self.containers = []
         self.networks = []
@@ -140,9 +153,11 @@ class Docker:
         image must be that track's."""
         build = "python benchmark.py build" + (f" --track {track}" if track else "")
         try:
-            self.call("info", "--format", "{{.ServerVersion}}", timeout=30)
+            version = self.call("info", "--format", "{{.ServerVersion}}", timeout=30)
         except BenchmarkError:
             raise BenchmarkError("Docker isn't running: start Docker Desktop or the Docker service") from None
+        if self.gpu:
+            self.train = self.training(version)
         try:
             data = json.loads(self.call("image", "inspect", self.image, "--format", "{{json .}}", timeout=30))
         except BenchmarkError:
@@ -158,7 +173,19 @@ class Docker:
         return {"id": data["Id"], "track": built_for, "kit_commit": labels["bitbath.kit.commit"],
                 "kit_sha256": labels["bitbath.kit.sha256"]}
 
-    def base(self, name, *, network="none", user=AGENT_USER, caps=(), pids=512, workspace=None):
+    def training(self, version):
+        """The id of the training image, for a run with a GPU. `version` is
+        Docker's own: mounting an image into a container came with Docker 28."""
+        release = re.match(r"\d+", version)
+        if release and int(release.group()) < 28:
+            raise BenchmarkError(f"a run with a GPU needs Docker 28 or later, and this is Docker {version}")
+        try:
+            return self.call("image", "inspect", TRAIN_IMAGE, "--format", "{{.Id}}", timeout=30)
+        except BenchmarkError:
+            raise BenchmarkError(f"no image {TRAIN_IMAGE}, which holds PyTorch for a run with a GPU: "
+                                 "run python benchmark.py build --gpu") from None
+
+    def base(self, name, *, network="none", user=AGENT_USER, caps=(), pids=PIDS, workspace=None):
         """The `docker run` arguments every benchmark container shares.
         `workspace` names a volume to keep /workspace in; without it the
         container gets a volume of its own, which is removed with it."""
@@ -204,7 +231,7 @@ class Docker:
         self.call("network", "connect", "--alias", "inference-proxy", internal, proxy)
 
         name = self.prefix + "-agent"
-        args = self.base(name, network=internal, workspace=workspace)
+        args = self.base(name, network=internal, workspace=workspace, pids=TRAIN_PIDS if self.gpu else PIDS)
         if seccomp is not None:
             args += ["--security-opt", f"seccomp={seccomp}"]
         args += ["--dns", "127.0.0.1"]
@@ -215,9 +242,23 @@ class Docker:
         # which keeps them out of its arguments and of `docker inspect` logs.
         for key in environment:
             args += ["--env", key]
-        return self.start(name, args + [self.image], env={**os.environ, **environment})
+        if self.gpu:
+            # The cards, and PyTorch from the training image, read-only. The
+            # image stays the track's, so what a bot runs on is unchanged.
+            # /dev/shm, which is 64 MB otherwise, is where PyTorch's worker
+            # processes hand each other tensors. It counts as the container's
+            # memory, so it gets no smaller limit of its own.
+            args += ["--gpus", "all", "--shm-size", self.memory, "--mount",
+                     f"type=image,source={self.train or TRAIN_IMAGE},destination={TRAIN},image-subpath={TRAIN[1:]}"]
+        try:
+            return self.start(name, args + [self.image], env={**os.environ, **environment})
+        except BenchmarkError as e:
+            if self.gpu and "gpu" in str(e).lower():
+                raise BenchmarkError(f"{e}\nA run with a GPU needs an NVIDIA card that Docker can hand to a "
+                                     "container: `docker run --rm --gpus all debian nvidia-smi` shows whether it can") from None
+            raise
 
-    def offline(self, label, *, user=AGENT_USER, caps=(), pids=512):
+    def offline(self, label, *, user=AGENT_USER, caps=(), pids=PIDS):
         """A container with the kit in /workspace and no network at all."""
         name = f"{self.prefix}-{label}"
         return self.start(name, self.base(name, user=user, caps=caps, pids=pids) + [self.image])

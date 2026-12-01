@@ -82,6 +82,10 @@ with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as archive:
 # Google's access and refresh tokens, to keep out of the logs. An account's
 # tokens are renewed as a session runs, so they can't be listed beforehand.
 GOOGLE_TOKENS = (re.compile(rb"ya29[.][A-Za-z0-9_.-]{20,}"), re.compile(rb"1//[A-Za-z0-9_-]{20,}"))
+# Claude Code runs a model's commands in bubblewrap, through the image's
+# wrapper (bench/bwrap.py). This starts that sandbox for a check of ours.
+CLAUDE_SANDBOX = ("/opt/bench/claude-bwrap", "--unshare-user", "--unshare-pid", "--ro-bind", "/", "/",
+                  "--proc", "/proc", "--dev", "/dev", "--")
 
 
 def claude_settings():
@@ -205,13 +209,23 @@ class Harness:
             )
         return env
 
+    @property
+    def own_sandbox(self):
+        """Whether the harness runs a model's commands in a sandbox of its
+        own inside the container. Claude does; the others run them in the
+        container as it is."""
+        return self.name == "claude"
+
+    def sandboxed(self, command):
+        """A command of ours as the model's own commands run."""
+        return [*CLAUDE_SANDBOX, *command] if self.own_sandbox else list(command)
+
     def preflight(self, docker, container):
         """Checks what the harness needs from the container before any model call."""
         if self.name != "claude":
             return
         try:
-            docker.run(container, "/opt/bench/claude-bwrap", "--unshare-user", "--unshare-pid",
-                       "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--", "/bin/true")
+            docker.run(container, *self.sandboxed(["/bin/true"]))
         except BenchmarkError as e:
             raise BenchmarkError(f"Claude's subprocess sandbox can't start in this container: {e}") from None
 

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import kit, tracks
 from .harnesses import HARNESSES, KEYS_FILE, load_keys
-from .sandbox import ROOT, BenchmarkError
+from .sandbox import ROOT, TRAIN_IMAGE, BenchmarkError
 
 
 def cmd_export(args):
@@ -24,13 +24,22 @@ def cmd_export(args):
 
 
 def cmd_build(args):
-    """Builds a track's benchmark image around its freshly exported kit."""
+    """Builds a track's benchmark image around its freshly exported kit, or,
+    with --gpu, the training image, which holds PyTorch and no kit."""
     if not shutil.which("docker"):
         raise BenchmarkError("Docker is required: install and start Docker Desktop or Docker Engine")
+    if args.gpu:
+        if args.track or args.rev or args.image:
+            raise BenchmarkError("--gpu builds the training image, which holds no kit and has one name: "
+                                 "leave out --track, --rev, and --image")
+        from . import gpu
+        return gpu.build(args)
+    if not args.track:
+        raise BenchmarkError("build needs --track, for a track's image, or --gpu, for the training image")
     image = args.image or tracks.image(args.track)
     with tempfile.TemporaryDirectory(prefix="bb-image-") as temporary:
         context = Path(temporary)
-        manifest = kit.export(context / "kit", args.rev, args.track)
+        manifest = kit.export(context / "kit", args.rev or "HEAD", args.track)
         (context / "kit.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
         (context / "bench").mkdir()
         for name in ("proxy.py", "bwrap.py", "agy_policy.py"):
@@ -101,12 +110,17 @@ def main():
     p.add_argument("--manifest", help="also write the kit's manifest, with every file's hash, to this file")
     p.set_defaults(run=cmd_export)
 
-    p = commands.add_parser("build", help="build a track's benchmark image, with its starter kit inside")
-    track(p)
-    p.add_argument("--rev", default="HEAD", help="the commit to take the kit from (default: HEAD)")
+    p = commands.add_parser("build", help="build a track's benchmark image, with its starter kit inside, "
+                                          "or the training image for runs with a GPU")
+    p.add_argument("--track", choices=names, help="the track whose image to build, around its kit")
+    p.add_argument("--gpu", action="store_true",
+                   help=f"build the training image instead, {TRAIN_IMAGE}: PyTorch, for runs with --gpu. "
+                        "It holds no kit, so one serves every track")
+    p.add_argument("--rev", help="the commit to take the kit from (default: HEAD)")
     image(p, "the image's name")
     p.add_argument("--build-arg", action="append", default=[], metavar="NAME=VERSION",
-                   help="pin a version in the Dockerfile, such as CLAUDE_VERSION=2.1.325; repeatable")
+                   help="pin a version in the Dockerfile, such as CLAUDE_VERSION=2.1.325, "
+                        "or TORCH_VERSION=2.15.0 with --gpu; repeatable")
     p.set_defaults(run=cmd_build)
 
     p = commands.add_parser("run", help="have a model build a bot, and seal it as an entry")
@@ -125,6 +139,9 @@ def main():
                    help="length of the one extra session a failed check gets, or 0 for none (default: 15)")
     p.add_argument("--cpus", type=float, default=16, help="CPUs for the container (default: 16)")
     p.add_argument("--memory", default="8g", help="memory for the container (default: 8g)")
+    p.add_argument("--gpu", action="store_true",
+                   help="give the model the host's NVIDIA GPU to train with, and PyTorch from the training image "
+                        "(`build --gpu`). The check and the tournament have neither")
     image(p)
     sign_in(p)
     p.set_defaults(run=cmd_run)

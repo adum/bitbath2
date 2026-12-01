@@ -257,6 +257,27 @@ On an account the container reaches three hosts: `daily-cloudcode-pa.googleapis.
 
 The credential has to be inside the container for the harness to work, so use a key made for this, with a spending limit. It is scrubbed from the saved output.
 
+### Training on a GPU
+
+`run --gpu` gives the model the host's NVIDIA card to train with, and PyTorch to use it. It needs the training image, which is built once:
+
+```bash
+python benchmark.py build --gpu
+python benchmark.py run --track islets --harness codex --model <model id> --hours 8 --gpu
+```
+
+- **The training image.** `build --gpu` builds `bitbath-train`: PyTorch and NumPy in a Python environment of their own, `/opt/train`. It holds no kit, so one image serves every track, and a new kit leaves it as it is. The build downloads about 3 GB, and the image takes 5.8 GB. `--build-arg TORCH_VERSION=<version>` pins another PyTorch. Once built, it works out a small product on the card and prints the card it found.
+- **What the model gets.** Its container is the track's image, as in any run. The run hands that container the card, mounts the training image's `/opt/train` into it read-only, makes `/dev/shm` as large as the container's memory, since PyTorch's worker processes pass tensors through it, and allows 4,096 processes and threads in place of 512, since PyTorch and NumPy size their thread pools by the host's CPUs in every process that loads them. The prompt names the card, PyTorch's version, and `/opt/train/bin/python`, which runs it.
+- **What a bot gets.** Nothing new. `python`, which a bot is run with, has no PyTorch in the model's container either. The check that seals a bot, the practice games between sessions, and the arena all run in the track's image with no GPU and no `/opt/train`. So a bot plays with what its submission holds: the weights the model trained, within the 20 MB limit, and inference of its own on a CPU. The prompt says so, and warns that a bot which starts `/opt/train/bin/python` passes the check in the model's container and fails the one that seals it. Entries built with and without a GPU play in the same seasons.
+- **Each sitting tries the card first.** Before any model call it runs PyTorch on the card from where the model's commands run, and stops if that fails. `entry.json` has `"gpu": true` in the run's conditions, and for each sitting the card, its memory and how much was in use, the versions of PyTorch, CUDA and NumPy, and the training image's id. `resume` gives a paused entry its GPU again.
+- **Claude Code** runs a model's commands in a sandbox of its own. Its `/dev` is new and has no GPU in it, and it sees the container's `/proc`, where CUDA looks for its own process under another process's number and doesn't start. In a container that has a GPU, the image's wrapper for that sandbox ([bench/bwrap.py](bench/bwrap.py)) binds the card's devices into it and gives it a `/proc` of its own. An image built before the wrapper did this fails the sitting's first step, which prints the command that builds the image again around the kit it has: `build --track <track> --rev <kit commit>`. Its season goes on, since the kit is the same.
+- **Claude Code's sandbox refuses new Unix sockets**, and PyTorch's data loaders pass tensors from their worker processes through those. With workers they hang there, so the prompt tells a model on Claude Code to use them with `num_workers=0`. Pools of processes work.
+- **Memory.** A process that uses PyTorch on the card takes about 1.3 GB of the container's memory before it holds any data. A run that trains while it plays games may want more than the default, as with `--memory 16g`.
+- **The card is shared.** A run shares the card's memory with every program on the host that uses it, and two GPU runs at once share it with each other. The first line a sitting prints says how much is in use.
+- **What it opens.** The card's device is a way from the model's commands to the host's graphics driver, which a run without `--gpu` doesn't have.
+- **Hosts.** It needs Docker 28 or later, which can mount one image into another's container, and an NVIDIA card that `docker run --gpus all` reaches. It has run under Docker Desktop on Windows, where the card is one device, `/dev/dxg`. On a Linux host the card is the NVIDIA driver's own devices. The wrapper hands those on too, and nothing here has tried it.
+- **What has been tried.** No model has had a GPU run yet. A script in a model's place has gone through `run`, a pause, `resume`, the check, and the seal, training a small network on the card on the way. The same training has run in the container as it is, which is where Codex, OpenCode and Antigravity run a model's commands, and in Claude Code's sandbox, started by hand from its own arguments and with new Unix sockets refused.
+
 ### The arena
 
 `arena` plays a track's sealed entries and reference bots in one container that has no network at all.
@@ -304,7 +325,7 @@ configs/        Rule presets.
 scripts/        Viewer build and server, the bots' ratings, and the test vector generator.
 bench/          The benchmark: its tracks and their starter kits, the containers, model runs, the arena.
 benchmark.py    The benchmark's command line.
-containers/     The benchmark image, and the seccomp profile for Claude Code's sandbox.
+containers/     The benchmark image, the training image for runs with a GPU, and the seccomp profile for Claude Code's sandbox.
 ```
 
 ## Tests

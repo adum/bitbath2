@@ -18,7 +18,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import signin, tracks
+from . import gpu, signin, tracks
 from .harnesses import PROVIDERS, Harness, activity, auth_secrets, error_message, failure_kind, usage_records
 from .process import run_process
 from .sandbox import CLAUDE_SECCOMP, ROOT, BenchmarkError, Docker, extract_archive
@@ -58,7 +58,7 @@ sessions before it. Keep notes for yourself in /workspace/NOTES.md as you go, on
 what you tried, what the results were, and what to do next. Read them first if \
 they exist.
 {sitting}- This container has {cpus} CPUs, whatever `nproc` says: it reports the host's.
-- Every tournament game is on a map like those of {config}, on a seed \
+{gpu}- Every tournament game is on a map like those of {config}, on a seed \
 you haven't seen.
 - Nobody is there to answer questions, so don't ask any. Decide for yourself.
 - There is no internet access. Work only inside /workspace.
@@ -91,7 +91,7 @@ admits it to the tournament. This session is only for making it pass. It is cut 
 at {deadline} UTC, there is no internet access, and nobody is there to answer questions.
 
 The check was `{check}`, run in a fresh copy of the kit with only your submission/ \
-directory added. Its output:
+directory added{without}. Its output:
 
 {output}
 
@@ -327,6 +327,13 @@ def credentials_for(harness, auth_file=None, account=False):
     return harness, (credentials, auth_file, secrets)
 
 
+def rebuild_command(docker, track, image):
+    """The command that builds a run's image again around the kit it has,
+    for when the image's own files are older than a run needs."""
+    command = f"python benchmark.py build --track {track['name']} --rev {image['kit_commit'][:12]}"
+    return command if docker.image == tracks.image(track["name"]) else f"{command} --image {docker.image}"
+
+
 def sitting_seconds(at_a_time):
     if at_a_time is None:
         return None
@@ -340,7 +347,7 @@ def run(args):
     track = tracks.load(args.track)
     limit = sitting_seconds(args.at_a_time)
     harness, access = credentials_for(Harness(args.harness, args.model, args.effort), args.auth_file, args.account)
-    docker = Docker(args.image or tracks.image(track["name"]), cpus=args.cpus, memory=args.memory)
+    docker = Docker(args.image or tracks.image(track["name"]), cpus=args.cpus, memory=args.memory, gpu=args.gpu)
     image = docker.preflight(track["name"])
     name = bot_name(args.name or args.model)
     entry_id = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S-") + name
@@ -355,9 +362,12 @@ def run(args):
                        "cpus": args.cpus, "memory": args.memory, "network": "provider hosts only",
                        "hosts": harness.hosts},
     }
+    if args.gpu:
+        # Each sitting records the card it had and the PyTorch it was given.
+        record["conditions"]["gpu"] = True
     write_json(entry / "entry.json", record)
     print(f"Entry {entry_id}: the {track['name']} track, {harness.name} / {harness.model}, "
-          f"{duration(args.hours * 3600)}, kit {image['kit_commit'][:12]}")
+          f"{duration(args.hours * 3600)}, kit {image['kit_commit'][:12]}" + (", with a GPU" if args.gpu else ""))
     return sit(entry, record, harness, docker, image, access, track, limit=limit)
 
 
@@ -375,7 +385,8 @@ def resume(args):
     harness, access = credentials_for(Harness(record["harness"], record["model"], record["effort"]),
                                       args.auth_file, args.account)
     conditions = record["conditions"]
-    docker = Docker(args.image or tracks.image(track["name"]), cpus=conditions["cpus"], memory=conditions["memory"])
+    docker = Docker(args.image or tracks.image(track["name"]), cpus=conditions["cpus"], memory=conditions["memory"],
+                    gpu=bool(conditions.get("gpu")))
     image = docker.preflight(track["name"])
     if image["kit_sha256"] != record["image"]["kit_sha256"]:
         raise BenchmarkError(f"{docker.image} holds another kit than the one this entry started from "
@@ -426,6 +437,14 @@ def sit(entry, record, harness, docker, image, access, track, *, limit=None, sea
             agent = docker.agent(hosts=harness.hosts, environment=harness.environment(), workspace=volume,
                                  seccomp=CLAUDE_SECCOMP if harness.name == "claude" else None)
             harness.preflight(docker, agent)
+            gpu_note = ""
+            if conditions.get("gpu"):
+                found = gpu.probe(docker, agent, harness, rebuild_command(docker, track, image))
+                sitting["gpu"] = {"image_id": docker.train, **found}
+                gpu_note = gpu.note(found, harness)
+                save()
+                print(f"GPU: {gpu.cards(found, used=True)}. PyTorch {found['pytorch']} for CUDA {found['cuda']}, "
+                      f"NumPy {found['numpy']}.", flush=True)
             harness.authenticate(docker, agent, auth_file)
             version = docker.run(agent, harness.name, "--version")
             sitting["harness_version"] = record["harness_version"] = version
@@ -503,7 +522,7 @@ def sit(entry, record, harness, docker, image, access, track, *, limit=None, sea
                     print(rounds[-1]["standing"], flush=True)
                 several = limit or len(record["sittings"]) > 1
                 prompt = task(track, hours=duration(budget), remaining=duration(left), deadline=clock_after(here),
-                              session=number, cpus=cpus,
+                              session=number, cpus=cpus, gpu=gpu_note,
                               sitting=sitting_note(len(record["sittings"]), limit and here) if several else "",
                               history=history(rounds, before, rounds[-1]["standing"] if rounds else ""))
                 print(f"Session {number}: {duration(left)} left" + (f", {duration(here)} of it now" if limit else ""),
@@ -534,7 +553,7 @@ def sit(entry, record, harness, docker, image, access, track, *, limit=None, sea
                     record["fix_session"] = True
                     seconds = conditions["fix_minutes"] * 60
                     prompt = FIX.format(deadline=clock_after(seconds), check=" ".join(check_command(track)),
-                                        output=output)
+                                        output=output, without=gpu.FIX_NOTE if conditions.get("gpu") else "")
                     archive, _ = work(len(rounds) + 1, prompt, seconds, "fix session", fix=True)
                     passed, output = check(docker, archive, entry, track)
                     print(f"Check after the fix session: {'passed' if passed else 'failed'}", flush=True)

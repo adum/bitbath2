@@ -15,14 +15,18 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from bench import arena, kit, signin, tracks
+import argparse
+import types
+
+from bench import arena, bwrap, cli, gpu, kit, sandbox, signin, tracks
 from bench.arena import chosen_names, clear_seasons, other_seasons, reference_files, sealed_entries
 from bench.harnesses import (AGY_ACCOUNT_HOSTS, GOOGLE_TOKENS, Harness, activity, error_message, failure_kind,
                              load_keys, usage_records)
 from bench.process import run_process, scrub
 from bench.run import (FIRST, FIX, STANDING, bot_name, check_command, contents_hash, credentials_for, duration,
-                       history, idle, practice_command, sitting_note, sitting_seconds, status, summary, task)
-from bench.sandbox import BenchmarkError, archive_of, check_archive, extract_archive
+                       history, idle, practice_command, rebuild_command, sitting_note, sitting_seconds, status,
+                       summary, task)
+from bench.sandbox import BenchmarkError, Docker, archive_of, check_archive, extract_archive
 
 # Each track's practice bots, which are in its kit, and the reference bots it holds back.
 TRACKS = {
@@ -418,12 +422,18 @@ class Run(unittest.TestCase):
         self.assertEqual(duration(20), "0 minutes")
 
     def test_prompts_fill_in(self):
-        fields = dict(hours="4 hours", remaining="1 hour", deadline="12:00", session=2, cpus=16, history=FIRST)
+        fields = dict(hours="4 hours", remaining="1 hour", deadline="12:00", session=2, cpus=16, history=FIRST,
+                      gpu="")
         for name in TRACKS:
             with self.subTest(track=name):
                 track = tracks.load(name)
                 prompt = task(track, sitting="", **fields)
-                fix = FIX.format(deadline="12:00", check=" ".join(check_command(track)), output="error: x")
+                fix = FIX.format(deadline="12:00", check=" ".join(check_command(track)), output="error: x",
+                                 without="")
+                # A run without a GPU hears nothing of one.
+                self.assertNotIn("GPU", prompt + fix)
+                self.assertIn("it reports the host's.\n- Every tournament game", prompt)
+                self.assertIn("submission/ directory added. Its output:", fix)
                 table = STANDING.format(table="  #  bot", practice=track["prompt"]["practice"],
                                         caveat=track["prompt"]["caveat"])
                 self.assertNotIn("{", prompt + fix + table)
@@ -473,6 +483,141 @@ class Run(unittest.TestCase):
         self.assertEqual(sitting_seconds(2), 7200)
         with self.assertRaises(BenchmarkError):
             sitting_seconds(0.01)
+
+
+class Gpu(unittest.TestCase):
+    FOUND = {"pytorch": "2.15.0+cu130", "cuda": "13.0", "numpy": "2.4.1", "python": "3.11.2",
+             "cards": [{"name": "NVIDIA GeForce RTX 3090", "memory_mb": 24576, "used_mb": 16100}]}
+
+    def containers(self, **options):
+        """The `docker run` arguments of a run's proxy, of its build
+        container, and of the container its bot is checked in."""
+        started = []
+        with mock.patch.object(sandbox.shutil, "which", return_value="docker"):
+            docker = Docker("bitbath-bench:islets", cpus=16, **options)
+        with mock.patch.object(Docker, "call", return_value="12"), \
+                mock.patch.object(Docker, "start", side_effect=lambda name, args, env=None: started.append(args)):
+            docker.agent(hosts=["api.example.com"], environment={})
+            docker.offline("check")
+        return started
+
+    def test_only_the_build_container_gets_the_gpu(self):
+        proxy, agent, check = self.containers(gpu=True)
+        self.assertEqual(agent[agent.index("--gpus") + 1], "all")
+        self.assertEqual(agent[agent.index("--shm-size") + 1], "8g")
+        # PyTorch starts a thread for every CPU of the host's in each process, so it is allowed more of them.
+        self.assertIn("--pids-limit=4096", agent)
+        self.assertIn("type=image,source=bitbath-train,destination=/opt/train,image-subpath=opt/train", agent)
+        # Its image is still the track's, so a bot runs there on what it plays on.
+        self.assertEqual(agent[-1], "bitbath-bench:islets")
+        plain = self.containers()
+        for args in (proxy, check, *plain):
+            self.assertNotIn("--gpus", args)
+            self.assertNotIn("--shm-size", args)
+            self.assertIn("--pids-limit=512", args)
+            self.assertFalse([arg for arg in args if "/opt/train" in arg])
+        # The check is the tournament's, whether or not the run had a GPU. Only its container's name differs.
+        self.assertEqual(check[:3] + check[4:], plain[2][:3] + plain[2][4:])
+        self.assertEqual(check[-1], "bitbath-bench:islets")
+
+    def test_a_gpu_run_needs_the_training_image(self):
+        with mock.patch.object(sandbox.shutil, "which", return_value="docker"):
+            docker = Docker("bitbath-bench:islets", gpu=True)
+        with self.assertRaisesRegex(BenchmarkError, "Docker 28 or later"):
+            docker.training("27.5.1")
+        with mock.patch.object(Docker, "call", side_effect=BenchmarkError("no such image")), \
+                self.assertRaisesRegex(BenchmarkError, "benchmark.py build --gpu"):
+            docker.training("29.9.3")
+        with mock.patch.object(Docker, "call", return_value="sha256:abc"):
+            self.assertEqual(docker.training("29.9.3"), "sha256:abc")
+        # The training image holds no kit, so it is built without a track's options.
+        with mock.patch.object(cli.shutil, "which", return_value="docker"):
+            for track, rev, image in (("islets", None, None), (None, "HEAD", None), (None, None, "mine")):
+                with self.assertRaisesRegex(BenchmarkError, "holds no kit"):
+                    cli.cmd_build(argparse.Namespace(gpu=True, track=track, rev=rev, image=image, build_arg=[]))
+            with self.assertRaisesRegex(BenchmarkError, "needs --track"):
+                cli.cmd_build(argparse.Namespace(gpu=False, track=None, rev=None, image=None, build_arg=[]))
+
+    def test_the_gpu_is_checked_where_a_models_commands_run(self):
+        class Fake:
+            def __init__(self, *answers):
+                self.answers, self.commands = list(answers), []
+
+            def run(self, container, *command, timeout=120):
+                self.commands.append(list(command))
+                answer = self.answers.pop(0)
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+
+        answer = "a warning from the driver\n" + json.dumps(self.FOUND)
+        codex, claude = Harness("codex", "m"), Harness("claude", "m")
+        docker = Fake(answer)
+        self.assertEqual(gpu.probe(docker, "agent", codex, "rebuild"), self.FOUND)
+        self.assertEqual(docker.commands, [["/opt/train/bin/python", "-c", gpu.PROBE]])
+        # Claude runs a model's commands in its own sandbox, so the GPU is tried there as well.
+        self.assertEqual(codex.sandboxed(["true"]), ["true"])
+        docker = Fake(answer, answer)
+        self.assertEqual(gpu.probe(docker, "agent", claude, "rebuild"), self.FOUND)
+        self.assertEqual(docker.commands[1][0], "/opt/bench/claude-bwrap")
+        self.assertEqual(docker.commands[1][-4:], ["--", *docker.commands[0]])
+        rebuild = rebuild_command(types.SimpleNamespace(image="bitbath-bench:islets"), {"name": "islets"},
+                                  {"kit_commit": "bd5d697fbc7d" + "0" * 28})
+        self.assertEqual(rebuild, "python benchmark.py build --track islets --rev bd5d697fbc7d")
+        with self.assertRaisesRegex(BenchmarkError, "build --track islets --rev bd5d697fbc7d"):
+            gpu.probe(Fake(answer, BenchmarkError("Failed to initialize NVML")), "agent", claude, rebuild)
+        self.assertTrue(rebuild_command(types.SimpleNamespace(image="mine:1"), {"name": "islets"},
+                                        {"kit_commit": "bd5d697fbc7d"}).endswith(" --image mine:1"))
+        # A card that PyTorch can't use ends the sitting before any model call.
+        for failure in (BenchmarkError("PyTorch finds no GPU it can use"), "no answer here", ""):
+            with self.assertRaisesRegex(BenchmarkError, "can't use the GPU in the run's container.*\n.*build --gpu"):
+                gpu.probe(Fake(failure), "agent", codex, rebuild)
+
+    def test_a_gpu_run_is_told_it_is_for_training_only(self):
+        note = gpu.note(self.FOUND, Harness("codex", "m"))
+        self.assertNotIn("{", note)
+        # A model on Claude Code is also told what its sandbox keeps PyTorch from.
+        self.assertNotIn("Unix sockets", note)
+        self.assertEqual(gpu.note(self.FOUND, Harness("claude", "m")), note + gpu.SOCKETS_NOTE)
+        self.assertIn("use them with `num_workers=0`", gpu.SOCKETS_NOTE)
+        self.assertIn("a GPU to train with: NVIDIA GeForce RTX 3090, with 24 GB of memory. Other", note)
+        self.assertIn("PyTorch 2.15.0+cu130 and NumPy 2.4.1 are installed for it in /opt/train", note)
+        fields = dict(hours="8 hours", remaining="8 hours", deadline="12:00", session=1, cpus=16, history=FIRST)
+        prompt = task(tracks.load("islets"), sitting="", gpu=note, **fields)
+        self.assertIn("it reports the host's.\n- This container has a GPU to train with", prompt)
+        self.assertIn("`python` itself has neither.\n- PyTorch and NumPy size their thread pools by the host's", prompt)
+        self.assertIn("save checkpoints as you go.\n- The GPU and /opt/train are there for training only.", prompt)
+        self.assertIn("it fails the one that counts.\n- Every tournament game", prompt)
+        fix = FIX.format(deadline="12:00", check="check", output="error: x", without=gpu.FIX_NOTE)
+        self.assertIn("directory added, and without the GPU or /opt/train, as in the tournament. Its output:", fix)
+        # What is in use is the driver's figure, and is left out where its tool gave none.
+        two = {**self.FOUND, "cards": self.FOUND["cards"] + [{"name": "Tesla T4", "memory_mb": 15360, "used_mb": None}]}
+        self.assertEqual(gpu.cards(two, used=True), "NVIDIA GeForce RTX 3090, with 24 GB of memory (15.7 GB of it in use)"
+                                                    " and Tesla T4, with 15 GB of memory")
+        self.assertEqual(gpu.cards(two), "NVIDIA GeForce RTX 3090, with 24 GB of memory and Tesla T4, with 15 GB of memory")
+
+    def test_claudes_sandbox_is_handed_the_containers_gpu(self):
+        given = ["--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--", "sh", "-c", "--dev x"]
+        plain = ["--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--bind", "/proc", "/proc", "--",
+                 "sh", "-c", "--dev x"]
+        # A container without a GPU has none of its devices, and the sandbox is as it was.
+        self.assertEqual(bwrap.nested_arguments(given, []), plain)
+        # With one it gets the card's devices, and a /proc of its own, which CUDA needs.
+        with_gpu = plain[:5] + ["--dev-bind-try", "/dev/dxg", "/dev/dxg", "--dev-bind-try", "/dev/nvidia0",
+                                "/dev/nvidia0", "--unshare-pid", "--proc", "/proc"] + plain[9:]
+        self.assertEqual(bwrap.nested_arguments(given, ["dxg", "nvidia0"]), with_gpu)
+        # Claude asks for the container's /proc itself, in a sandbox inside a container. Other binds stay.
+        nested = [*given[:6], "--bind", "/workspace", "/workspace", "--bind", "/proc", "/proc", *given[8:]]
+        self.assertEqual(bwrap.nested_arguments(nested, []), nested)
+        self.assertEqual(bwrap.nested_arguments(nested, ["dxg", "nvidia0"]),
+                         with_gpu[:12] + ["--bind", "/workspace", "/workspace"] + with_gpu[12:])
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("null", "dxg", "nvidia0", "nvidiactl", "tty", "shm"):
+                (Path(directory) / name).touch()
+            self.assertEqual(bwrap.gpu_devices(directory), ["dxg", "nvidia0", "nvidiactl"])
+            self.assertEqual(bwrap.gpu_devices(str(Path(directory) / "none")), [])
+        with self.assertRaises(ValueError):
+            bwrap.nested_arguments(["--args", "3"], [])
 
 
 class History(unittest.TestCase):

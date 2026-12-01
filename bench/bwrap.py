@@ -1,5 +1,7 @@
 #!/usr/bin/python3
-"""Apply the approved container /proc mapping to Claude's credential wrapper."""
+"""Apply the approved container /proc mapping to Claude's credential wrapper,
+and hand the sandbox the GPU of a container that was given one, with the
+/proc of its own that CUDA needs."""
 from __future__ import annotations
 
 import os
@@ -25,7 +27,23 @@ NO_ARGUMENT = {
 }
 
 
-def nested_arguments(arguments: list[str]) -> list[str]:
+def gpu_devices(directory: str = "/dev") -> list[str]:
+    """The names of the container's GPU devices: /dev/dxg under WSL, and the
+    NVIDIA driver's own on a Linux host. A container has none of them unless
+    its run was given a GPU (`run --gpu`)."""
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return []
+    return sorted(name for name in names if name == "dxg" or name.startswith("nvidia"))
+
+
+def nested_arguments(arguments: list[str], devices: list[str] | None = None) -> list[str]:
+    devices = gpu_devices() if devices is None else devices
+    # The sandbox sees the container's /proc. With a GPU it gets a /proc of
+    # its own instead: CUDA looks its process up there by an id that belongs
+    # to another process in the container's, and doesn't start.
+    proc = ["--proc", "/proc"] if devices else ["--bind", "/proc", "/proc"]
     result = []
     index = 0
     while index < len(arguments):
@@ -37,8 +55,12 @@ def nested_arguments(arguments: list[str]) -> list[str]:
         if argument == "--proc":
             if index + 1 >= len(arguments) or arguments[index + 1] != "/proc":
                 raise ValueError("The scoped Claude policy only permits the /proc mapping")
-            result += ["--bind", "/proc", "/proc"]
+            result += proc
             index += 2
+        elif arguments[index:index + 3] == ["--bind", "/proc", "/proc"]:
+            # Claude's own form of the mapping, for a sandbox inside a container.
+            result += proc
+            index += 3
         else:
             if argument not in ONE_ARGUMENT | TWO_ARGUMENTS | NO_ARGUMENT:
                 raise ValueError("Unsupported bubblewrap option for the scoped Claude policy: " + argument)
@@ -46,6 +68,11 @@ def nested_arguments(arguments: list[str]) -> list[str]:
             if index + width > len(arguments):
                 raise ValueError("Incomplete bubblewrap option: " + argument)
             result.extend(arguments[index:index + width])
+            if argument == "--dev":
+                # The sandbox's /dev is a new one, with no GPU in it. The
+                # container's own, if it has any, are bound into it.
+                for name in devices:
+                    result += ["--dev-bind-try", "/dev/" + name, arguments[index + 1].rstrip("/") + "/" + name]
             index += width
     return result
 
