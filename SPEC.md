@@ -303,7 +303,7 @@ The engine talks to two *players* over the protocol in §6. All three modes use 
 - **No runner:** the game runs in the page, on the engine compiled to wasm. There is no clock.
 - **Same display:** the game is a replay that grows as it is played, so the viewer shows it with the code that shows replays. Until the game ends, the human sees it through their own fog of war, and only at its latest step.
 - **Orders:** the page turns clicks into the orders of §6.4. Its conveniences stay outside the engine: where a unit can move, the path there, and what an attack would do.
-- **Built-in bots:** Random and Greedy use the JavaScript kit (`web/kit.js`). Bastion, Smart, and Vanguard use their tournament Python sources and kit in a browser worker. The page hands a bot the init and turn messages of §6, and the bot sends back order lines and reads their replies.
+- **Built-in bots:** Random and Greedy use the JavaScript kit (`web/kit.js`). The stronger built-in bots use their tournament Python sources and kit in a browser worker. The page hands a bot the init and turn messages of §6, and the bot sends back order lines and reads their replies.
 - **Bots on disk:** a page can't start a program, so `bitbath serve` serves the page and runs bots for it. Such a bot stands behind the same two calls as a built-in one.
   - **A bridge, not a referee:** the page's engine still builds the messages and answers the orders. The server starts the bot and carries lines between the page and the bot's stdin and stdout, one request for each line the bot sends.
   - **Which bots:** the Python files in `bots/`, the programs in `target/release/`, and the commands named with `--bot <name>=<command>`. The server doesn't check that what it finds are bots. It never runs a command the page sends, listens on this machine only, and turns away requests that don't come from its own pages.
@@ -544,7 +544,7 @@ Bots in languages without a kit implement §6 directly. The protocol is small, a
 
 - `random` (`bots/random_bot.py`): plays legal moves only.
 - `greedy` (`bots/greedy_bot.py`): expands to the nearest city and attacks when the trade looks favorable.
-- `solid` (M4): a decent heuristic.
+- a third bot (M4): a decent heuristic.
 
 They serve as starter examples, as benchmark rungs, and as the harness for balance testing.
 
@@ -647,7 +647,7 @@ bitbath2/
    - bot-vs-bot games from the CLI
 3. **M3, Viewer (done):** wasm re-simulation in the browser, with debug annotations.
 4. **M4, Balance and benchmark:**
-   - the `solid` bot, the tournament runner, and ratings
+   - the ladder's third bot, the tournament runner, and ratings
    - a first balance pass on damage and costs
    - benchmark time controls, chosen from measured bot think times (§14)
 5. **M5, Other modes:** human play in the browser (done, against bots built into the page; §5), the LLM harness (mode 1), and the mode 3 supervisor.

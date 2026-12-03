@@ -67,12 +67,68 @@ def workspace_manifest(commit, members):
     return cargo[: listed.start()] + f"members = {json.dumps(kept)}" + cargo[listed.end() :]
 
 
+def seeds_of(listed):
+    """The seeds in a list such as 1-10 or 3,7,20-22, as the runner reads one."""
+    seeds = set()
+    for part in listed.split(","):
+        low, _, high = part.partition("-")
+        seeds.update(range(int(low), int(high or low) + 1))
+    return seeds
+
+
+def tells(files, track):
+    """What a kit's files give away that a model shouldn't learn from its
+    kit, as (path, what) pairs: the name of a reference bot that the track
+    holds back, as a word anywhere in a file, or a seed of the track's
+    tournament, as a number on a line about seeds. `files` is the kit as
+    {path: contents}, and `track` is the track's settings."""
+    held_back = sorted(set(track["references"]) - set(track["practice"]["bots"]))
+    seeds = set().union(*(seeds_of(maps["seeds"]) for maps in track["maps"]))
+    found = []
+    for path, content in sorted(files.items()):
+        try:
+            text = content.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        for bot in held_back:
+            if re.search(rf"(?<![A-Za-z0-9]){re.escape(bot)}(?![A-Za-z0-9])", text, re.IGNORECASE):
+                found.append((path, f"names {bot}, a bot the track holds back"))
+        for line in text.splitlines():
+            if "seed" in line.lower():
+                named = {int(number) for number in re.findall(r"(?<![0-9.,])[0-9]+(?![0-9.])", line)} & seeds
+                if named:
+                    found.append((path, f"has {min(named)}, a seed of the track's tournament"))
+                    break
+    return found
+
+
+def working_files(track):
+    """A track's kit as the files here would make it, as {path in the kit:
+    contents}: the allowlist's paths and the kit/ directory as they are on
+    disk, committed or not. For a check that should fail before a commit
+    and not after it. `export` is what writes a kit."""
+    allowlist, overlay = (tracks.load(track)[key] for key in ("allowlist", "overlay"))
+    include, copies = read_allowlist((ROOT / allowlist).read_text(encoding="utf-8"), allowlist)
+
+    def on_disk(*paths):
+        listed = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *paths).decode()
+        return [name for name in listed.split("\0") if name and (ROOT / name).is_file()]
+
+    files = {name: (ROOT / name).read_bytes() for name in on_disk(*include)}
+    for name in on_disk(overlay):
+        files[name[len(overlay) + 1:]] = (ROOT / name).read_bytes()
+    for target, source in copies.items():
+        files[target] = files[source]
+    return files
+
+
 def export(dest, rev, track):
     """Writes a track's starter kit to `dest` and returns its manifest."""
     dest = Path(dest)
     if dest.exists() and any(dest.iterdir()):
         raise SystemExit(f"{dest} isn't empty")
-    allowlist, overlay = (tracks.load(track)[key] for key in ("allowlist", "overlay"))
+    settings = tracks.load(track)
+    allowlist, overlay = settings["allowlist"], settings["overlay"]
     commit = git("rev-parse", "--verify", f"{rev}^{{commit}}").decode().strip()
     include, copies = read_allowlist(git("show", f"{commit}:{allowlist}").decode(), allowlist)
 
@@ -92,8 +148,16 @@ def export(dest, rev, track):
         (dest / target).write_bytes((dest / source).read_bytes())
     (dest / "Cargo.toml").write_text(workspace_manifest(commit, include), encoding="utf-8", newline="\n")
 
-    files = {}
+    files, contents = {}, {}
     for path in sorted(p for p in dest.rglob("*") if p.is_file()):
-        files[path.relative_to(dest).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+        name = path.relative_to(dest).as_posix()
+        contents[name] = path.read_bytes()
+        files[name] = hashlib.sha256(contents[name]).hexdigest()
+    # A kit of an older commit may still be wanted as it was, so this warns and goes on.
+    told = tells(contents, settings)
+    if told:
+        print(f"warning: this kit tells a model what the {track} track keeps from it:", file=sys.stderr)
+        for name, what in told:
+            print(f"  {name} {what}", file=sys.stderr)
     listing = "".join(f"{h}  {name}\n" for name, h in files.items())
     return {"track": track, "commit": commit, "sha256": hashlib.sha256(listing.encode()).hexdigest(), "files": files}

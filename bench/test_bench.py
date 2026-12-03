@@ -78,6 +78,34 @@ class Kit(unittest.TestCase):
                 self.assertTrue((kit.ROOT / track["overlay"] / "submission" / "bot.toml").is_file())
                 self.assertEqual(copies, {"submission/bitbath.py": track["python_kit"]})
 
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_a_kit_tells_no_held_back_bot_and_no_tournament_seed(self):
+        for name in TRACKS:
+            with self.subTest(track=name):
+                track = tracks.load(name)
+                files = kit.working_files(name)
+                # The kit as the files here make it: what kit.txt lists, and the track's own README and placeholder.
+                self.assertTrue({"README.md", "SPEC.md", "submission/bot.toml", "submission/bitbath.py"} <= set(files))
+                self.assertEqual(files["README.md"], (kit.ROOT / track["overlay"] / "README.md").read_bytes())
+                self.assertFalse([path for path in files if path.startswith(("bench/", "entries/", "guests/", "arena/"))])
+                # If this fails, reword the file, or keep what it says in a file that isn't in the kit.
+                self.assertEqual(kit.tells(files, track), [])
+        # A held-back bot's name counts as a word in any spelling a file gives it,
+        # and a tournament seed as a number on a line about seeds.
+        told = kit.tells({
+            "notes.md": b"Trident 2004, and the armada's order.\nThe maps are seeds 1001 to 1020.\n",
+            "runner/x.rs": b'run("python bots/brigantine_bot.py")\n',
+            "play.sh": b"bitbath tournament --seeds 1005,1007\n",
+            "fine.md": b"Tridents aside, 1020 games were played.\nThey were on seeds 1-10 and 301-340.\n"
+                       b"The naval bot's seed 12 game cost 1,010 bread.\n",
+            "data.bin": b"\xff\xfe trident",
+        }, tracks.load("islets"))
+        held_back, seed = "a bot the track holds back", "a seed of the track's tournament"
+        self.assertEqual(told, [("notes.md", f"names armada, {held_back}"), ("notes.md", f"names trident, {held_back}"),
+                                ("notes.md", f"has 1001, {seed}"), ("play.sh", f"has 1005, {seed}"),
+                                ("runner/x.rs", f"names brigantine, {held_back}")])
+        self.assertEqual(kit.seeds_of("3,7,20-22"), {3, 7, 20, 21, 22})
+
     def test_reference_bots_are_packed_with_what_they_import(self):
         read = lambda path: path.encode()
         islets = tracks.load("islets")["references"]

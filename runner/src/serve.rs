@@ -829,32 +829,33 @@ mod tests {
             command: command.into(),
             index: None,
         };
+        // A made-up bot: this file is in the benchmark's kits, which name no bot that a track holds back.
         let offers = [
-            offer("brig", "python \"bots/brigantine_bot.py\""),
+            offer("sloop", "python \"bots/sloop_bot.py\""),
             offer("forager", "\"target/release/forager_bot.exe\""),
-            offer("brig-fast", "python bots/brigantine_bot.py --fast"),
+            offer("sloop-fast", "python bots/sloop_bot.py --fast"),
         ];
         let run = |command: &str| offered(command, &offers).map(|(o, run)| (o.name.as_str(), run));
         assert_eq!(
-            run("python bots/brigantine_bot.py"),
-            Some(("brig", "python \"bots/brigantine_bot.py\"".to_string()))
+            run("python bots/sloop_bot.py"),
+            Some(("sloop", "python \"bots/sloop_bot.py\"".to_string()))
         );
         // The bot's own arguments go with it, and split into the same words again.
-        let (name, command) = run("python bots/brigantine_bot.py --opening port 'two words'").unwrap();
-        assert_eq!(name, "brig");
+        let (name, command) = run("python bots/sloop_bot.py --opening port 'two words'").unwrap();
+        assert_eq!(name, "sloop");
         assert_eq!(
             crate::bot::split_command(&command).unwrap(),
-            ["python", "bots/brigantine_bot.py", "--opening", "port", "two words"]
+            ["python", "bots/sloop_bot.py", "--opening", "port", "two words"]
         );
         // The offer that says the most of the command is the one.
-        assert_eq!(run("python bots/brigantine_bot.py --fast -v").unwrap().0, "brig-fast");
+        assert_eq!(run("python bots/sloop_bot.py --fast -v").unwrap().0, "sloop-fast");
         assert_eq!(
             run("target/release/forager_bot -q"),
             Some(("forager", "\"target/release/forager_bot.exe\" \"-q\"".to_string()))
         );
         // Nothing may come before the bot: not another program, and not a word for Python.
-        assert_eq!(run("python -c \"import os\" bots/brigantine_bot.py"), None);
-        assert_eq!(run("cmd /c python bots/brigantine_bot.py"), None);
+        assert_eq!(run("python -c \"import os\" bots/sloop_bot.py"), None);
+        assert_eq!(run("cmd /c python bots/sloop_bot.py"), None);
         assert_eq!(run("python bots/other_bot.py"), None);
         assert_eq!(run("python"), None);
         assert_eq!(run(""), None);
