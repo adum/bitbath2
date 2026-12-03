@@ -852,6 +852,40 @@
   }
 
   /**
+   * A move's path as a gentle curve: rounded where it turns, and bowed a
+   * little to the left of the way it goes, which an attack's straight line
+   * never is. It still crosses every hex of the path.
+   * @param {[number, number][]} pts the centres of the path's hexes
+   * @param {number} [upTo] how many hex steps of the path to give
+   * @returns {[number, number][]}
+   */
+  function curve(pts, upTo = pts.length - 1) {
+    const n = pts.length - 1;
+    if (n < 1) return pts;
+    const [dx, dy] = [pts[n][0] - pts[0][0], pts[n][1] - pts[0][1]];
+    const chord = Math.hypot(dx, dy);
+    // The bow is deepest halfway along. A path that ends where it began has none.
+    const sag = chord ? Math.min(chord * 0.1, v.geo.size * 0.35) / chord : 0;
+    /** The point `d` hex steps along the curve. @param {number} d @returns {[number, number]} */
+    const at = (d) => {
+      const i = Math.min(n - 1, Math.floor(d));
+      const t = d - i;
+      const [p0, p1, p2, p3] = [pts[Math.max(0, i - 1)], pts[i], pts[i + 1], pts[Math.min(n, i + 2)]];
+      // A Catmull-Rom spline, which goes through every centre.
+      const spline = (/** @type {0 | 1} */ k) =>
+        0.5 * (2 * p1[k] + (p2[k] - p0[k]) * t + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t * t + (3 * p1[k] - p0[k] - 3 * p2[k] + p3[k]) * t * t * t);
+      const bow = sag * Math.sin((Math.PI * d) / n);
+      return [spline(0) + dy * bow, spline(1) - dx * bow];
+    };
+    const end = Math.min(upTo, n);
+    /** @type {[number, number][]} */
+    const out = [];
+    for (let d = 0; d < end; d += 0.125) out.push(at(d));
+    out.push(at(end));
+    return out;
+  }
+
+  /**
    * Works out what each order of the current turn so far did on the map,
    * following units from where they were when the turn started. A mark has
    * the order's step, its letter (`op`), whether it worked (`ok`), and its
@@ -961,8 +995,8 @@
 
   /**
    * Draws, under the units, what the current turn's orders did so far: the
-   * path of each move, and a line for each attack, with ticks around the hex
-   * it struck and an X where a unit died. While units slide during playback,
+   * path of each move, as a gentle curve, and a straight line for each
+   * attack, with ticks around the hex it struck and an X where a unit died. While units slide during playback,
    * their paths grow behind them.
    * @param {CanvasRenderingContext2D} ctx @param {number} persp
    */
@@ -974,7 +1008,7 @@
     ctx.lineCap = ctx.lineJoin = "round";
     const trail = (/** @type {any} */ m) => {
       if (m.op === "M") {
-        polyline(ctx, centers(m.hexes));
+        polyline(ctx, curve(centers(m.hexes)));
       } else if (m.op === "A" && m.hexes.length === 2) {
         const pts = centers(m.hexes);
         polyline(ctx, pts);
@@ -1010,7 +1044,7 @@
       for (const path of a.paths.values()) {
         if (!shown({ hexes: path }, persp)) continue;
         const d = Math.min(path.length - 1, a.p * a.len);
-        polyline(ctx, centers(path.slice(0, Math.floor(d) + 1)).concat([pointAlong(path, d)]));
+        polyline(ctx, curve(centers(path), d));
       }
     }
     ctx.restore();
@@ -1037,7 +1071,7 @@
     if (!m.ok) ctx.setLineDash([5, 4]);
     const pts = centers(m.hexes);
     if (m.op === "M") {
-      arrow(ctx, pts);
+      arrow(ctx, curve(pts));
     } else if (m.op === "A" && pts.length === 2) {
       const [a, b] = pts;
       const shrink = s * 0.35;
