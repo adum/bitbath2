@@ -852,9 +852,10 @@
   }
 
   /**
-   * A move's path as a gentle curve: rounded where it turns, and bowed a
-   * little to the left of the way it goes, which an attack's straight line
-   * never is. It still crosses every hex of the path.
+   * A move's path with a slight curve to it, which an attack's straight line
+   * never has. Each straight stretch of the path bows a little to the left
+   * of the way it goes, and the stretches meet at the centre of the hex the
+   * path turns in.
    * @param {[number, number][]} pts the centres of the path's hexes
    * @param {number} [upTo] how many hex steps of the path to give
    * @returns {[number, number][]}
@@ -862,20 +863,24 @@
   function curve(pts, upTo = pts.length - 1) {
     const n = pts.length - 1;
     if (n < 1) return pts;
-    const [dx, dy] = [pts[n][0] - pts[0][0], pts[n][1] - pts[0][1]];
-    const chord = Math.hypot(dx, dy);
-    // The bow is deepest halfway along. A path that ends where it began has none.
-    const sag = chord ? Math.min(chord * 0.1, v.geo.size * 0.35) / chord : 0;
+    // Where each stretch starts: the first hex, and every hex the path turns in.
+    const starts = [0];
+    for (let i = 1; i < n; i++) {
+      const bend = Math.abs(pts[i + 1][0] - 2 * pts[i][0] + pts[i - 1][0]) + Math.abs(pts[i + 1][1] - 2 * pts[i][1] + pts[i - 1][1]);
+      if (bend > v.geo.size * 0.01) starts.push(i);
+    }
     /** The point `d` hex steps along the curve. @param {number} d @returns {[number, number]} */
     const at = (d) => {
-      const i = Math.min(n - 1, Math.floor(d));
-      const t = d - i;
-      const [p0, p1, p2, p3] = [pts[Math.max(0, i - 1)], pts[i], pts[i + 1], pts[Math.min(n, i + 2)]];
-      // A Catmull-Rom spline, which goes through every centre.
-      const spline = (/** @type {0 | 1} */ k) =>
-        0.5 * (2 * p1[k] + (p2[k] - p0[k]) * t + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t * t + (3 * p1[k] - p0[k] - 3 * p2[k] + p3[k]) * t * t * t);
-      const bow = sag * Math.sin((Math.PI * d) / n);
-      return [spline(0) + dy * bow, spline(1) - dx * bow];
+      let k = 0;
+      while (k + 1 < starts.length && starts[k + 1] <= d) k++;
+      const [from, to] = [starts[k], k + 1 < starts.length ? starts[k + 1] : n];
+      const [a, b] = [pts[from], pts[to]];
+      const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+      const t = (d - from) / (to - from);
+      // The bow is deepest halfway along the stretch.
+      const length = Math.hypot(dx, dy) || 1;
+      const bow = (Math.min(length * 0.06, v.geo.size * 0.2) / length) * Math.sin(Math.PI * t);
+      return [a[0] + dx * t + dy * bow, a[1] + dy * t - dx * bow];
     };
     const end = Math.min(upTo, n);
     /** @type {[number, number][]} */
