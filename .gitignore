@@ -2,6 +2,7 @@
 /dist/
 /runs/
 /entries/
+/guests/
 /arena/
 /web/bitbath_wasm.js
 /web/bot-index.js

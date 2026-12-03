@@ -83,6 +83,11 @@ def cmd_arena(args):
     arena(args)
 
 
+def cmd_guest(args):
+    from . import guests
+    {"add": guests.add, "list": guests.listing}[args.action](args)
+
+
 def main():
     parser = argparse.ArgumentParser(description="The Bitbath bot-building benchmark.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -187,12 +192,44 @@ def main():
     p.add_argument("--no-references", action="store_true", help="leave the reference bots out")
     p.add_argument("--allow-other-kits", action="store_true",
                    help="also play entries that were built from another kit than the image's")
+    p.add_argument("--guest", action="append", default=[], metavar="NAME",
+                   help="also play this guest from guests/ against the whole field; repeatable. Its games and "
+                        "the ratings with it go to the season's guests/ directory, and the season's own "
+                        "games and ratings stay as they are")
     p.add_argument("--jobs", type=int, help="games to play at once (default: half the CPUs)")
     p.add_argument("--hours", type=float, default=12, help="longest one map size may take (default: 12)")
     p.add_argument("--cpus", type=float, default=16, help="CPUs for the container (default: 16)")
     p.add_argument("--memory", default="8g", help="memory for the container (default: 8g)")
     image(p)
     p.set_defaults(run=cmd_arena)
+
+    p = commands.add_parser("guest", help="keep bots from elsewhere, which play a season's field without being "
+                                          "entries: add one, or list them")
+    actions = p.add_subparsers(dest="action", required=True)
+    a = actions.add_parser("add", help="copy a bot into guests/, from a commit of its repository or from a folder")
+    a.add_argument("name", help="the name it plays under: up to 32 letters, digits, '-' and '_'. "
+                                "Each version of a bot gets a name of its own")
+    a.add_argument("source", metavar="directory",
+                   help="the bot's directory, which holds its bot.toml. If it is in a git repository, "
+                        "the files come from a commit and not from the disk")
+    track(a)
+    a.add_argument("--rev", help="the commit to take the bot from (default: HEAD)")
+    a.add_argument("--as-is", action="store_true",
+                   help="take the files as they are on disk, committed or not: for a bot that is in no "
+                        "repository's history, or one that was built beforehand")
+    # Not kept as `run`, which is where each command's own function is.
+    a.add_argument("--run", dest="run_command", metavar="COMMAND",
+                   help="the command that starts the bot, for one that has no bot.toml; it replaces one that is there")
+    a.add_argument("--build", dest="build_command", metavar="COMMAND",
+                   help="with --run: the command that builds the bot, if it needs building")
+    a.add_argument("--by", metavar="WHO", help="who or what built it, for its record")
+    a.add_argument("--how", metavar="TEXT", help="how it was built, for its record")
+    a.add_argument("--no-check", action="store_true",
+                   help="add it without building it and playing it against itself in the track's image first")
+    image(a, "the image to check it in")
+    a.set_defaults(run=cmd_guest)
+    a = actions.add_parser("list", help="list the guests, with where each came from")
+    a.set_defaults(run=cmd_guest)
 
     args = parser.parse_args()
     try:

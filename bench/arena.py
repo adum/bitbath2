@@ -1,6 +1,9 @@
 """The arena: a track's sealed entries and reference bots play a tournament in
 one container with no network. Each bot's files belong to a user of its own
-there, so no bot can read another's code, working files, or the replays."""
+there, so no bot can read another's code, working files, or the replays.
+
+Guests (bench/guests.py) can play the same field. Their games are kept apart
+from the season's own, which they leave as they are."""
 
 import hashlib
 import json
@@ -9,7 +12,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import tracks
+from . import guests, tracks
 from .leaderboard import refresh as refresh_leaderboard
 from .process import run_process
 from .run import ENTRIES, bot_name, now, write_json
@@ -20,6 +23,10 @@ SETTINGS = ("references", "python_kit", "maps", "check_config", "anchor")
 SEASONS = ROOT / "arena"
 HOME = "/workspace/arena"
 BITBATH = "/workspace/target/release/bitbath"
+# Where the games that guests play go, in a season and in the container:
+# beside the season's own results, and never among them.
+GUEST_RESULTS = "guests"
+GUEST_OUT = f"{HOME}/guests"
 # What root needs in the arena container: to hand files to the bots' users,
 # to start and stop their programs, and to read their directories.
 CAPABILITIES = ("SETUID", "SETGID", "CHOWN", "KILL", "DAC_OVERRIDE", "FOWNER")
@@ -123,19 +130,68 @@ def stream(container, command, log, *, timeout):
         raise BenchmarkError(f"{' '.join(command[:2])} {'was cut off' if done.stop else 'failed'}: {detail}")
 
 
-def download(container, season):
-    """Copies the results out: the games, the ratings, and every replay.
-    The bots' working directories stay behind."""
+def download(container, source, destination):
+    """Copies the results in one of the container's directories out: the
+    games, the ratings, and every replay. The bots' working directories
+    stay behind."""
     script = ("cd \"$1\" && find . -name games.jsonl -o -name ratings.json -o -name replay.bbr "
               "| tar -cf - -T -")
     with tempfile.TemporaryDirectory(prefix="bb-results-") as temporary:
         path = Path(temporary) / "results.tar"
-        done = run_process(["docker", "exec", container, "sh", "-c", script, "sh", f"{HOME}/out"],
+        done = run_process(["docker", "exec", container, "sh", "-c", script, "sh", source],
                            stdout=path, stderr=Path(temporary) / "stderr", timeout=1800,
                            max_output=MAX_RESULTS_BYTES)
         if done.stop or done.returncode:
             raise BenchmarkError("couldn't copy the results out of the arena container")
-        extract_archive(path.read_bytes(), season, limit=MAX_RESULTS_BYTES)
+        extract_archive(path.read_bytes(), destination, limit=MAX_RESULTS_BYTES)
+
+
+def tournament(container, results, out, playing, settings, jobs, hours):
+    """Plays the games between the bots in `playing` that the container's
+    `out` directory doesn't have yet, and rates every game there. The logs
+    and the ratings' table go to `results`."""
+    entrants = [arg for name in playing for arg in ("--bot", f"{name}={HOME}/entries/{name}")]
+    anchor = ["--anchor", settings["anchor"]] if settings["anchor"].split("=")[0] in playing else []
+    for number, maps in enumerate(settings["maps"], start=1):
+        command = [BITBATH, "tournament", *entrants, "--config", f"{HOME}/configs/{Path(maps['config']).name}",
+                   "--seeds", str(maps["seeds"]), "--out", out, "--jobs", str(jobs),
+                   "--bootstrap", "0", *anchor]
+        stream(container, command, results / f"tournament-{number}.log", timeout=hours * 3600)
+    stream(container, [BITBATH, "rate", f"{out}/games.jsonl", *anchor, "--json", f"{out}/ratings.json"],
+           results / "ratings.txt", timeout=600)
+
+
+def admit(bots, visitors, state, guest_state):
+    """Makes sure that no name means two bots in a season once guests play
+    there. A guest can't take the name of one of the season's bots, none of
+    those can take a name that a guest has games under, and a guest's name
+    means the same files every time."""
+    for name, bot in visitors.items():
+        if name in bots or name in state["bots"]:
+            raise BenchmarkError(f"guest '{name}' has the name of one of the season's bots: "
+                                 "add it under another name")
+        known = guest_state["bots"].get(name)
+        if known and known["sha256"] != bot["sha256"]:
+            raise BenchmarkError(f"'{name}' isn't the guest that the season has games for: "
+                                 "add a new version of it under a name of its own")
+    for name in bots:
+        if name in guest_state["bots"]:
+            raise BenchmarkError(f"the season has a guest's games under '{name}', so no other bot plays there "
+                                 "under that name: give the entry another with --name ID=NAME, or start a new --season")
+
+
+def games_with_guests(season, state):
+    """The games file that the guests' tournament goes on from: the
+    season's own games as they are now, and every game a guest has played
+    there. A guest's game is one with a bot that isn't the season's own."""
+    own, earlier = season / "games.jsonl", season / GUEST_RESULTS / "games.jsonl"
+    lines = own.read_text(encoding="utf-8").splitlines() if own.is_file() else []
+    if earlier.is_file():
+        names = set(state["bots"])
+        for line in earlier.read_text(encoding="utf-8").splitlines():
+            if line.strip() and not {json.loads(line)[side] for side in ("p1", "p2")} <= names:
+                lines.append(line)
+    return "".join(line + "\n" for line in lines if line.strip()).encode()
 
 
 def other_seasons(season):
@@ -185,6 +241,10 @@ def arena(args):
     season = SEASONS / (args.season or track["name"])
     state_path = season / "arena.json"
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {"bots": {}}
+    guest_results = season / GUEST_RESULTS
+    guest_state_path = guest_results / "guests.json"
+    guest_state = (json.loads(guest_state_path.read_text(encoding="utf-8")) if guest_state_path.is_file()
+                   else {"bots": {}})
 
     bots = {} if args.no_references else reference_bots(settings, commit)
     entries = sealed_entries(args.entry, image, args.allow_other_kits, chosen_names(args.name, state))
@@ -197,7 +257,8 @@ def arena(args):
         bots[name] = bot
     if len(bots) < 2:
         raise BenchmarkError("a tournament needs at least two bots")
-    for bot in bots.values():
+    visitors = guests.bots(args.guest, track["name"])
+    for bot in (*bots.values(), *visitors.values()):
         bot["sha256"] = hashlib.sha256(bot["archive"]).hexdigest()
 
     # A season's games are only comparable if each name always meant the
@@ -212,6 +273,7 @@ def arena(args):
         if known and known["sha256"] != bot["sha256"]:
             raise BenchmarkError(f"'{name}' isn't the bot that season '{season.name}' has games for: "
                                  "start a new --season, or give the entry another name with --name ID=NAME")
+    admit(bots, visitors, state, guest_state)
     season.mkdir(parents=True, exist_ok=True)
     doomed = [] if args.keep_seasons else [directory.name for directory in other_seasons(season)]
     if doomed:
@@ -234,7 +296,7 @@ def arena(args):
         # the directory's group, can read it but not write to it.
         own = 'chown -R "$1:$1" "$2" && chmod -R go-rwx "$2"'
         lock = 'chown -R "0:$1" "$2" && chmod -R u=rwX,g=rX,o= "$2"'
-        for uid, (name, bot) in enumerate(bots.items(), start=FIRST_UID):
+        for uid, (name, bot) in enumerate({**bots, **visitors}.items(), start=FIRST_UID):
             directory = f"{HOME}/entries/{name}"
             docker.put(container, bot["archive"], directory)
             docker.run(container, "sh", "-c", own, "sh", str(uid), directory)
@@ -249,31 +311,49 @@ def arena(args):
                 print(f"  {name} fails its check and sits this tournament out", flush=True)
                 failed[name] = str(e)
         playing = [name for name in bots if name not in failed]
+        visiting = [name for name in visitors if name not in failed]
         if len(playing) < 2:
             raise BenchmarkError("fewer than two bots passed their checks")
 
+        # The season's own record names no guest, and the guests have one of their own.
         state.update(track=track["name"], kit_sha256=image["kit_sha256"], kit_commit=commit, image=image["id"],
-                     updated=now(), settings=settings, failed_checks=failed)
+                     updated=now(), settings=settings,
+                     failed_checks={name: why for name, why in failed.items() if name in bots})
         state["bots"].update({name: {k: bots[name][k] for k in ("kind", "source", "sha256")} for name in playing})
         write_json(state_path, state)
+        if visitors:
+            guest_results.mkdir(exist_ok=True)
+            guest_state.update(updated=now(), image=image["id"],
+                               failed_checks={name: why for name, why in failed.items() if name in visitors})
+            guest_state["bots"].update({name: {k: visitors[name][k] for k in ("kind", "source", "sha256")}
+                                        for name in visiting})
+            write_json(guest_state_path, guest_state)
 
-        entrants = [arg for name in playing for arg in ("--bot", f"{name}={HOME}/entries/{name}")]
-        anchor = ["--anchor", settings["anchor"]] if settings["anchor"].split("=")[0] in playing else []
         try:
-            for number, maps in enumerate(settings["maps"], start=1):
-                command = [BITBATH, "tournament", *entrants, "--config", f"{HOME}/configs/{Path(maps['config']).name}",
-                           "--seeds", str(maps["seeds"]), "--out", f"{HOME}/out", "--jobs", str(jobs),
-                           "--bootstrap", "0", *anchor]
-                stream(container, command, season / f"tournament-{number}.log", timeout=args.hours * 3600)
-            stream(container, [BITBATH, "rate", f"{HOME}/out/games.jsonl", *anchor,
-                               "--json", f"{HOME}/out/ratings.json"], season / "ratings.txt", timeout=600)
+            tournament(container, season, f"{HOME}/out", playing, settings, jobs, args.hours)
         finally:
             # Whatever was played is kept, so the next run continues from it.
-            download(container, season)
+            download(container, f"{HOME}/out", season)
+        if visiting:
+            # The season's tournament is over, with only its own bots in it.
+            # The guests' is a second one, in a directory of its own, that
+            # starts from the season's games: it plays each guest against
+            # the season's bots and the other guests, and rates all of it.
+            print(f"\nNow the guests: {', '.join(visiting)}. Their games and the ratings with them go to "
+                  f"{guest_results}. The season's own stay as they are.", flush=True)
+            docker.put(container, archive_of({"games.jsonl": games_with_guests(season, state)}), GUEST_OUT)
+            try:
+                tournament(container, guest_results, GUEST_OUT, playing + visiting, settings, jobs, args.hours)
+            finally:
+                download(container, GUEST_OUT, guest_results)
     refresh_leaderboard(ROOT)
     if not args.keep_seasons:
         gone = clear_seasons(season)
         if gone:
             print(f"Deleted the other seasons: {', '.join(gone)}", flush=True)
     print(f"Results: {season}")
+    if visiting:
+        print(f"With the guests: {guest_results / 'ratings.txt'}")
+        for name, bot in guest_state["bots"].items():
+            print(f"  guest {name}: {bot['source']}")
     return season

@@ -289,6 +289,24 @@ python benchmark.py run --track islets --harness codex --model <model id> --hour
 - **Names.** A bot plays under its entry's name, which `run` takes from the model id or from `--name`. Two entries with one name, such as two runs of one model, can't both play under it: `arena --name <entry id>=<name>` gives one of them another name for the tournament. A season remembers the names it has games under, so the option is needed once.
 - **Failed checks.** Every bot is built and checked in the arena first. An entry that fails sits the tournament out, and `arena.json` in the season says why.
 
+### Guests
+
+A guest is a bot that plays a season's whole field without being part of the benchmark. It is neither a model's entry nor one of a track's reference bots: it comes from somewhere else, most often a repository of its own, and none of its files are in this repository or in a kit.
+
+```bash
+python benchmark.py guest add mcts-9 ../bitbath-mcts --track islets
+python benchmark.py arena --track islets --guest mcts-9
+```
+
+- **Adding one.** `guest add <name> <directory>` copies a bot directory into `guests/<name>/`. If the directory is in a git repository, the files come from a commit, `HEAD` unless `--rev` names another, and not from the disk, so work in progress and build output stay out. `--as-is` takes the files on disk, for a bot that isn't committed anywhere. A bot without a `bot.toml` gets one from `--run` and `--build`.
+- **What is kept.** `guests/<name>/` holds the files as `submission.tar`, which is what plays, the same files unpacked beside it, and `guest.json`: the repository, the commit, the files' hash, and what `--by` and `--how` say about who built the bot and how. `guests/` isn't committed. A season can play a kept version again whatever has happened to its repository since. `guest list` lists them, and deleting a guest's directory drops it.
+- **Versions.** A season knows a bot by its name, so each version of a guest is added under a name of its own, and several can play in one season.
+- **The check.** `guest add` builds the bot and plays it against itself in the track's image, in a container with no network, as the arena does before a tournament. A bot that fails isn't added, and `--no-check` skips this. The image has Rust, g++, make, Node, and Python with no added packages. A bot that needs anything else, or that downloads what it is built from, has to arrive already built for Linux: `--as-is` on a directory that holds the built program and a `bot.toml` that runs it.
+- **Cargo.** The arena keeps bot directories under `/workspace`, which is the kit's own cargo workspace, and a crate there that isn't one of its members doesn't build. So a guest's `Cargo.toml` gets an empty `[workspace]` table if it has none, and `guest.json` says so.
+- **Playing.** `arena --guest <name>`, which can be given several times, plays the season's tournament as always and then a second one for the guests: each guest against every bot of the season, and against the other guests named with it. A game that was already played isn't played again.
+- **Results.** The guests' games go to `arena/<season>/guests/`: a `games.jsonl` with the season's own games and every guest's, the ratings of all of them in `ratings.json` and `ratings.txt`, the replays of the guests' games, and `guests.json`, which names the guests. The season's own `games.jsonl`, `ratings.json`, and `arena.json` have no guest in them, and neither have the standings that `bench/leaderboard.py` exports from those. An arena without `--guest` leaves the season's `guests/` as it is, so after a season grows, name the guests again to have them play its new bots. A season's guests are deleted with it.
+- **What a guest's rating means.** How strong the bot is on that field, and no more. A guest wasn't built under the benchmark's conditions: nothing limits the time, the tools, or the opponents and seeds it was tried on. So its rating doesn't stand beside the entries' as a result for whoever built it.
+
 ### The starter kit
 
 `python benchmark.py export --track <track> <directory>` writes a track's kit on its own, to read what a model is given.

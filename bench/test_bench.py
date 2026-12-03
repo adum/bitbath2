@@ -8,6 +8,8 @@ import hashlib
 import io
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -18,7 +20,7 @@ from unittest import mock
 import argparse
 import types
 
-from bench import arena, bwrap, cli, gpu, kit, sandbox, signin, tracks
+from bench import arena, bwrap, cli, gpu, guests, kit, sandbox, signin, tracks
 from bench.arena import chosen_names, clear_seasons, other_seasons, reference_files, sealed_entries
 from bench.harnesses import (AGY_ACCOUNT_HOSTS, GOOGLE_TOKENS, Harness, activity, error_message, failure_kind,
                              load_keys, usage_records)
@@ -187,6 +189,368 @@ class Arena(unittest.TestCase):
             finally:
                 link = home / "linked"
                 os.unlink(link) if os.path.islink(link) else os.rmdir(link)
+
+
+def guest_options(name, source, **given):
+    """The options of `guest add`, with the check in a container left out."""
+    options = dict(name=name, source=str(source), track="islets", rev=None, as_is=False, run_command=None,
+                   build_command=None, by=None, how=None, no_check=True, image=None)
+    return argparse.Namespace(**{**options, **given})
+
+
+def files_of(archive):
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        return {member.name: tar.extractfile(member).read() for member in tar}
+
+
+class Guests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_a_guest_is_a_bot_as_it_was_committed(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()) as said, \
+                mock.patch.object(guests, "GUESTS", Path(directory) / "guests"):
+            repository = Path(directory) / "elsewhere" / "mcts"
+            (repository / "bot" / "src").mkdir(parents=True)
+            git = lambda *args: subprocess.run(["git", "-C", str(repository), *args], check=True,
+                                               capture_output=True).stdout.decode().strip()
+            git("init", "--quiet")
+            for setting in ("user.name=t", "user.email=t@example.com", "core.autocrlf=true", "commit.gpgsign=false"):
+                git("config", *setting.split("="))
+            (repository / "README.md").write_bytes(b"not the bot\n")
+            (repository / "bot" / "bot.toml").write_bytes(b'run = "target/release/mcts"\nbuild = "cargo build"\n')
+            (repository / "bot" / "Cargo.toml").write_bytes(b'[package]\nname = "mcts"\n')
+            # On disk as a Windows checkout has it. Git stores it with Unix line endings.
+            (repository / "bot" / "src" / "main.rs").write_bytes(b"fn main() {}\r\n")
+            git("add", ".")
+            git("commit", "--quiet", "-m", "first version")
+            first = git("rev-parse", "HEAD")
+            # Later work that isn't committed, and what a build leaves, stay out.
+            (repository / "bot" / "src" / "main.rs").write_bytes(b"fn main() { later }\n")
+            (repository / "bot" / "target").mkdir()
+            (repository / "bot" / "target" / "mcts").write_bytes(b"built")
+            kept = guests.add(guest_options("mcts-1", repository / "bot", by="adum", how="search"))
+            record = json.loads((kept / "guest.json").read_text(encoding="utf-8"))
+            self.assertEqual(record["source"], f"mcts@{first[:12]}:bot")
+            self.assertEqual((record["origin"]["commit"], record["origin"]["subject"], record["origin"]["directory"]),
+                             (first, "first version", "bot"))
+            self.assertEqual((record["by"], record["how"], record["track"], record["check"]),
+                             ("adum", "search", "islets", None))
+            self.assertIn("changes that aren't committed", said.getvalue())
+            files = files_of((kept / "submission.tar").read_bytes())
+            self.assertEqual(sorted(files), ["Cargo.toml", "bot.toml", "src/main.rs"])
+            self.assertEqual(files["src/main.rs"], b"fn main() {}\n")
+            self.assertEqual((kept / "submission" / "src" / "main.rs").read_bytes(), b"fn main() {}\n")
+            # A crate is made a workspace of its own, which it has to be under the arena's /workspace.
+            self.assertEqual(files["Cargo.toml"], b'[package]\nname = "mcts"\n\n[workspace]\n')
+            self.assertEqual(len(record["changes"]), 1)
+            # The arena takes what was kept, and checks that it still is what was added.
+            bot = guests.bots(["mcts-1"], "islets")["mcts-1"]
+            self.assertEqual((bot["kind"], bot["source"], files_of(bot["archive"])), ("guest", record["source"], files))
+            with self.assertRaisesRegex(BenchmarkError, "for the islets track"):
+                guests.bots(["mcts-1"], "micro")
+            for unknown in ("mcts-2", "../mcts-1"):
+                with self.assertRaisesRegex(BenchmarkError, "no guest of that name.*The guests: mcts-1"):
+                    guests.bots([unknown], "islets")
+            with self.assertRaisesRegex(BenchmarkError, "given twice"):
+                guests.bots(["mcts-1", "mcts-1"], "islets")
+
+            # A name means one version. The next one is added under its own.
+            git("commit", "--quiet", "-am", "second version")
+            with self.assertRaisesRegex(BenchmarkError, f"named 'mcts-1', from mcts@{first[:12]}:bot.*name of its own"):
+                guests.add(guest_options("mcts-1", repository / "bot"))
+            self.assertEqual(guests.add(guest_options("mcts-1", repository / "bot", rev=first)), kept)
+            self.assertIn("already a guest", said.getvalue())
+            later = guests.add(guest_options("mcts-2", repository / "bot"))
+            self.assertEqual(files_of((later / "submission.tar").read_bytes())["src/main.rs"], b"fn main() { later }\n")
+            self.assertEqual(sorted(guests.records()), ["mcts-1", "mcts-2"])
+            guests.listing(None)
+            self.assertIn(f"mcts-1  islets  mcts@{first[:12]}:bot", said.getvalue())
+            with self.assertRaisesRegex(BenchmarkError, "has no commit 'nowhere'"):
+                guests.add(guest_options("mcts-3", repository / "bot", rev="nowhere"))
+            # A directory that the commit has nothing in isn't a bot there.
+            (repository / "new").mkdir()
+            (repository / "new" / "bot.toml").write_bytes(b'run = "new"\n')
+            with self.assertRaisesRegex(BenchmarkError, "has no files in new/.*--as-is"):
+                guests.add(guest_options("mcts-3", repository / "new"))
+            self.assertEqual(sorted(files_of((guests.add(guest_options("mcts-3", repository / "new", as_is=True))
+                                              / "submission.tar").read_bytes())), ["bot.toml"])
+            # What was added is what plays.
+            (kept / "submission.tar").write_bytes(archive_of({"bot.toml": b'run = "other"\n'}))
+            with self.assertRaisesRegex(BenchmarkError, "isn't the file that was added"):
+                guests.bots(["mcts-1"], "islets")
+
+    def test_a_guest_from_a_folder(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(guests, "GUESTS", Path(directory) / "not there yet" / "guests"):
+            folder = Path(directory) / "built"
+            (folder / "data").mkdir(parents=True)
+            (folder / ".git").mkdir()
+            (folder / ".git" / "config").write_bytes(b"not the bot's")
+            (folder / "bot").write_bytes(b"\x7fELF")
+            (folder / "data" / "weights.bin").write_bytes(b"\0" * 64)
+            with self.assertRaisesRegex(BenchmarkError, "has no bot.toml.*--run"):
+                guests.add(guest_options("built", folder, as_is=True))
+            with self.assertRaisesRegex(BenchmarkError, "--build goes with --run"):
+                guests.add(guest_options("built", folder, as_is=True, build_command="make"))
+            kept = guests.add(guest_options("built", folder, as_is=True,
+                                            run_command='./bot --weights "data/weights.bin"'))
+            files = files_of((kept / "submission.tar").read_bytes())
+            self.assertEqual(sorted(files), ["bot", "bot.toml", "data/weights.bin"])
+            self.assertEqual(files["bot.toml"], b'run = "./bot --weights \\"data/weights.bin\\""\n')
+            record = json.loads((kept / "guest.json").read_text(encoding="utf-8"))
+            self.assertEqual((record["source"], record["origin"], record["files"], record["bytes"]),
+                             ("built, a folder", {"folder": str(folder.resolve())}, 3, 68 + len(files["bot.toml"])))
+            # Nothing is left of an add that fails, and a name that isn't a guest's is in nobody's way.
+            self.assertEqual(sorted(path.name for path in guests.GUESTS.iterdir()), ["built"])
+            for name in ("two words", "x" * 33, "naval", ""):
+                with self.assertRaises(BenchmarkError, msg=name):
+                    guests.add(guest_options(name, folder, as_is=True, run_command="./bot"))
+            with self.assertRaisesRegex(BenchmarkError, "isn't a directory"):
+                guests.add(guest_options("other", folder / "bot", as_is=True))
+            with self.assertRaisesRegex(BenchmarkError, "--rev names a commit"):
+                guests.add(guest_options("other", folder, as_is=True, rev="HEAD"))
+            with mock.patch.object(guests, "MAX_BYTES", 60), self.assertRaisesRegex(BenchmarkError, "may hold"):
+                guests.add(guest_options("other", folder, as_is=True, run_command="./bot"))
+            (guests.GUESTS / "other").mkdir()
+            with self.assertRaisesRegex(BenchmarkError, "is in the way"):
+                guests.add(guest_options("other", folder, as_is=True, run_command="./bot"))
+
+    def test_the_command_line_takes_a_guest(self):
+        # What `guest add` and `arena --guest` hand on is what the code behind them reads.
+        command = ["benchmark.py", "guest", "add", "mcts-1", "elsewhere/mcts", "--track", "islets", "--rev", "abc",
+                   "--run", "./bot", "--build", "make", "--by", "adum", "--how", "search"]
+        with mock.patch.object(sys, "argv", command), mock.patch.object(guests, "add") as add:
+            cli.main()
+        self.assertEqual(vars(add.call_args.args[0]) | {"run": None},
+                         vars(guest_options("mcts-1", "elsewhere/mcts", rev="abc", run_command="./bot",
+                                            build_command="make", by="adum", how="search", no_check=False))
+                         | {"command": "guest", "action": "add", "run": None})
+        with mock.patch.object(sys, "argv", ["benchmark.py", "guest", "list"]), mock.patch.object(guests, "listing") as listing:
+            cli.main()
+        self.assertEqual(listing.call_count, 1)
+        command = ["benchmark.py", "arena", "--track", "islets", "--guest", "mcts-1", "--guest", "mcts-2"]
+        with mock.patch.object(sys, "argv", command), mock.patch.object(arena, "arena") as play:
+            cli.main()
+        self.assertEqual(play.call_args.args[0].guest, ["mcts-1", "mcts-2"])
+        with mock.patch.object(sys, "argv", command[:4]), mock.patch.object(arena, "arena") as play:
+            cli.main()
+        self.assertEqual(play.call_args.args[0].guest, [])
+
+    def test_a_guests_commands_and_crate(self):
+        self.assertEqual(guests.manifest("python bot.py"), b'run = "python bot.py"\n')
+        self.assertEqual(guests.manifest('a "b" c\\d', "make"), b'run = "a \\"b\\" c\\\\d"\nbuild = "make"\n')
+        for command in ("", "  ", "one\ntwo"):
+            with self.assertRaises(BenchmarkError, msg=command):
+                guests.manifest(command)
+        for cargo in (b'[package]\nname = "a"\n\n[workspace]\n', b"[workspace.package]\nedition = '2021'\n",
+                      b" [workspace]\nmembers = []\n"):
+            files = {"Cargo.toml": cargo}
+            self.assertFalse(guests.own_workspace(files), cargo)
+            self.assertEqual(files["Cargo.toml"], cargo)
+        files = {"Cargo.toml": b'[package]\nname = "a"  # not a [workspace]\n\n\n'}
+        self.assertTrue(guests.own_workspace(files))
+        self.assertEqual(files["Cargo.toml"], b'[package]\nname = "a"  # not a [workspace]\n\n[workspace]\n')
+        self.assertFalse(guests.own_workspace({"bot.py": b""}))
+
+    def test_a_guest_that_fails_its_check_isnt_added(self):
+        image = {"id": "sha256:image", "kit_commit": "c" * 40}
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(guests, "GUESTS", Path(directory) / "guests"), \
+                mock.patch.object(sandbox.shutil, "which", return_value="docker"), \
+                mock.patch.object(Docker, "preflight", return_value=image), mock.patch.object(Docker, "close"):
+            folder = Path(directory) / "bot"
+            folder.mkdir()
+            (folder / "bot.toml").write_bytes(b'run = "python bot.py"\n')
+            with mock.patch.object(guests, "check", return_value=(False, "error: it crashed in round 3")), \
+                    self.assertRaisesRegex(BenchmarkError, "fails the check, so it wasn't added(.|\n)*crashed in round 3"):
+                guests.add(guest_options("broken", folder, as_is=True, no_check=False))
+            self.assertEqual(list((Path(directory) / "guests").iterdir()), [])
+            with mock.patch.object(guests, "check", return_value=(True, "")) as check:
+                kept = guests.add(guest_options("sound", folder, as_is=True, no_check=False, image="mine:1"))
+            # It is checked in the track's image, as the bot that was added.
+            docker, archive, _, track = check.call_args.args
+            self.assertEqual((docker.image, files_of(archive), track["name"]),
+                             ("mine:1", {"bot.toml": b'run = "python bot.py"\n'}, "islets"))
+            self.assertEqual(json.loads((kept / "guest.json").read_text(encoding="utf-8"))["check"],
+                             {"passed": True, "image": "sha256:image", "kit_commit": "c" * 40})
+
+
+class FakeArena:
+    """The arena's container and the commands it runs there, as far as the
+    arena's own code goes. It keeps what is put into it, its tournament
+    plays two seeds and gives every game to player 1, and its ratings count
+    the games."""
+
+    def __init__(self):
+        self.files, self.tournaments, self.failing, self.refreshed = {}, [], set(), 0
+
+    def docker(self, image, *, cpus, memory):
+        self.files = {}
+        return self
+
+    def preflight(self, track):
+        return {"id": "sha256:image", "track": track, "kit_commit": "c" * 40, "kit_sha256": "kit"}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def offline(self, label, **_):
+        return "arena"
+
+    def run(self, container, *command, **_):
+        if command[1:2] == ("check",) and Path(command[2]).name in self.failing:
+            raise BenchmarkError("it crashed")
+        return ""
+
+    def put(self, container, archive, destination, **_):
+        self.files[destination] = files_of(archive)
+
+    def stream(self, container, command, log, *, timeout):
+        options = lambda name: [command[i + 1] for i, word in enumerate(command) if word == name]
+        if command[1] == "tournament":
+            (out,), names = options("--out"), [bot.split("=")[0] for bot in options("--bot")]
+            results = self.files.setdefault(out, {})
+            games = [json.loads(line) for line in results.get("games.jsonl", b"").decode().splitlines()]
+            played = {(game["seed"], game["p1"], game["p2"]) for game in games}
+            new = [(seed, a, b) for seed in (1, 2) for a in names for b in names
+                   if a != b and (seed, a, b) not in played]
+            for seed, a, b in new:
+                replay = f"games/islets-seed{seed}-{a}-vs-{b}/replay.bbr"
+                games.append({"config": "islets", "seed": seed, "p1": a, "p2": b, "winner": 1, "replay": replay})
+                results[replay] = b"replay"
+            results["games.jsonl"] = "".join(json.dumps(game) + "\n" for game in games).encode()
+            self.tournaments.append((out, names, len(new)))
+        else:
+            (directory, name), (target,) = command[2].rsplit("/", 1), options("--json")
+            games = [json.loads(line) for line in self.files[directory][name].decode().splitlines()]
+            rows = [{"bot": bot, "wins": sum(game["p1"] == bot for game in games)}
+                    for bot in sorted({game[side] for game in games for side in ("p1", "p2")})]
+            self.files[target.rsplit("/", 1)[0]]["ratings.json"] = json.dumps({"games": len(games),
+                                                                               "ratings": rows}).encode()
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("a table\n", encoding="utf-8")
+
+    def download(self, container, source, destination):
+        for name, content in self.files.get(source, {}).items():
+            if Path(name).name in ("games.jsonl", "ratings.json", "replay.bbr"):
+                path = Path(destination).joinpath(*name.split("/"))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+
+    def refresh(self, root):
+        self.refreshed += 1
+
+
+class GuestsInTheArena(unittest.TestCase):
+    def play(self, world, home, **options):
+        """One arena run in the season s1 under `home`, with naval and
+        forager as the track's reference bots. Returns what it printed."""
+        args = dict(track="islets", season="s1", entry=[], name=[], guest=[], keep_seasons=True, no_references=False,
+                    allow_other_kits=False, jobs=1, hours=1, cpus=2, memory="1g", image=None)
+        references = lambda settings, commit: {
+            name: {"kind": "reference", "source": f"bots/{name}_bot.py",
+                   "archive": archive_of({"bot.toml": f'run = "{name}"\n'.encode()})} for name in ("naval", "forager")}
+        with mock.patch.multiple(arena, Docker=world.docker, stream=world.stream, download=world.download,
+                                 committed=lambda commit, path: b"", reference_bots=references,
+                                 refresh_leaderboard=world.refresh, SEASONS=home / "arena", ENTRIES=home / "entries"), \
+                mock.patch.object(guests, "GUESTS", home / "guests"), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            arena.arena(argparse.Namespace(**{**args, **options}))
+        return said.getvalue()
+
+    def add(self, home, name, **options):
+        folder = home / "elsewhere" / name
+        folder.mkdir(parents=True)
+        (folder / "bot.toml").write_bytes(f'run = "{name}"\n'.encode())
+        with mock.patch.object(guests, "GUESTS", home / "guests"), contextlib.redirect_stdout(io.StringIO()):
+            guests.add(guest_options(name, folder, as_is=True, **options))
+
+    def test_guests_play_a_season_and_leave_its_own_results_as_they_are(self):
+        world = FakeArena()
+        lines = lambda path: [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            season, with_guests = home / "arena" / "s1", home / "arena" / "s1" / "guests"
+            own = lambda: {name: (season / name).read_bytes() for name in ("games.jsonl", "ratings.json")}
+            self.play(world, home)
+            before = own()
+            self.assertEqual((len(lines(season / "games.jsonl")), with_guests.exists()), (4, False))
+
+            # A guest's games are a second tournament, which starts from the season's games.
+            self.add(home, "visitor")
+            said = self.play(world, home, guest=["visitor"])
+            self.assertEqual(world.tournaments[-2:], [("/workspace/arena/out", ["naval", "forager"], 0),
+                                                      ("/workspace/arena/guests", ["naval", "forager", "visitor"], 8)])
+            self.assertEqual(own(), before)
+            self.assertEqual(sorted(json.loads((season / "arena.json").read_text(encoding="utf-8"))["bots"]),
+                             ["forager", "naval"])
+            self.assertFalse((season / "games" / "islets-seed1-visitor-vs-naval").exists())
+            self.assertTrue((with_guests / "games" / "islets-seed1-visitor-vs-naval" / "replay.bbr").is_file())
+            self.assertEqual(len(lines(with_guests / "games.jsonl")), 12)
+            self.assertEqual(json.loads((with_guests / "ratings.json").read_text(encoding="utf-8"))["games"], 12)
+            record = json.loads((with_guests / "guests.json").read_text(encoding="utf-8"))
+            self.assertEqual({name: (bot["kind"], bot["source"]) for name, bot in record["bots"].items()},
+                             {"visitor": ("guest", "visitor, a folder")})
+            self.assertIn("Now the guests: visitor.", said)
+            self.assertIn("  guest visitor: visitor, a folder", said)
+
+            # A second guest plays the season's bots and the first guest, and no game is played twice.
+            self.add(home, "visitor-2")
+            self.play(world, home, guest=["visitor", "visitor-2"])
+            self.assertEqual(world.tournaments[-1], ("/workspace/arena/guests",
+                                                     ["naval", "forager", "visitor", "visitor-2"], 12))
+            # A guest that isn't named keeps its games, and plays no new ones.
+            self.play(world, home, guest=["visitor-2"])
+            self.assertEqual(world.tournaments[-1], ("/workspace/arena/guests", ["naval", "forager", "visitor-2"], 0))
+            self.assertEqual(len(lines(with_guests / "games.jsonl")), 24)
+            self.assertEqual(json.loads((with_guests / "ratings.json").read_text(encoding="utf-8"))["games"], 24)
+            # The record of who the guests are isn't what the games hang on.
+            (with_guests / "guests.json").unlink()
+            kept = arena.games_with_guests(season, json.loads((season / "arena.json").read_text(encoding="utf-8")))
+            self.assertEqual(len(kept.splitlines()), 24)
+            self.assertEqual(kept[:len(before["games.jsonl"])], before["games.jsonl"])
+
+            # An arena without guests leaves theirs alone, and the season's own are still as they were.
+            guests_before = (with_guests / "games.jsonl").read_bytes()
+            self.play(world, home)
+            self.assertEqual(world.tournaments[-1], ("/workspace/arena/out", ["naval", "forager"], 0))
+            self.assertEqual(((with_guests / "games.jsonl").read_bytes(), own()), (guests_before, before))
+            self.assertEqual(world.refreshed, 5)
+
+    def test_a_guest_that_fails_its_check_sits_out(self):
+        world = FakeArena()
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            for name in ("sound", "broken"):
+                self.add(home, name)
+            world.failing = {"broken"}
+            said = self.play(world, home, guest=["sound", "broken"])
+            self.assertIn("broken fails its check and sits this tournament out", said)
+            self.assertEqual(world.tournaments[-1], ("/workspace/arena/guests", ["naval", "forager", "sound"], 8))
+            season = home / "arena" / "s1"
+            record = json.loads((season / "guests" / "guests.json").read_text(encoding="utf-8"))
+            self.assertEqual((sorted(record["bots"]), record["failed_checks"]), (["sound"], {"broken": "it crashed"}))
+            self.assertEqual(json.loads((season / "arena.json").read_text(encoding="utf-8"))["failed_checks"], {})
+            # With no guest left to play, there is no second tournament.
+            self.play(world, home, guest=["broken"])
+            self.assertEqual(world.tournaments[-1][0], "/workspace/arena/out")
+            with self.assertRaisesRegex(BenchmarkError, "no guest of that name"):
+                self.play(world, home, guest=["nobody"])
+
+    def test_a_name_means_one_bot_in_a_season(self):
+        guest = lambda sha: {"kind": "guest", "sha256": sha}
+        state, guest_state = {"bots": {"naval": {}, "model": {}}}, {"bots": {"visitor": guest("a")}}
+        arena.admit({"naval": {}}, {"visitor": guest("a"), "newcomer": guest("b")}, state, guest_state)
+        with self.assertRaisesRegex(BenchmarkError, "under a name of its own"):
+            arena.admit({"naval": {}}, {"visitor": guest("changed")}, state, guest_state)
+        # A name the season has games under is taken, whether or not that bot plays this time.
+        for taken in ("naval", "model"):
+            with self.assertRaisesRegex(BenchmarkError, "one of the season's bots"):
+                arena.admit({"naval": {}}, {taken: guest("c")}, state, guest_state)
+        with self.assertRaisesRegex(BenchmarkError, "a guest's games under 'visitor'"):
+            arena.admit({"naval": {}, "visitor": {}}, {}, state, guest_state)
 
 
 class Harnesses(unittest.TestCase):
