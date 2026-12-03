@@ -208,7 +208,7 @@ class Guests(unittest.TestCase):
     def test_a_guest_is_a_bot_as_it_was_committed(self):
         with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()) as said, \
                 mock.patch.object(guests, "GUESTS", Path(directory) / "guests"):
-            repository = Path(directory) / "elsewhere" / "mcts"
+            repository = Path(directory) / "elsewhere" / "otter"
             (repository / "bot" / "src").mkdir(parents=True)
             git = lambda *args: subprocess.run(["git", "-C", str(repository), *args], check=True,
                                                capture_output=True).stdout.decode().strip()
@@ -216,8 +216,8 @@ class Guests(unittest.TestCase):
             for setting in ("user.name=t", "user.email=t@example.com", "core.autocrlf=true", "commit.gpgsign=false"):
                 git("config", *setting.split("="))
             (repository / "README.md").write_bytes(b"not the bot\n")
-            (repository / "bot" / "bot.toml").write_bytes(b'run = "target/release/mcts"\nbuild = "cargo build"\n')
-            (repository / "bot" / "Cargo.toml").write_bytes(b'[package]\nname = "mcts"\n')
+            (repository / "bot" / "bot.toml").write_bytes(b'run = "target/release/otter"\nbuild = "cargo build"\n')
+            (repository / "bot" / "Cargo.toml").write_bytes(b'[package]\nname = "otter"\n')
             # On disk as a Windows checkout has it. Git stores it with Unix line endings.
             (repository / "bot" / "src" / "main.rs").write_bytes(b"fn main() {}\r\n")
             git("add", ".")
@@ -226,10 +226,10 @@ class Guests(unittest.TestCase):
             # Later work that isn't committed, and what a build leaves, stay out.
             (repository / "bot" / "src" / "main.rs").write_bytes(b"fn main() { later }\n")
             (repository / "bot" / "target").mkdir()
-            (repository / "bot" / "target" / "mcts").write_bytes(b"built")
-            kept = guests.add(guest_options("mcts-1", repository / "bot", by="adum", how="search"))
+            (repository / "bot" / "target" / "otter").write_bytes(b"built")
+            kept = guests.add(guest_options("otter-1", repository / "bot", by="adum", how="search"))
             record = json.loads((kept / "guest.json").read_text(encoding="utf-8"))
-            self.assertEqual(record["source"], f"mcts@{first[:12]}:bot")
+            self.assertEqual(record["source"], f"otter@{first[:12]}:bot")
             self.assertEqual((record["origin"]["commit"], record["origin"]["subject"], record["origin"]["directory"]),
                              (first, "first version", "bot"))
             self.assertEqual((record["by"], record["how"], record["track"], record["check"]),
@@ -240,43 +240,43 @@ class Guests(unittest.TestCase):
             self.assertEqual(files["src/main.rs"], b"fn main() {}\n")
             self.assertEqual((kept / "submission" / "src" / "main.rs").read_bytes(), b"fn main() {}\n")
             # A crate is made a workspace of its own, which it has to be under the arena's /workspace.
-            self.assertEqual(files["Cargo.toml"], b'[package]\nname = "mcts"\n\n[workspace]\n')
+            self.assertEqual(files["Cargo.toml"], b'[package]\nname = "otter"\n\n[workspace]\n')
             self.assertEqual(len(record["changes"]), 1)
             # The arena takes what was kept, and checks that it still is what was added.
-            bot = guests.bots(["mcts-1"], "islets")["mcts-1"]
+            bot = guests.bots(["otter-1"], "islets")["otter-1"]
             self.assertEqual((bot["kind"], bot["source"], files_of(bot["archive"])), ("guest", record["source"], files))
             with self.assertRaisesRegex(BenchmarkError, "for the islets track"):
-                guests.bots(["mcts-1"], "micro")
-            for unknown in ("mcts-2", "../mcts-1"):
-                with self.assertRaisesRegex(BenchmarkError, "no guest of that name.*The guests: mcts-1"):
+                guests.bots(["otter-1"], "micro")
+            for unknown in ("otter-2", "../otter-1"):
+                with self.assertRaisesRegex(BenchmarkError, "no guest of that name.*The guests: otter-1"):
                     guests.bots([unknown], "islets")
             with self.assertRaisesRegex(BenchmarkError, "given twice"):
-                guests.bots(["mcts-1", "mcts-1"], "islets")
+                guests.bots(["otter-1", "otter-1"], "islets")
 
             # A name means one version. The next one is added under its own.
             git("commit", "--quiet", "-am", "second version")
-            with self.assertRaisesRegex(BenchmarkError, f"named 'mcts-1', from mcts@{first[:12]}:bot.*name of its own"):
-                guests.add(guest_options("mcts-1", repository / "bot"))
-            self.assertEqual(guests.add(guest_options("mcts-1", repository / "bot", rev=first)), kept)
+            with self.assertRaisesRegex(BenchmarkError, f"named 'otter-1', from otter@{first[:12]}:bot.*name of its own"):
+                guests.add(guest_options("otter-1", repository / "bot"))
+            self.assertEqual(guests.add(guest_options("otter-1", repository / "bot", rev=first)), kept)
             self.assertIn("already a guest", said.getvalue())
-            later = guests.add(guest_options("mcts-2", repository / "bot"))
+            later = guests.add(guest_options("otter-2", repository / "bot"))
             self.assertEqual(files_of((later / "submission.tar").read_bytes())["src/main.rs"], b"fn main() { later }\n")
-            self.assertEqual(sorted(guests.records()), ["mcts-1", "mcts-2"])
+            self.assertEqual(sorted(guests.records()), ["otter-1", "otter-2"])
             guests.listing(None)
-            self.assertIn(f"mcts-1  islets  mcts@{first[:12]}:bot", said.getvalue())
+            self.assertIn(f"otter-1  islets  otter@{first[:12]}:bot", said.getvalue())
             with self.assertRaisesRegex(BenchmarkError, "has no commit 'nowhere'"):
-                guests.add(guest_options("mcts-3", repository / "bot", rev="nowhere"))
+                guests.add(guest_options("otter-3", repository / "bot", rev="nowhere"))
             # A directory that the commit has nothing in isn't a bot there.
             (repository / "new").mkdir()
             (repository / "new" / "bot.toml").write_bytes(b'run = "new"\n')
             with self.assertRaisesRegex(BenchmarkError, "has no files in new/.*--as-is"):
-                guests.add(guest_options("mcts-3", repository / "new"))
-            self.assertEqual(sorted(files_of((guests.add(guest_options("mcts-3", repository / "new", as_is=True))
+                guests.add(guest_options("otter-3", repository / "new"))
+            self.assertEqual(sorted(files_of((guests.add(guest_options("otter-3", repository / "new", as_is=True))
                                               / "submission.tar").read_bytes())), ["bot.toml"])
             # What was added is what plays.
             (kept / "submission.tar").write_bytes(archive_of({"bot.toml": b'run = "other"\n'}))
             with self.assertRaisesRegex(BenchmarkError, "isn't the file that was added"):
-                guests.bots(["mcts-1"], "islets")
+                guests.bots(["otter-1"], "islets")
 
     def test_a_guest_from_a_folder(self):
         with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()), \
@@ -316,21 +316,21 @@ class Guests(unittest.TestCase):
 
     def test_the_command_line_takes_a_guest(self):
         # What `guest add` and `arena --guest` hand on is what the code behind them reads.
-        command = ["benchmark.py", "guest", "add", "mcts-1", "elsewhere/mcts", "--track", "islets", "--rev", "abc",
+        command = ["benchmark.py", "guest", "add", "otter-1", "elsewhere/otter", "--track", "islets", "--rev", "abc",
                    "--run", "./bot", "--build", "make", "--by", "adum", "--how", "search"]
         with mock.patch.object(sys, "argv", command), mock.patch.object(guests, "add") as add:
             cli.main()
         self.assertEqual(vars(add.call_args.args[0]) | {"run": None},
-                         vars(guest_options("mcts-1", "elsewhere/mcts", rev="abc", run_command="./bot",
+                         vars(guest_options("otter-1", "elsewhere/otter", rev="abc", run_command="./bot",
                                             build_command="make", by="adum", how="search", no_check=False))
                          | {"command": "guest", "action": "add", "run": None})
         with mock.patch.object(sys, "argv", ["benchmark.py", "guest", "list"]), mock.patch.object(guests, "listing") as listing:
             cli.main()
         self.assertEqual(listing.call_count, 1)
-        command = ["benchmark.py", "arena", "--track", "islets", "--guest", "mcts-1", "--guest", "mcts-2"]
+        command = ["benchmark.py", "arena", "--track", "islets", "--guest", "otter-1", "--guest", "otter-2"]
         with mock.patch.object(sys, "argv", command), mock.patch.object(arena, "arena") as play:
             cli.main()
-        self.assertEqual(play.call_args.args[0].guest, ["mcts-1", "mcts-2"])
+        self.assertEqual(play.call_args.args[0].guest, ["otter-1", "otter-2"])
         with mock.patch.object(sys, "argv", command[:4]), mock.patch.object(arena, "arena") as play:
             cli.main()
         self.assertEqual(play.call_args.args[0].guest, [])

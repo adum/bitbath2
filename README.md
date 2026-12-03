@@ -294,8 +294,8 @@ python benchmark.py run --track islets --harness codex --model <model id> --hour
 A guest is a bot that plays a season's whole field without being part of the benchmark. It is neither a model's entry nor one of a track's reference bots: it comes from somewhere else, most often a repository of its own, and none of its files are in this repository or in a kit.
 
 ```bash
-python benchmark.py guest add mcts-9 ../bitbath-mcts --track islets
-python benchmark.py arena --track islets --guest mcts-9
+python benchmark.py guest add otter-2 ../otter --track islets
+python benchmark.py arena --track islets --guest otter-2
 ```
 
 - **Adding one.** `guest add <name> <directory>` copies a bot directory into `guests/<name>/`. If the directory is in a git repository, the files come from a commit, `HEAD` unless `--rev` names another, and not from the disk, so work in progress and build output stay out. `--as-is` takes the files on disk, for a bot that isn't committed anywhere. A bot without a `bot.toml` gets one from `--run` and `--build`.
