@@ -28,6 +28,8 @@ TRAIN = "/opt/train"
 # process that loads them, and they see the host's CPUs: sixteen such
 # processes on a 36-CPU host are over the first limit before they do any work.
 PIDS, TRAIN_PIDS = 512, 4096
+# How long Docker gets to delete an entry's workspace once the entry is done.
+VOLUME_REMOVAL_SECONDS = 1800
 # The most a submission's archive may hold. The runner's own check holds the
 # bot directory to less; this bounds what is read off an untrusted container.
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
@@ -310,7 +312,9 @@ class Docker:
         return self.call("ps", "--all", "--quiet", "--filter", f"volume={volume}", timeout=30).split()
 
     def remove_volume(self, volume):
-        self.call("volume", "rm", volume, timeout=60)
+        # A long run's workspace can hold so many files that Docker takes
+        # minutes over them: it took ten to delete a 12-hour run's.
+        self.call("volume", "rm", volume, timeout=VOLUME_REMOVAL_SECONDS)
 
     def remove(self, name):
         self.call("rm", "--force", "--volumes", name, timeout=60)

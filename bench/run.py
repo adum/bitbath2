@@ -570,10 +570,15 @@ def sit(entry, record, harness, docker, image, access, track, *, limit=None, sea
             sitting.setdefault("stop", record["stop"])
         if record["state"] == "done":
             record["finished"] = now()
+            # The entry is whole before its workspace goes: Docker can take
+            # minutes to delete a long run's, and that wait may be cut short.
+            save()
+            print(f"Removing the entry's workspace, the Docker volume {volume}", flush=True)
             try:
                 docker.remove_volume(volume)
             except BenchmarkError as e:
-                print(f"Couldn't remove the entry's workspace: {e}")
+                print(f"Couldn't remove the entry's workspace: {e}\n  Docker may still be deleting it. `docker volume ls` "
+                      f"shows whether it is gone, and `docker volume rm {volume}` removes it if it isn't.")
         else:
             record["state"] = "paused"
             used = sum(r["seconds"] for r in rounds if not r.get("fix"))

@@ -912,6 +912,15 @@ class Gpu(unittest.TestCase):
         self.assertEqual(check[:3] + check[4:], plain[2][:3] + plain[2][4:])
         self.assertEqual(check[-1], "bitbath-bench:islets")
 
+    def test_a_finished_entrys_workspace_gets_time_to_be_deleted(self):
+        with mock.patch.object(sandbox.shutil, "which", return_value="docker"):
+            docker = Docker("bitbath-bench:islets")
+        with mock.patch.object(Docker, "call", return_value="") as call:
+            docker.remove_volume("bitbath-entry")
+        self.assertEqual(call.call_args.args, ("volume", "rm", "bitbath-entry"))
+        # A minute wasn't enough for a 12-hour run's: Docker took ten over it.
+        self.assertGreaterEqual(call.call_args.kwargs["timeout"], 1800)
+
     def test_a_gpu_run_needs_the_training_image(self):
         with mock.patch.object(sandbox.shutil, "which", return_value="docker"):
             docker = Docker("bitbath-bench:islets", gpu=True)
