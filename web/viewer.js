@@ -893,7 +893,7 @@
       const t = (d - from) / (to - from);
       // The bow is deepest halfway along the stretch.
       const length = Math.hypot(dx, dy) || 1;
-      const most = Math.min(length * 0.12, v.geo.size * 0.3);
+      const most = Math.min(length * 0.09, v.geo.size * 0.22);
       const bow = ((most * scatter(m.id, m.step, k)) / length) * Math.sin(Math.PI * t);
       return [a[0] + dx * t + dy * bow, a[1] + dy * t - dx * bow];
     };
