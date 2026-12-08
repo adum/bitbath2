@@ -852,15 +852,29 @@
   }
 
   /**
-   * A move's path with a slight curve to it, which an attack's straight line
-   * never has. Each straight stretch of the path bows a little to the left
-   * of the way it goes, and the stretches meet at the centre of the hex the
-   * path turns in.
-   * @param {[number, number][]} pts the centres of the path's hexes
+   * A number from -1 to 1 that looks random, and is always the same for the
+   * same three whole numbers.
+   * @param {number} a @param {number} b @param {number} c
+   */
+  function scatter(a, b, c) {
+    let h = Math.imul(a + 1, 73856093) ^ Math.imul(b + 1, 19349663) ^ Math.imul(c + 1, 83492791);
+    h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
+    h = Math.imul(h ^ (h >>> 12), 0x297a2d39);
+    return ((h ^ (h >>> 15)) >>> 0) / 0x80000000 - 1;
+  }
+
+  /**
+   * A move's path with a slight curve to it. Each straight stretch of the
+   * path bows a little to one side, and the stretches meet at the centre of
+   * the hex the path turns in. How far a stretch bows, and to which side, is
+   * the move's own, so several units that went the same way leave trails that
+   * can be told apart. A move draws the same every time.
+   * @param {any} m the move's mark
    * @param {number} [upTo] how many hex steps of the path to give
    * @returns {[number, number][]}
    */
-  function curve(pts, upTo = pts.length - 1) {
+  function curve(m, upTo = m.hexes.length - 1) {
+    const pts = centers(m.hexes);
     const n = pts.length - 1;
     if (n < 1) return pts;
     // Where each stretch starts: the first hex, and every hex the path turns in.
@@ -879,7 +893,8 @@
       const t = (d - from) / (to - from);
       // The bow is deepest halfway along the stretch.
       const length = Math.hypot(dx, dy) || 1;
-      const bow = (Math.min(length * 0.06, v.geo.size * 0.2) / length) * Math.sin(Math.PI * t);
+      const most = Math.min(length * 0.12, v.geo.size * 0.3);
+      const bow = ((most * scatter(m.id, m.step, k)) / length) * Math.sin(Math.PI * t);
       return [a[0] + dx * t + dy * bow, a[1] + dy * t - dx * bow];
     };
     const end = Math.min(upTo, n);
@@ -1001,8 +1016,8 @@
   /**
    * Draws, under the units, what the current turn's orders did so far: the
    * path of each move, as a gentle curve, and a straight line for each
-   * attack, with ticks around the hex it struck and an X where a unit died. While units slide during playback,
-   * their paths grow behind them.
+   * attack, with ticks around the hex it struck and an X where a unit died.
+   * While units slide during playback, their paths grow behind them.
    * @param {CanvasRenderingContext2D} ctx @param {number} persp
    */
   function drawTrails(ctx, persp) {
@@ -1013,7 +1028,7 @@
     ctx.lineCap = ctx.lineJoin = "round";
     const trail = (/** @type {any} */ m) => {
       if (m.op === "M") {
-        polyline(ctx, curve(centers(m.hexes)));
+        polyline(ctx, curve(m));
       } else if (m.op === "A" && m.hexes.length === 2) {
         const pts = centers(m.hexes);
         polyline(ctx, pts);
@@ -1046,10 +1061,17 @@
       if (m.ok && !(a && m.step >= a.from) && shown(m, persp)) trail(m);
     }
     if (a) {
-      for (const path of a.paths.values()) {
-        if (!shown({ hexes: path }, persp)) continue;
-        const d = Math.min(path.length - 1, a.p * a.len);
-        polyline(ctx, curve(centers(path), d));
+      // A unit slides along all of its moves as one path, and each move
+      // curves its own way, so each is drawn as far as the unit has got.
+      /** How many hex steps of each unit's path came before the move. @type {Map<number, number>} */
+      const before = new Map();
+      for (const m of v.marks) {
+        const path = a.paths.get(m.id);
+        if (m.step < a.from || m.op !== "M" || !m.ok || !path) continue;
+        const start = before.get(m.id) || 0;
+        before.set(m.id, start + m.hexes.length - 1);
+        const d = Math.min(path.length - 1, a.p * a.len) - start;
+        if (d > 0 && shown({ hexes: path }, persp)) polyline(ctx, curve(m, d));
       }
     }
     ctx.restore();
@@ -1076,7 +1098,7 @@
     if (!m.ok) ctx.setLineDash([5, 4]);
     const pts = centers(m.hexes);
     if (m.op === "M") {
-      arrow(ctx, curve(pts));
+      arrow(ctx, curve(m));
     } else if (m.op === "A" && pts.length === 2) {
       const [a, b] = pts;
       const shrink = s * 0.35;
