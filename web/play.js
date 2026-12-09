@@ -260,6 +260,14 @@
     return parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1] : parts.join("");
   }
 
+  /** What a load or unload moves, in words, such as "30 wheat". @param {{wheat: number, bread: number}} cargo */
+  function cargoWords(cargo) {
+    const parts = [];
+    if (cargo.wheat) parts.push(cargo.wheat + " wheat");
+    if (cargo.bread) parts.push(cargo.bread + " bread");
+    return parts.join(" and ") || "nothing";
+  }
+
   /** @param {number} ms */
   const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -309,6 +317,7 @@
       /** It is giving orders now, so the human can't. */ this.piloting = false;
       /** What an order of its was refused for this turn, as Pilot.subject names it. It leaves those alone. @type {Set<string>} */ this.balked = new Set();
       /** How many of this turn's orders it gave. */ this.piloted = 0;
+      /** The order of the plan pointed at in the card's list: the map shows it alone. @type {any} */ this.planHover = null;
     }
 
     // Turns.
@@ -907,55 +916,287 @@
 
     /**
      * Over the units: the orders the autopilot suggests, or has still to
-     * give. A move is a dashed arrow, an attack a line to a ring around its
-     * target, and anything else its letter at the top of its hex: C for a
-     * capture, L and U for a wagon's load and unload, and + with a unit type
-     * for a build.
+     * give. Each unit that moves is drawn again, faded and ringed in the
+     * autopilot's color, where it ends up, with a dashed arrow to it from
+     * where it stands; so is a unit a city builds, with a + on it. Units on
+     * the same route get lanes of their own. An attack is a line to a ring
+     * around its target, and a capture, a load or an unload is a label over
+     * its hex. While an order in the card's list is pointed at, the others fade.
      * @param {CanvasRenderingContext2D} ctx
      */
     drawPlan(ctx) {
-      if (this.over || !this.plan || !this.plan.length) return;
+      if (this.over || !this.plan || !this.plan.length || !this.kit) return;
       const s = v.geo.size;
-      /** The letters to write on each hex, by hex index. @type {Map<number, string[]>} */
-      const tags = new Map();
-      // Everything is drawn twice: dark and a little wider, then in the autopilot's color on top, so it shows on any terrain.
-      const passes = [["rgba(0,0,0,.55)", Math.max(4, s * 0.2)], [PILOT_COLOR, Math.max(2, s * 0.11)]];
-      ctx.save();
-      ctx.lineCap = ctx.lineJoin = "round";
-      for (const [color, width] of passes) {
-        ctx.strokeStyle = ctx.fillStyle = /** @type {string} */ (color);
-        ctx.lineWidth = /** @type {number} */ (width);
-        for (const step of this.plan) {
-          const pts = V.centers(step.hexes);
-          if (step.op === "M" && pts.length > 1) {
-            ctx.setLineDash([s * 0.22, s * 0.26]);
-            V.polyline(ctx, pts);
-            ctx.setLineDash([]);
-            V.arrow(ctx, pts.slice(-2), s * 0.5);
-          } else if (step.op === "A" && pts.length === 2) {
-            V.polyline(ctx, pts);
-            V.hexPath(ctx, pts[1][0], pts[1][1], s * 0.84);
-            ctx.stroke();
-          } else if (pts.length && color === PILOT_COLOR) {
-            const i = this.world.index(step.hexes[0]);
-            const tag = step.op === "B" ? "+" + step.type : step.op;
-            const list = tags.get(i) || [];
-            if (!list.includes(tag)) tags.set(i, list.concat([tag]));
+      const view = this.kit.view;
+      const plan = this.plan;
+      const hover = this.planHover && plan.includes(this.planHover) ? this.planHover : null;
+      const fade = (/** @type {any} */ step) => (hover && step !== hover ? 0.25 : 1);
+      const index = (/** @type {number[]} */ h) => this.world.index(h);
+
+      // Where each unit ends up: the end of its last move. Pieces that end
+      // on one hex share it. A city's build goes small on the city's upper
+      // right, so the units standing there still show.
+      /** @type {Map<number, any>} */
+      const last = new Map();
+      for (const step of plan) if (step.op === "M" && step.hexes.length > 1) last.set(step.unit, step);
+      /** @type {Map<number, any[]>} */
+      const endsAt = new Map();
+      for (const step of plan) {
+        if (!(step.op === "M" && last.get(step.unit) === step)) continue;
+        const i = index(step.hexes[step.hexes.length - 1]);
+        endsAt.set(i, (endsAt.get(i) || []).concat([step]));
+      }
+      /** Each faded piece's place and radius. @type {Map<any, number[]>} */
+      const ghosts = new Map();
+      for (const step of plan) {
+        if (step.op !== "B" || !step.hexes.length) continue;
+        const [x, y] = V.center(...step.hexes[0]);
+        ghosts.set(step, [x + s * 0.52, y - s * 0.5, s * 0.24]);
+      }
+      for (const [i, list] of endsAt) {
+        const [x, y] = V.center(...this.world.hex(i));
+        const n = list.length;
+        const rad = n === 1 ? s * 0.4 : n <= 3 ? s * 0.3 : s * 0.24;
+        const r = n === 1 ? 0 : n <= 4 ? s * 0.3 : s * 0.36;
+        // Side by side for two, and round the hex's center for more.
+        list.forEach((step, j) => {
+          const a = Math.PI + (2 * Math.PI * j) / n;
+          ghosts.set(step, [x + r * Math.cos(a), y + r * Math.sin(a), rad]);
+        });
+      }
+
+      // Moves on the same route go in lanes side by side, so each shows.
+      /** @type {Map<string, any[]>} */
+      const routes = new Map();
+      for (const step of plan) {
+        if (step.op !== "M" || step.hexes.length < 2) continue;
+        const key = step.hexes.join(" ");
+        routes.set(key, (routes.get(key) || []).concat([step]));
+      }
+      /** How far each move's lane is from the middle of its route. @type {Map<any, number>} */
+      const lanes = new Map();
+      for (const list of routes.values()) list.forEach((step, k) => lanes.set(step, (k - (list.length - 1) / 2) * s * 0.4));
+
+      // Where each unit is as the plan goes on: where it is drawn now, then
+      // where its moves take it. A unit aboard is drawn as its transport.
+      /** @type {Map<number, number[]>} */
+      const at = new Map();
+      const from = (/** @type {any} */ step) => {
+        const known = at.get(step.unit);
+        if (known) return known;
+        const u = view.units.get(step.unit);
+        const p = u && v.unitPos.get(u.carrier || u.id);
+        return p ? [p[0], p[1]] : V.center(...step.hexes[0]);
+      };
+
+      /** What to draw for each move and attack, in the plan's order. @type {{step: any, pts: number[][], ring?: number[]}[]} */
+      const shapes = [];
+      for (const step of plan) {
+        if (step.op === "M" && step.hexes.length > 1) {
+          const base = V.centers(step.hexes).map((/** @type {number[]} */ p) => [p[0], p[1]]);
+          const off = lanes.get(step) || 0;
+          if (off && base.length === 2) base.splice(1, 0, [(base[0][0] + base[1][0]) / 2, (base[0][1] + base[1][1]) / 2]);
+          const pts = base.map((p) => p.slice());
+          if (off) {
+            for (let i = 1; i < base.length - 1; i++) {
+              const dx = base[i + 1][0] - base[i - 1][0];
+              const dy = base[i + 1][1] - base[i - 1][1];
+              const len = Math.hypot(dx, dy) || 1;
+              pts[i] = [base[i][0] - (dy / len) * off, base[i][1] + (dx / len) * off];
+            }
           }
+          pts[0] = from(step);
+          const ghost = ghosts.get(step);
+          const end = ghost ? [ghost[0], ghost[1]] : pts[pts.length - 1];
+          at.set(step.unit, end);
+          pts[pts.length - 1] = end;
+          // The arrow stops at the faded piece's edge.
+          if (ghost) {
+            const [x1, y1] = pts[pts.length - 2];
+            const d = Math.hypot(end[0] - x1, end[1] - y1);
+            if (d > ghost[2] * 1.5) pts[pts.length - 1] = [end[0] - ((end[0] - x1) / d) * ghost[2], end[1] - ((end[1] - y1) / d) * ghost[2]];
+          }
+          shapes.push({ step, pts });
+        } else if (step.op === "A" && step.hexes.length === 2 && step.target) {
+          const ring = V.center(...step.hexes[1]);
+          const p = v.unitPos.get(step.target.id);
+          shapes.push({ step, pts: [from(step), p ? [p[0], p[1]] : ring], ring });
         }
       }
-      ctx.font = "700 " + Math.max(10, Math.round(s * 0.5)) + "px system-ui, sans-serif";
+
+      ctx.save();
+      ctx.lineCap = ctx.lineJoin = "round";
+      // Lines are drawn twice: dark and a little wider, then in the autopilot's color on top, so they show on any terrain.
+      for (const [color, width] of [["rgba(0,0,0,.55)", Math.max(4, s * 0.2)], [PILOT_COLOR, Math.max(2, s * 0.11)]]) {
+        ctx.strokeStyle = ctx.fillStyle = /** @type {string} */ (color);
+        ctx.lineWidth = /** @type {number} */ (width);
+        for (const { step, pts, ring } of shapes) {
+          ctx.globalAlpha = fade(step);
+          if (ring) {
+            V.polyline(ctx, pts);
+            V.hexPath(ctx, ring[0], ring[1], s * 0.84);
+            ctx.stroke();
+            continue;
+          }
+          ctx.setLineDash([s * 0.22, s * 0.26]);
+          V.polyline(ctx, pts);
+          ctx.setLineDash([]);
+          // Only the head, so the line stays dashed to its end.
+          const [x1, y1] = pts[pts.length - 2];
+          const [x2, y2] = pts[pts.length - 1];
+          const d = Math.hypot(x2 - x1, y2 - y1) || 1;
+          V.arrow(ctx, [[x2 - (x2 - x1) / d, y2 - (y2 - y1) / d], [x2, y2]], s * 0.42);
+        }
+      }
+
+      // The faded pieces: the unit's token, as on the board, ringed with a dashed line.
+      for (const [step, [x, y, rad]] of ghosts) {
+        const info = v.info.units[step.type];
+        const shape = () => {
+          ctx.beginPath();
+          if (info && info.flags.split(",").includes("naval")) ctx.roundRect(x - rad, y - rad, 2 * rad, 2 * rad, rad * 0.45);
+          else ctx.arc(x, y, rad, 0, 2 * Math.PI);
+        };
+        ctx.globalAlpha = 0.6 * fade(step);
+        shape();
+        ctx.fillStyle = V.playerColor(this.human);
+        ctx.fill();
+        if (rad >= 5) BitbathPieces.draw(ctx, step.type, info ? this.world.unitTypes[step.type].name : "", x, y, rad);
+        ctx.globalAlpha = fade(step);
+        shape();
+        ctx.setLineDash([Math.max(2, rad * 0.3), Math.max(2, rad * 0.22)]);
+        ctx.lineWidth = Math.max(1.5, rad * 0.16);
+        ctx.strokeStyle = PILOT_COLOR;
+        ctx.stroke();
+        ctx.setLineDash([]);
+        if (step.op === "B") {
+          // A + on its corner: a unit the city builds.
+          const br = Math.max(4, rad * 0.42);
+          const bx = x + rad * 0.75;
+          const by = y - rad * 0.75;
+          ctx.beginPath();
+          ctx.arc(bx, by, br, 0, 2 * Math.PI);
+          ctx.fillStyle = PILOT_COLOR;
+          ctx.fill();
+          ctx.strokeStyle = "#fff";
+          ctx.lineWidth = Math.max(1.2, br * 0.3);
+          ctx.beginPath();
+          ctx.moveTo(bx - br * 0.55, by);
+          ctx.lineTo(bx + br * 0.55, by);
+          ctx.moveTo(bx, by - br * 0.55);
+          ctx.lineTo(bx, by + br * 0.55);
+          ctx.stroke();
+        }
+      }
+
+      // Labels over a hex, one above the other, for what isn't a move or an
+      // attack. The units capturing a city share one, which says how far
+      // they get between them.
+      /** @type {Map<number, {steps: any[], text: string}[]>} */
+      const labels = new Map();
+      for (const step of plan) {
+        const text = this.planLabel(step);
+        if (!text || !step.hexes.length) continue;
+        const i = index(step.hexes[0]);
+        const list = labels.get(i) || [];
+        const same = step.op === "C" ? list.find((l) => l.steps[0].op === "C") : null;
+        if (same) {
+          same.text = text;
+          same.steps.push(step);
+        } else list.push({ steps: [step], text });
+        labels.set(i, list);
+      }
+      const px = Math.max(10, Math.round(s * 0.34));
+      ctx.font = "600 " + px + "px system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.lineWidth = Math.max(3, s * 0.14);
-      ctx.strokeStyle = "rgba(0,0,0,.7)";
-      ctx.fillStyle = PILOT_COLOR;
-      for (const [i, list] of tags) {
-        const [x, y] = V.center(...this.world.hex(i));
-        ctx.strokeText(list.join(" "), x, y - s * 0.62);
-        ctx.fillText(list.join(" "), x, y - s * 0.62);
+      const h = Math.round(px * 1.55);
+      for (const [i, list] of labels) {
+        const [cx, y] = V.center(...this.world.hex(i));
+        list.forEach(({ steps, text }, j) => {
+          const w = ctx.measureText(text).width + px;
+          // Kept inside the board, so a label on an edge hex isn't cut off.
+          const x = Math.min(Math.max(cx, w / 2 + 3), v.geo.w - w / 2 - 3);
+          const ly = Math.max(y - s * 0.9 - j * (h + 2), h / 2 + 3 + (list.length - 1 - j) * (h + 2));
+          ctx.globalAlpha = hover && !steps.includes(hover) ? 0.25 : 1;
+          ctx.beginPath();
+          ctx.roundRect(x - w / 2, ly - h / 2, w, h, h / 2);
+          ctx.fillStyle = "rgba(22,24,28,.9)";
+          ctx.fill();
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = PILOT_COLOR;
+          ctx.stroke();
+          ctx.fillStyle = "#fff";
+          ctx.fillText(text, x, ly + px * 0.04);
+        });
       }
       ctx.restore();
+    }
+
+    /** The label over a hex for an order that isn't a move or an attack, or "": a capture, a load or an unload. @param {any} step */
+    planLabel(step) {
+      if (step.op === "C") {
+        const t = step.expect.split(" ");
+        return t[1] === "captured" ? "Take city" : t.length === 3 ? "Capture " + t[1] + "/" + t[2] : "";
+      }
+      if (step.op === "L") return "Load " + cargoWords(step.cargo);
+      if (step.op === "U") return "Unload " + cargoWords(step.cargo);
+      return "";
+    }
+
+    /**
+     * An order of the plan in words, for the card's list: what it does, and
+     * what it is foreseen to come to, if anything is.
+     * @param {any} step @returns {[string, string]}
+     */
+    planText(step) {
+      const name = (/** @type {string} */ code) => (this.world.unitTypes[code] ? this.world.unitTypes[code].name : "unit");
+      const who = V.capitalize(name(step.type)) + " " + step.unit;
+      const t = step.expect.split(" ");
+      if (step.op === "M") {
+        const end = step.hexes[step.hexes.length - 1];
+        const where = step.city !== null ? "city " + step.city : "(" + end[0] + "," + end[1] + ")";
+        if (step.aboard !== null) return [who + " boards transport " + step.aboard, ""];
+        return [who + (step.lands ? " lands at " : " moves to ") + where, ""];
+      }
+      if (step.op === "A" && step.target) {
+        const them = name(step.target.type) + " " + step.target.id;
+        const yours = t[2] === "0" ? "yours dies" : "yours ends at " + t[2] + " hp";
+        return t[1] === "0" ? [who + " destroys " + them, V.capitalize(yours) + "."] : [who + " attacks " + them, "It ends at " + t[1] + " hp, " + yours + "."];
+      }
+      if (step.op === "C") return [who + " captures city " + step.city, t[1] === "captured" ? "Takes it." : t[1] + " of " + t[2] + " points."];
+      if (step.op === "B") return ["City " + step.city + " builds " + name(step.type), ""];
+      if (step.op === "L") return [who + " loads " + cargoWords(step.cargo), ""];
+      if (step.op === "U") return [who + " unloads " + cargoWords(step.cargo) + (step.city !== null ? " into city " + step.city : ""), ""];
+      return [step.line, ""];
+    }
+
+    /** The card's list of the plan's orders, while nothing is picked. Pointing at one shows it alone on the map. @param {HTMLElement} box */
+    fillPlan(box) {
+      const sec = el("div", "", "sel-sec sel-plan");
+      const head = el("div", "", "sel-title");
+      head.append(el("b", this.piloting ? "Orders being given" : "Suggested orders"), el("span", String(this.plan.length)));
+      const list = el("ol", "", "plan-list");
+      for (const step of this.plan) {
+        const [main, detail] = this.planText(step);
+        const info = v.info.units[step.type];
+        const row = el("li", "");
+        const text = el("span", main);
+        if (detail) text.append(el("small", detail));
+        row.append(BitbathPieces.icon({ code: step.type, name: info ? this.world.unitTypes[step.type].name : "", naval: !!info && info.flags.split(",").includes("naval") }, V.playerColor(this.human), 18), text);
+        row.onmouseenter = () => {
+          this.planHover = step;
+          V.draw();
+        };
+        row.onmouseleave = () => {
+          if (this.planHover !== step) return;
+          this.planHover = null;
+          V.draw();
+        };
+        list.append(row);
+      }
+      sec.append(head, list);
+      box.append(sec);
     }
 
     // What the viewer asks for.
@@ -1479,7 +1720,14 @@
       // board, so someone using the keyboard keeps their place.
       const focused = box.contains(document.activeElement);
       box.replaceChildren();
-      box.classList.toggle("empty", !this.sel || !this.kit);
+      // With nothing picked, the autopilot's orders, while it has some on show.
+      const planned = !this.sel && !!this.kit && !this.over && !!this.plan && this.plan.length > 0;
+      box.classList.toggle("empty", !planned && (!this.sel || !this.kit));
+      if (planned) {
+        this.fillPlan(box);
+        if (focused) $("canvas").focus({ preventScroll: true });
+        return;
+      }
       if (!this.sel || !this.kit) {
         box.append(el("div", "Click one of your units to give it orders, or one of your cities to build."));
         if (focused) $("canvas").focus({ preventScroll: true });
@@ -2480,6 +2728,12 @@
   $("pilot-turn").onclick = () => current && current.playTurn();
   $("pilot-run").onclick = $("pilot-pause").onclick = () => current && current.toggleAuto();
   $("pilot-dismiss").onclick = () => current && current.plan && current.dismiss();
+  // An order of the autopilot's list stops being shown alone once the pointer leaves the card.
+  $("selection").addEventListener("mouseleave", () => {
+    if (!current || !current.planHover) return;
+    current.planHover = null;
+    V.draw();
+  });
   $("pilot-toggle").onclick = () => {
     pilotOpen = !pilotOpen;
     keepPilot("bitbath.autopilot.open", pilotOpen ? "1" : "");

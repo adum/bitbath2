@@ -325,6 +325,14 @@ body { margin: 0; }
   #selection .sel-tile b { font-size: 12px; font-variant-numeric: tabular-nums; }
   #selection .sel-tile kbd { position: absolute; top: 2px; right: 2px; padding: 0 3px; font-size: 9px; opacity: .8; }
   #selection .sel-tile .piece-icon { margin-bottom: 2px; }
+  /* The autopilot's orders, while it has some on show and nothing is picked.
+     Pointing at one shows it alone on the map. A long list scrolls, so the
+     card doesn't push the rest of the panel far down. */
+  #selection .plan-list { list-style: none; margin: 0; padding: 0; max-height: 15em; overflow-y: auto; }
+  #selection .plan-list li { display: flex; align-items: flex-start; gap: 7px; padding: 3px 5px; border-radius: 6px; }
+  #selection .plan-list li:hover { background: color-mix(in srgb, #c05cf0 16%, transparent); }
+  #selection .plan-list .piece-icon { flex: none; }
+  #selection .plan-list small { display: block; color: var(--muted); font-size: 12px; }
   #play-tally { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; margin-bottom: 6px; text-align: center; }
   #play-tally div { padding: 3px 0; border: 1px solid var(--border); border-radius: 6px; color: var(--muted); }
   #play-tally b { display: block; font-size: 16px; font-variant-numeric: tabular-nums; }

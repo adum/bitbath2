@@ -729,13 +729,31 @@ var BitbathAutopilot = (function () {
     const { view, world } = bot;
     const c = world.c;
     const unit = view.units.get(Number(t[1]));
-    const step = { line, op: t[0], expect: "ERR", hexes: /** @type {number[][]} */ ([]), type: "" };
+    /**
+     * An order, with what the page needs to show it: `unit` is the unit that
+     * is given it, and `type` that unit's type, or for a build the city and
+     * the type it builds. `city` is the city a move ends on, a capture is
+     * of, or a wagon loads or unloads at. `aboard` is the transport a move
+     * boards, and `lands` whether it takes a unit ashore. `target` is the
+     * unit an attack is on, and `cargo` what a load or unload moves.
+     */
+    const step = {
+      line, op: t[0], expect: "ERR", hexes: /** @type {number[][]} */ ([]), type: "",
+      unit: /** @type {number | null} */ (null),
+      city: /** @type {number | null} */ (null),
+      aboard: /** @type {number | null} */ (null),
+      lands: false,
+      target: /** @type {{id: number, type: string} | null} */ (null),
+      cargo: { wheat: 0, bread: 0 },
+    };
     if (t[0] === "B") {
       const city = view.cities[Number(t[1])];
-      Object.assign(step, { expect: "OK " + newId, hexes: city ? [city.hex] : [], type: t[2] });
-    } else if (!unit) {
+      Object.assign(step, { expect: "OK " + newId, hexes: city ? [city.hex] : [], type: t[2], city: city ? city.id : null });
       return step;
-    } else if (t[0] === "M") {
+    }
+    if (!unit) return step;
+    Object.assign(step, { unit: unit.id, type: unit.type });
+    if (t[0] === "M") {
       const path = Kit.walk(unit.hex, t[2] || "");
       const end = path[path.length - 1];
       const type = bot.unitType(unit);
@@ -747,29 +765,39 @@ var BitbathAutopilot = (function () {
         if (!type.skirmish && bot.zocHexes().has(world.index(end))) mp = 0;
       }
       Object.assign(step, { expect: "OK " + end[0] + " " + end[1] + " " + mp, hexes: path });
+      const city = view.cityAt(end);
+      if (city) step.city = city.id;
+      if (unit.carrier) step.lands = true;
+      else if (!type.naval) {
+        const ship = view.myUnits().find((/** @type {any} */ u) => u.id !== unit.id && bot.unitType(u).transport && u.hex[0] === end[0] && u.hex[1] === end[1]);
+        if (ship) step.aboard = ship.id;
+      }
     } else if (t[0] === "A") {
       const target = view.units.get(Number(t[2]));
       if (!target) return step;
       const [theirs, ours] = bot.predict(unit, target);
-      Object.assign(step, { expect: "OK " + theirs + " " + ours, hexes: [unit.hex, target.hex] });
+      Object.assign(step, { expect: "OK " + theirs + " " + ours, hexes: [unit.hex, target.hex], target: { id: target.id, type: target.type } });
     } else if (t[0] === "C") {
       const city = view.cityAt(unit.hex);
       if (!city) return step;
       const progress = (city.capturer === bot.player ? city.progress : 0) + unit.hp;
-      Object.assign(step, { expect: progress >= c.capture_points ? "OK captured" : "OK " + progress + " " + c.capture_points, hexes: [unit.hex] });
+      Object.assign(step, { expect: progress >= c.capture_points ? "OK captured" : "OK " + progress + " " + c.capture_points, hexes: [unit.hex], city: city.id });
     } else if (t[0] === "L" || t[0] === "U") {
       const limit = t[2] === undefined ? Infinity : Number(t[2]);
       const city = view.cityAt(unit.hex);
       const site = view.siteAt(unit.hex);
       step.hexes = [unit.hex];
+      if (city) step.city = city.id;
       if (t[0] === "U" && city) {
         const wheat = Math.min(unit.wheat, limit);
         const bread = Math.min(unit.bread, limit - wheat);
         step.expect = "OK " + (unit.wheat - wheat) + " " + (unit.bread - bread) + " " + (city.bread + wheat + bread);
+        step.cargo = { wheat, bread };
       } else if (t[0] === "L" && (city || site)) {
         const room = Math.max(0, (c.cargo_max || 0) - unit.wheat - unit.bread);
         const n = Math.min(city ? city.bread : site.wheat, room, limit);
         step.expect = city ? "OK " + unit.wheat + " " + (unit.bread + n) + " " + (city.bread - n) : "OK " + (unit.wheat + n) + " " + unit.bread + " " + (site.wheat - n);
+        step.cargo = city ? { wheat: 0, bread: n } : { wheat: n, bread: 0 };
       }
     }
     return step;
