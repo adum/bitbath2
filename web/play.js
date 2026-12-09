@@ -710,6 +710,17 @@
     }
 
     /**
+     * What an enemy wagon carries, for the menu of targets on a hex: " ·
+     * carrying 30 wheat", say, or " · empty". A visible enemy shows its
+     * cargo (STRATEGIC.md). Nothing for a unit that carries nothing.
+     * @param {any} target
+     */
+    cargoNote(target) {
+      if (!this.kit.unitType(target).carry) return "";
+      return " · " + (target.wheat || target.bread ? "carrying " + cargoWords(target) : "empty");
+    }
+
+    /**
      * A click on the map: an order for the unit picked, if the hex is one
      * it can move to or attack, and otherwise a pick of what is on the hex.
      * @param {number[] | null} hex null for a click that drops the selection
@@ -725,13 +736,13 @@
         const targets = this.targets.filter((t) => t.q === hex[0] && t.r === hex[1]);
         if (targets.length === 1) return this.order("A " + unit.id + " " + targets[0].id);
         if (targets.length > 1) {
-          return openMenu(x, y, targets.map((t) => ({ label: "Attack " + this.forecast(t), run: () => this.order("A " + unit.id + " " + t.id) })));
+          return openMenu(x, y, targets.map((t) => ({ label: "Attack " + this.forecast(t) + this.cargoNote(t), run: () => this.order("A " + unit.id + " " + t.id) })));
         }
         // An enemy it can attack after a move: it goes into range and attacks.
         const chase = this.chase.filter((p) => p.t.q === hex[0] && p.t.r === hex[1]);
         if (chase.length === 1) return this.advance(unit, chase[0]);
         if (chase.length > 1) {
-          return openMenu(x, y, chase.map((p) => ({ label: "Move and attack the " + this.kit.unitType(p.t).name + " · " + p.t.hp + " hp", run: () => this.advance(unit, p) })));
+          return openMenu(x, y, chase.map((p) => ({ label: "Move and attack the " + this.kit.unitType(p.t).name + " · " + p.t.hp + " hp" + this.cargoNote(p.t), run: () => this.advance(unit, p) })));
         }
         // A click on the human's own units picks one of them, so joining
         // them takes a right click, or Shift.
