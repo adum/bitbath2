@@ -1756,6 +1756,17 @@
   async function resume(id) {
     await PlayerAccount.ready;
     const session = await PlayerAccount.requireUser();
+    if (session.local) {
+      // A page that plays without an account saves no games, so there is none to take up again.
+      try {
+        const url = new URL(location.href);
+        url.searchParams.delete("resume");
+        history.replaceState(null, "", url);
+      } catch (e) {
+        // A page opened as a file may not change its address.
+      }
+      return openDialog();
+    }
     await GameRecording.drain(id);
     const response = await fetch("/api/games/" + encodeURIComponent(id) + "/resume", {
       method: "POST", headers: { Authorization: "Bearer " + session.token },
@@ -1857,7 +1868,8 @@
     const map = initialMap(options.map, requested);
     const kind = requested || defaultOpponent(map);
     const official = Object.hasOwn(RankedMaps.names, map.id);
-    const { rated = official } = options;
+    // A page that plays without an account has no ratings, and records nothing.
+    const rated = !session.local && (options.rated ?? official);
     if (rated && !official) throw new Error("Only Islets and Micro support rated games.");
     if (!canPlayMap(kind, map)) throw new Error(kind.name + " cannot play " + map.name + ".");
     const human = options.human === 2 ? 2 : 1;
@@ -1872,12 +1884,13 @@
       players: names.map((name, index) => ({ name, command: index + 1 === human ? "a person in the browser" : kind.command })),
       setup,
     });
+    if (session.local) delete (/** @type {any} */ (header)).rated;
     // A bot on disk that can't start stops the game before it opens.
     const bot = await kind.create(options.seed);
     const game = new Game(human, bot, kind.name);
     game.world = new Kit.World(setup);
     try {
-      game.recording = await GameRecording.start({ opponent: kind.name, map: map.name, seat: human, rated, header }, session);
+      if (!session.local) game.recording = await GameRecording.start({ opponent: kind.name, map: map.name, seat: human, rated, header }, session);
     } catch (error) {
       if (bot.stop) bot.stop();
       throw error;
@@ -1893,7 +1906,8 @@
       const url = new URL(location.href);
       url.searchParams.delete("replay");
       url.searchParams.delete("position");
-      url.searchParams.set("resume", game.recording.id);
+      if (game.recording) url.searchParams.set("resume", game.recording.id);
+      else url.searchParams.delete("resume");
       history.replaceState(null, "", url);
     } catch (e) {
       // A page opened as a file may not change its address.
@@ -2048,7 +2062,11 @@
   let preferRated = true;
   function describeRating() {
     const map = pickedMap();
-    const official = Object.hasOwn(RankedMaps.names, map.id);
+    // A page that plays without an account has no ratings: the choice goes, and the maps' Ranked marks with it.
+    const local = PlayerAccount.local;
+    $("rating-label").hidden = $("rating-hint").hidden = /** @type {HTMLElement} */ ($("rated-match").closest(".rating-choice")).hidden = local;
+    $("new-game").classList.toggle("local", local);
+    const official = !local && Object.hasOwn(RankedMaps.names, map.id);
     const rated = $("rated-match");
     rated.disabled = !official;
     rated.checked = official && preferRated;
@@ -2257,6 +2275,7 @@
     $("seed").value = "";
     pickedSeed = Math.floor(Math.random() * 1e6);
     $("seed").placeholder = String(pickedSeed);
+    abandonNote.textContent = PlayerAccount.local ? "Starting a new game ends the one you are playing. It can't be resumed." : "You can resume this game from your profile.";
     abandonNote.hidden = !(current && !current.over && !current.closed);
     $("new-game").showModal();
     drawPreviews();

@@ -6,6 +6,20 @@ const PlayerAccount = (() => {
   let onSuccess;
   let dialog, form, title, submit, toggle, status, nameField, emailField, passwordField, mode;
   const profileUrl = id => "/player.html?id=" + encodeURIComponent(id);
+  // A page with no account service behind it plays without an account: one
+  // opened as a file, or one from `bitbath serve` or scripts/serve.py, which
+  // answer that there is no such call. The hosted site is https, so it is
+  // never asked; a worker run locally over http answers 401, and keeps its login.
+  const localSession = { token: "", local: true, user: { id: "local", name: "Human" } };
+  let local = location.protocol === "file:";
+  const probe = local || location.protocol !== "http:" ? Promise.resolve()
+    : fetch("/api/account/me", { cache: "no-store" }).then(r => { local = r.status === 404; }, () => {});
+  /** With no account service there is nobody to log in as, so the pages' login controls go. */
+  function playLocally() {
+    if (!local) return;
+    for (const el of document.querySelectorAll("[data-account]")) el.hidden = true;
+    window.dispatchEvent(new Event("bitbath-account"));
+  }
   function token() {
     try { return localStorage.getItem(key); } catch { return null; }
   }
@@ -29,6 +43,8 @@ const PlayerAccount = (() => {
     changed(null);
   }
   async function refresh() {
+    await probe;
+    if (local) return localSession;
     const value = token();
     if (!value) { if (session) changed(null); return null; }
     const response = await fetch("/api/account/me", { headers: { Authorization: "Bearer " + value }, cache: "no-store" });
@@ -117,6 +133,11 @@ const PlayerAccount = (() => {
       refresh().catch(() => {});
     }
   });
-  const ready = refresh().catch(() => null);
-  return { requireUser, invalidate, ready, refresh, profileUrl, get session() { return session?.token === token() ? session : null; } };
+  const ready = probe.then(playLocally).then(refresh).catch(() => null);
+  return {
+    requireUser, invalidate, ready, refresh, profileUrl,
+    /** Whether the page plays without an account. False until `ready` has found out. */
+    get local() { return local; },
+    get session() { return local ? localSession : session?.token === token() ? session : null; },
+  };
 })();
