@@ -57,16 +57,23 @@
         <button id="play-again">New game</button>
       </div>
       <div id="pilot">
-        <span id="pilot-name" title="A simple bot that can play your side: autopilot.js">Autopilot</span>
-        <button id="pilot-suggest" title="Show the orders the autopilot would give this turn, without giving them (H)">Suggest</button>
-        <button id="pilot-accept" title="Give the orders shown. Your turn stays open (Y)">Accept</button>
-        <button id="pilot-turn" title="The autopilot plays the rest of this turn and ends it">Play turn</button>
-        <button id="pilot-run" title="The autopilot plays every turn until you pause it (Space pauses)">Autoplay</button>
-        <select id="pilot-speed" title="How fast the autopilot plays" aria-label="Autopilot speed">
-          <option value="slow">Slow</option>
-          <option value="normal" selected>Normal</option>
-          <option value="fast">Fast</option>
-        </select>
+        <div id="pilot-head">
+          <button id="pilot-toggle" type="button" aria-expanded="false" aria-controls="pilot-body" title="A simple bot that can play your side (autopilot.js). Click to show or hide its controls.">Autopilot</button>
+          <span id="pilot-state">Off</span>
+          <span id="pilot-speed" role="radiogroup" aria-label="Autopilot speed" title="How fast the autopilot plays" hidden>
+            <button type="button" role="radio" data-speed="slow" aria-checked="false">Slow</button>
+            <button type="button" role="radio" data-speed="normal" aria-checked="true">Normal</button>
+            <button type="button" role="radio" data-speed="fast" aria-checked="false">Fast</button>
+          </span>
+          <button id="pilot-accept" class="primary" title="Give the orders shown. Your turn stays open (Y)" hidden>Accept</button>
+          <button id="pilot-dismiss" title="Take the suggestion off the map (Esc)" aria-label="Dismiss the suggestion" hidden>✕</button>
+          <button id="pilot-pause" class="primary" title="Stop the autopilot after the order it is giving (Space)" hidden>Pause</button>
+        </div>
+        <div id="pilot-body" hidden>
+          <button id="pilot-suggest" title="Show the orders the autopilot would give this turn, without giving them (H)">Suggest</button>
+          <button id="pilot-turn" title="The autopilot plays the rest of this turn and ends it">Play turn</button>
+          <button id="pilot-run" title="The autopilot plays every turn until you pause it">Autoplay</button>
+        </div>
       </div>
       <div id="selection"></div>
       <div id="play-last">

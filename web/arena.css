@@ -258,11 +258,27 @@ body { margin: 0; }
   #play-note { color: var(--muted); font-size: 13px; height: 1.4em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #play-note.warn { color: var(--p1); }
   #play-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
-  /* The autopilot's controls: a row of its own under the game's buttons. */
-  #pilot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; }
-  #pilot[hidden] { display: none; }
-  #pilot-name { color: var(--muted); font-size: 13px; margin-right: 2px; }
-  #pilot button, #pilot select { font-size: 13px; padding: 3px 8px; }
+  /* The autopilot's section. Collapsed, it is its heading row alone, and
+     that row carries the one control that matters while the autopilot has
+     something on: Accept for a suggestion, Pause while it plays. Open, a
+     second row has the buttons that start it. */
+  #pilot { margin: 2px 0 8px; border-top: 1px solid var(--border); }
+  #pilot-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 32px; }
+  #pilot-toggle {
+    display: inline-flex; align-items: center; gap: 5px; margin-right: auto; padding: 4px 0;
+    border: 0; background: none; color: var(--muted); cursor: pointer;
+    font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+  }
+  #pilot-toggle::before { content: "▸"; display: inline-block; transition: transform .12s; }
+  #pilot-toggle[aria-expanded=true]::before { transform: rotate(90deg); }
+  #pilot-toggle:hover { color: var(--text); }
+  #pilot-state { color: var(--muted); font-size: 13px; }
+  #pilot-head > button:not(#pilot-toggle), #pilot-body button { font-size: 13px; padding: 3px 9px; }
+  #pilot-speed { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  #pilot-speed button { border: 0; border-radius: 0; background: none; color: var(--muted); font-size: 12px; padding: 2px 7px; }
+  #pilot-speed button[aria-checked=true] { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--text); }
+  #pilot-body { display: flex; gap: 6px; margin: 0 0 6px; }
+  #pilot-body button { flex: 1; }
   /* What is on the hex picked, as a card: the place, the units, what the
      picked unit can do, and what the city builds. It is as tall as what it
      holds, and never shorter than its empty state, so a pick of one unit

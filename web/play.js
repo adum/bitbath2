@@ -227,8 +227,21 @@
     fast: { order: 0, slide: 200, turn: 200, rest: 30 },
   };
 
+  /** The name of the speed chosen for the autopilot, and whether its section is open. Both are kept in this browser. */
+  let pilotSpeedName = "normal";
+  let pilotOpen = false;
+
   /** The speed chosen for the autopilot. */
-  const pilotSpeed = () => PILOT_SPEEDS[$("pilot-speed").value] || PILOT_SPEEDS.normal;
+  const pilotSpeed = () => PILOT_SPEEDS[pilotSpeedName] || PILOT_SPEEDS.normal;
+
+  /** Keeps a choice about the autopilot in this browser, as the pieces and the volume are kept. @param {string} key @param {string} value */
+  function keepPilot(key, value) {
+    try {
+      localStorage.setItem(key, value);
+    } catch (e) {
+      // A browser that keeps nothing: it lasts as long as the page.
+    }
+  }
 
   /** How often the autopilot plans a turn again, at most, after orders that showed it something new. */
   const PILOT_PLANS = 30;
@@ -1411,13 +1424,22 @@
       else if (this.piloting) status = this.auto ? "The autopilot is playing your turn…" : "The autopilot is giving the orders…";
       else if (mine) status = "Your turn · round " + v.state.round + " of " + this.world.c.round_limit;
       $("play-status").textContent = status;
-      // The autopilot's controls. Its last button pauses it for as long as it is playing.
+      // The autopilot's section. Its heading row carries what matters now,
+      // open or not: Accept and a dismiss for a suggestion, Pause while it
+      // plays. The speed shows when the section is open, and the buttons
+      // that start it show there while it isn't playing.
+      const suggesting = mine && !!this.plan;
       $("pilot").hidden = this.over;
-      $("pilot-suggest").textContent = this.plan && mine ? "Hide" : "Suggest";
+      $("pilot-toggle").setAttribute("aria-expanded", String(pilotOpen));
+      $("pilot-body").hidden = !pilotOpen || !!this.auto;
+      $("pilot-speed").hidden = !pilotOpen || suggesting;
+      $("pilot-accept").hidden = $("pilot-dismiss").hidden = !suggesting;
+      $("pilot-pause").hidden = !this.auto;
+      const state = this.auto || suggesting ? "" : this.piloting ? "Giving orders…" : pilotOpen ? "" : "Off";
+      $("pilot-state").textContent = state;
+      $("pilot-state").hidden = !state;
+      $("pilot-suggest").textContent = suggesting ? "Hide" : "Suggest";
       $("pilot-suggest").disabled = $("pilot-turn").disabled = !mine;
-      $("pilot-accept").disabled = !mine || !this.plan;
-      $("pilot-run").textContent = this.auto ? "Pause" : "Autoplay";
-      $("pilot-run").classList.toggle("primary", !!this.auto);
       let note = "";
       if (this.over) note = (this.failNote ? this.failNote + " " : "") + "Step through the game below, or save it as a replay.";
       else if (this.problem) note = this.problem;
@@ -2456,21 +2478,31 @@
   $("pilot-suggest").onclick = () => current && current.suggest();
   $("pilot-accept").onclick = () => current && current.accept();
   $("pilot-turn").onclick = () => current && current.playTurn();
-  $("pilot-run").onclick = () => current && current.toggleAuto();
-  // The autopilot's speed is kept in this browser, as the pieces and the volume are.
+  $("pilot-run").onclick = $("pilot-pause").onclick = () => current && current.toggleAuto();
+  $("pilot-dismiss").onclick = () => current && current.plan && current.dismiss();
+  $("pilot-toggle").onclick = () => {
+    pilotOpen = !pilotOpen;
+    keepPilot("bitbath.autopilot.open", pilotOpen ? "1" : "");
+    if (current) current.render();
+  };
+  /** Marks the speed chosen in the section's switch. @param {string} name */
+  const pickPilotSpeed = (name) => {
+    pilotSpeedName = name;
+    for (const b of $("pilot-speed").querySelectorAll("button")) b.setAttribute("aria-checked", String(b.dataset.speed === name));
+  };
+  for (const b of $("pilot-speed").querySelectorAll("button")) {
+    b.onclick = () => {
+      pickPilotSpeed(b.dataset.speed);
+      keepPilot("bitbath.autopilot", pilotSpeedName);
+    };
+  }
   try {
     const speed = localStorage.getItem("bitbath.autopilot");
-    if (speed && PILOT_SPEEDS[speed]) $("pilot-speed").value = speed;
+    if (speed && PILOT_SPEEDS[speed]) pickPilotSpeed(speed);
+    pilotOpen = localStorage.getItem("bitbath.autopilot.open") === "1";
   } catch (e) {
-    // A browser that keeps nothing uses the menu's own choice.
+    // A browser that keeps nothing starts with the section closed, at the normal speed.
   }
-  $("pilot-speed").onchange = () => {
-    try {
-      localStorage.setItem("bitbath.autopilot", $("pilot-speed").value);
-    } catch (e) {
-      // It lasts as long as the page, then.
-    }
-  };
   $("save-replay").onclick = () => {
     if (!current) return;
     const a = document.createElement("a");

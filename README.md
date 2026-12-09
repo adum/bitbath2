@@ -63,12 +63,12 @@ You see the game through your own fog of war:
 
 **Settings**, at the top right, picks how units are drawn: a symbol for each kind (a sword for infantry, pikes, a horse's head, a bow, an eye for the scout), or its letter. It also has the volume of the sound effects: short, quiet sounds for moves, fights, captures, builds, and the turn changing hands, in a game you play. At 0 they are off. Both choices are kept in the browser.
 
-The **Autopilot** row under the game's buttons lets a simple bot play your side, for finishing a game that is already won:
+The **Autopilot** section under the game's buttons lets a simple bot play your side, for finishing a game that is already won. It starts collapsed to its heading; click the heading to open it. Its heading row always has the control that matters while the autopilot is busy, open or not: **Accept** and a **✕** for a suggestion, **Pause** while it plays.
 
-- **Suggest** (**H**) draws the orders it would give for the rest of this turn, without giving them: a dashed arrow for a move, a line to a ring for an attack, and a letter over the hex for anything else (**C** capture, **L** and **U** for a wagon, **+I** for a build). **Accept** (**Y**) gives them and leaves the turn open. **Esc**, or any order of your own, takes the suggestion away.
+- **Suggest** (**H**) draws the orders it would give for the rest of this turn, without giving them: a dashed arrow for a move, a line to a ring for an attack, and a letter over the hex for anything else (**C** capture, **L** and **U** for a wagon, **+I** for a build). **Accept** (**Y**) gives them and leaves the turn open. **Esc**, the **✕**, or any order of your own takes the suggestion away.
 - **Play turn** has it play the rest of this turn and end it. After the opponent's turn the game is yours again.
 - **Autoplay** has it play every turn until you press **Pause** (or **Space**). It stops after the order it is giving, and the turn stays open.
-- The menu beside them sets how fast it plays. **Fast** gives a turn's orders at once. The choice is kept in the browser.
+- The **Slow / Normal / Fast** switch in the open section's heading sets how fast it plays. **Fast** gives a turn's orders at once. The speed, and whether the section is open, are kept in the browser.
 
 The bot is [web/autopilot.js](web/autopilot.js). It is plain JavaScript, so it loads with the page and plans a turn in a few milliseconds. Its `TUNE` table at the top holds what there is to adjust, and the steps of a turn are one method each. It plans against a copy of what you see, so an order that turns up a hidden enemy makes it plan the rest again. A replay says how many of each turn's orders were the autopilot's.
 
