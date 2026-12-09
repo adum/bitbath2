@@ -209,6 +209,44 @@
   /** How long the light on where a picked unit can go takes to open out from it, in ms. */
   const SPOT_MS = 200;
 
+  /* global BitbathAutopilot */
+  /** The autopilot, which can play the human's side (autopilot.js). */
+  const Pilot = BitbathAutopilot;
+
+  /**
+   * The autopilot's speeds, by the values of the speed menu. `order` is how
+   * long it waits after each order, in ms: at 0 it gives a turn's orders at
+   * once, and they play out on the map as one slide of `slide` ms. `turn` is
+   * how long the opponent's turn takes to play out while it runs, and `rest`
+   * how long it waits before each turn of its own.
+   * @type {Record<string, {order: number, slide: number, turn: number, rest: number}>}
+   */
+  const PILOT_SPEEDS = {
+    slow: { order: 600, slide: 0, turn: TURN_MS, rest: 500 },
+    normal: { order: 220, slide: 0, turn: TURN_MS, rest: 250 },
+    fast: { order: 0, slide: 200, turn: 200, rest: 30 },
+  };
+
+  /** The speed chosen for the autopilot. */
+  const pilotSpeed = () => PILOT_SPEEDS[$("pilot-speed").value] || PILOT_SPEEDS.normal;
+
+  /** How often the autopilot plans a turn again, at most, after orders that showed it something new. */
+  const PILOT_PLANS = 30;
+
+  /** The color of the orders the autopilot suggests: one that no player, terrain or trail has. */
+  const PILOT_COLOR = "#c05cf0";
+
+  /** A turn's planned orders in words, such as "5 moves, 2 attacks and 1 build". @param {{op: string}[]} steps */
+  function planWords(steps) {
+    const names = { M: "move", A: "attack", C: "capture", B: "build", L: "load", U: "unload" };
+    const parts = [];
+    for (const [op, name] of Object.entries(names)) {
+      const n = steps.filter((s) => s.op === op).length;
+      if (n) parts.push(n + " " + name + (n === 1 ? "" : "s"));
+    }
+    return parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1] : parts.join("");
+  }
+
   /** @param {number} ms */
   const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -252,6 +290,12 @@
       this.stats = [newStats(), newStats()];
       /** The types of the human's units, to name the ones the opponent destroys. @type {Map<number, string>} */ this.types = new Map();
       /** The transports the human's units were aboard as the opponent's turn began, by id. @type {Map<number, number>} */ this.carriers = new Map();
+      // The autopilot (autopilot.js).
+      /** The orders it suggests for this turn, or still has to give: see Pilot.plan. Null with none on show. @type {any[] | null} */ this.plan = null;
+      /** Whether it is playing: "turn" for the rest of this turn, "run" for every turn until it is paused, "" if not. */ this.auto = "";
+      /** It is giving orders now, so the human can't. */ this.piloting = false;
+      /** What an order of its was refused for this turn, as Pilot.subject names it. It leaves those alone. @type {Set<string>} */ this.balked = new Set();
+      /** How many of this turn's orders it gave. */ this.piloted = 0;
     }
 
     // Turns.
@@ -346,8 +390,9 @@
         if (text) turn.stderr = text;
       }
       const ended = this.end();
-      // Play the turn out on the map, as far as the human sees it.
-      const ms = V.animateTo(v.steps, TURN_MS);
+      // Play the turn out on the map, as far as the human sees it. The
+      // autopilot, while it runs, sets how long that takes.
+      const ms = V.animateTo(v.steps, this.auto === "run" ? pilotSpeed().turn : TURN_MS);
       if (ms) await sleep(ms + 40);
       if (this.closed) return;
       if (ended || failure) return this.finish(failure);
@@ -372,6 +417,11 @@
       // attacks go on floating into the human's turn, and the units that
       // starved as it began are seen to go.
       V.animateTo(v.steps, V.STEP_MS);
+      // The autopilot starts each turn afresh, and plays it if it is running.
+      this.plan = null;
+      this.balked.clear();
+      this.piloted = 0;
+      if (this.auto === "run") sleep(pilotSpeed().rest).then(() => this.auto === "run" && this.autoTurn());
     }
 
     /** Puts the opponent's last turn into words, from the turn message's LOG lines. @param {string[][]} logs */
@@ -436,6 +486,8 @@
 
     endTurn() {
       if (!this.myTurn()) return;
+      this.plan = null;
+      this.notePilot();
       if (this.end()) return this.finish();
       BitbathSounds.play("end");
       this.botTurn();
@@ -458,6 +510,8 @@
       const count = (/** @type {(p: number) => number} */ f) => [f(1), f(2)];
       this.busy = true;
       this.sel = null;
+      this.plan = null;
+      this.auto = "";
       closeMenu();
       BitbathSounds.play(!winner ? "draw" : winner === this.human ? "win" : "lose", 0.25);
       V.finishLive(Object.assign(result, {
@@ -482,7 +536,7 @@
     // The human's orders.
 
     myTurn() {
-      return !this.busy && !this.over && !this.closed;
+      return !this.busy && !this.over && !this.closed && !this.piloting;
     }
 
     /** The unit picked, if it is still there. */
@@ -504,6 +558,8 @@
     order(line) {
       if (!this.myTurn()) return;
       closeMenu();
+      // What the autopilot suggested was for the turn as it stood.
+      this.plan = null;
       this.show(line, this.send(line));
     }
 
@@ -518,6 +574,7 @@
       const dirs = this.reach.get(this.world.index(plan.from));
       if (!this.myTurn() || dirs === undefined) return;
       closeMenu();
+      this.plan = null;
       const move = "M " + unit.id + " " + dirs;
       const reply = this.send(move);
       const t = (reply[reply.length - 1] || "").split(/\s+/);
@@ -672,6 +729,10 @@
       const unit = this.unit();
       if (key === "E" || key === "Enter") this.endTurn();
       else if (key === "N" || key === "Tab") this.nextUnit();
+      else if (key === "H") this.suggest();
+      else if (key === "Y" && this.plan) this.accept();
+      else if (key === " " && this.auto) this.toggleAuto();
+      else if (key === "Escape" && this.plan && !this.piloting) this.dismiss();
       else if (key === "Escape") this.select(null);
       else if (key === "C" && unit && this.kit.canCapture(unit)) this.capture();
       else if (key === "L" && unit && this.kit.loadable(unit)) this.carry("L", amountAsked());
@@ -681,11 +742,210 @@
       e.preventDefault();
     }
 
+    // The autopilot (autopilot.js): it suggests a turn's orders for the human
+    // to accept, plays one turn, or plays every turn until it is paused.
+
+    /** The orders the autopilot would give for the rest of this turn, from what the human sees. @returns {any[]} */
+    foresee() {
+      const view = Kit.View.fromState(this.world, v.engine.seek(v.steps), this.human);
+      return Pilot.plan(this.world, view, this.balked).steps;
+    }
+
+    /** Shows the orders the autopilot would give for the rest of this turn, or takes them off the map again. */
+    suggest() {
+      if (!this.myTurn()) return;
+      if (this.plan) return this.dismiss();
+      closeMenu();
+      const steps = this.foresee();
+      this.plan = steps.length ? steps : null;
+      this.sel = null;
+      this.problem = steps.length ? "" : "The autopilot has nothing to suggest this turn.";
+      this.update();
+      V.refreshHover();
+      V.draw();
+    }
+
+    /** Takes the autopilot's suggestion off the map. */
+    dismiss() {
+      this.plan = null;
+      this.render();
+      V.draw();
+    }
+
+    /** Gives the orders the autopilot suggested. The turn stays open. */
+    async accept() {
+      if (!this.myTurn() || !this.plan) return;
+      const how = await this.pilot(this.plan, false);
+      if (how === "over" || !this.myTurn()) return;
+      // Autoplay was started while the orders were being given.
+      if (this.auto) return void this.autoTurn();
+      if (how !== "changed") return;
+      // An order showed something the plan was made without, so the orders
+      // not yet given are dropped, and what is left of the turn is suggested afresh.
+      const steps = this.foresee();
+      this.plan = steps.length ? steps : null;
+      this.problem = "That showed something new. " + (steps.length ? "Here is a new suggestion for the rest." : "The autopilot suggests nothing more.");
+      this.update();
+      V.draw();
+    }
+
+    /**
+     * Gives a list of the autopilot's orders one by one, at the speed
+     * chosen. It stops after an order that didn't do what was foreseen, or
+     * that showed an enemy: the rest was planned without knowing.
+     * @param {any[]} steps @param {boolean} auto whether pausing the autopilot stops it: it is playing the turn, not giving orders the human accepted
+     * @returns {Promise<string>} "done" if every order was given, "changed" or "paused" if it stopped for that, "over" if the game ended or was closed
+     */
+    async pilot(steps, auto) {
+      const speed = pilotSpeed();
+      this.piloting = true;
+      this.sel = null;
+      this.problem = "";
+      this.plan = steps.slice();
+      closeMenu();
+      this.update();
+      let how = "done";
+      while (this.plan.length) {
+        const step = this.plan.shift();
+        const reply = this.send(step.line);
+        const last = reply[reply.length - 1] || "";
+        this.piloted++;
+        // An order that was refused isn't given again this turn.
+        if (last.startsWith("ERR")) this.balked.add(Pilot.subject(step.line));
+        // Only taking the last city of a player ends the game mid-turn.
+        const ended = last === "OK captured" && !!v.engine.seek(v.steps).outcome;
+        if (speed.order || ended) {
+          BitbathSounds.play(soundOf(step.op, last.split(/\s+/)));
+          V.animateTo(v.steps, V.STEP_MS, true);
+        }
+        if (ended) {
+          this.notePilot();
+          this.end();
+          this.finish();
+        } else if (speed.order) await sleep(speed.order);
+        if (this.over || this.closed) {
+          how = "over";
+          break;
+        }
+        if (!Pilot.asForeseen(step, last) || reply.length > 1) how = "changed";
+        else if (auto && !this.auto) how = "paused";
+        if (how !== "done") break;
+      }
+      // At full speed the orders play out on the map as one slide.
+      if (how !== "over" && !speed.order) {
+        const ms = V.animateTo(v.steps, speed.slide);
+        if (ms) await sleep(ms + 40);
+        if (this.closed) how = "over";
+      }
+      this.plan = null;
+      this.piloting = false;
+      if (how !== "over") {
+        this.update();
+        V.draw();
+      }
+      return how;
+    }
+
+    /**
+     * The autopilot plays the rest of this turn and ends it. It plans the
+     * turn and gives the orders, and plans again from wherever an order
+     * showed it something new. Paused on the way, it leaves the turn open.
+     */
+    async autoTurn() {
+      if (!this.myTurn() || !this.auto) return;
+      for (let again = 0; again < PILOT_PLANS; again++) {
+        const steps = this.foresee();
+        if (!steps.length) break;
+        const how = await this.pilot(steps, true);
+        if (how === "over") return;
+        if (how === "done" || how === "paused") break;
+      }
+      if (!this.auto || !this.myTurn()) return;
+      if (this.auto === "turn") this.auto = "";
+      this.endTurn();
+    }
+
+    /** The autopilot plays the rest of this turn and ends it. After the opponent's turn the game is the human's again. */
+    playTurn() {
+      if (!this.myTurn()) return;
+      this.auto = "turn";
+      this.autoTurn();
+    }
+
+    /** Starts the autopilot playing every turn, or pauses it. Paused, it stops after the order it is giving. */
+    toggleAuto() {
+      if (this.over || this.closed) return;
+      this.auto = this.auto ? "" : "run";
+      if (this.auto && this.myTurn()) this.autoTurn();
+      else this.render();
+    }
+
+    /** Says in the replay how many of the human's orders this turn were the autopilot's, as a debug line of the turn (SPEC §8). */
+    notePilot() {
+      if (!this.piloted || this.turn.player !== this.human) return;
+      (this.turn.debug = this.turn.debug || []).push("D TEXT The autopilot gave " + this.piloted + " of this turn's " + this.turn.orders.length + " orders.");
+      this.piloted = 0;
+    }
+
+    /**
+     * Over the units: the orders the autopilot suggests, or has still to
+     * give. A move is a dashed arrow, an attack a line to a ring around its
+     * target, and anything else its letter at the top of its hex: C for a
+     * capture, L and U for a wagon's load and unload, and + with a unit type
+     * for a build.
+     * @param {CanvasRenderingContext2D} ctx
+     */
+    drawPlan(ctx) {
+      if (this.over || !this.plan || !this.plan.length) return;
+      const s = v.geo.size;
+      /** The letters to write on each hex, by hex index. @type {Map<number, string[]>} */
+      const tags = new Map();
+      // Everything is drawn twice: dark and a little wider, then in the autopilot's color on top, so it shows on any terrain.
+      const passes = [["rgba(0,0,0,.55)", Math.max(4, s * 0.2)], [PILOT_COLOR, Math.max(2, s * 0.11)]];
+      ctx.save();
+      ctx.lineCap = ctx.lineJoin = "round";
+      for (const [color, width] of passes) {
+        ctx.strokeStyle = ctx.fillStyle = /** @type {string} */ (color);
+        ctx.lineWidth = /** @type {number} */ (width);
+        for (const step of this.plan) {
+          const pts = V.centers(step.hexes);
+          if (step.op === "M" && pts.length > 1) {
+            ctx.setLineDash([s * 0.22, s * 0.26]);
+            V.polyline(ctx, pts);
+            ctx.setLineDash([]);
+            V.arrow(ctx, pts.slice(-2), s * 0.5);
+          } else if (step.op === "A" && pts.length === 2) {
+            V.polyline(ctx, pts);
+            V.hexPath(ctx, pts[1][0], pts[1][1], s * 0.84);
+            ctx.stroke();
+          } else if (pts.length && color === PILOT_COLOR) {
+            const i = this.world.index(step.hexes[0]);
+            const tag = step.op === "B" ? "+" + step.type : step.op;
+            const list = tags.get(i) || [];
+            if (!list.includes(tag)) tags.set(i, list.concat([tag]));
+          }
+        }
+      }
+      ctx.font = "700 " + Math.max(10, Math.round(s * 0.5)) + "px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.lineWidth = Math.max(3, s * 0.14);
+      ctx.strokeStyle = "rgba(0,0,0,.7)";
+      ctx.fillStyle = PILOT_COLOR;
+      for (const [i, list] of tags) {
+        const [x, y] = V.center(...this.world.hex(i));
+        ctx.strokeText(list.join(" "), x, y - s * 0.62);
+        ctx.fillText(list.join(" "), x, y - s * 0.62);
+      }
+      ctx.restore();
+    }
+
     // What the viewer asks for.
 
     /** Another game or a replay is taking this one's place. */
     close() {
       this.closed = true;
+      this.auto = "";
       if (this.bot.stop) this.bot.stop();
       closeMenu();
       $("forecast").hidden = true;
@@ -1095,6 +1355,7 @@
       this.showForecast();
       this.drawBuildBadges(ctx);
       this.drawSupply(ctx);
+      this.drawPlan(ctx);
       if (this.over || !this.sel) return;
       const s = v.geo.size;
       const unit = this.unit();
@@ -1142,11 +1403,20 @@
       const result = v.replay.result;
       let status = this.botName + " is moving…";
       if (this.over && result) status = !result.winner ? "Draw" : (result.winner === this.human ? "You won by " : "You lost by ") + result.reason;
+      else if (this.piloting) status = this.auto ? "The autopilot is playing your turn…" : "The autopilot is giving the orders…";
       else if (mine) status = "Your turn · round " + v.state.round + " of " + this.world.c.round_limit;
       $("play-status").textContent = status;
+      // The autopilot's controls. Its last button pauses it for as long as it is playing.
+      $("pilot").hidden = this.over;
+      $("pilot-suggest").textContent = this.plan && mine ? "Hide" : "Suggest";
+      $("pilot-suggest").disabled = $("pilot-turn").disabled = !mine;
+      $("pilot-accept").disabled = !mine || !this.plan;
+      $("pilot-run").textContent = this.auto ? "Pause" : "Autoplay";
+      $("pilot-run").classList.toggle("primary", !!this.auto);
       let note = "";
       if (this.over) note = (this.failNote ? this.failNote + " " : "") + "Step through the game below, or save it as a replay.";
       else if (this.problem) note = this.problem;
+      else if (mine && this.plan) note = "The autopilot suggests " + planWords(this.plan) + ".";
       else if (mine) note = this.ready.length ? this.ready.length + (this.ready.length === 1 ? " unit has" : " units have") + " something left to do." : "No unit has anything left to do.";
       $("play-note").textContent = $("play-note").title = note;
       $("play-note").classList.toggle("warn", !this.over && !!this.problem);
@@ -1819,6 +2089,24 @@
   };
   $("end-turn").onclick = () => current && current.endTurn();
   $("next-unit").onclick = () => current && current.nextUnit();
+  $("pilot-suggest").onclick = () => current && current.suggest();
+  $("pilot-accept").onclick = () => current && current.accept();
+  $("pilot-turn").onclick = () => current && current.playTurn();
+  $("pilot-run").onclick = () => current && current.toggleAuto();
+  // The autopilot's speed is kept in this browser, as the pieces and the volume are.
+  try {
+    const speed = localStorage.getItem("bitbath.autopilot");
+    if (speed && PILOT_SPEEDS[speed]) $("pilot-speed").value = speed;
+  } catch (e) {
+    // A browser that keeps nothing uses the menu's own choice.
+  }
+  $("pilot-speed").onchange = () => {
+    try {
+      localStorage.setItem("bitbath.autopilot", $("pilot-speed").value);
+    } catch (e) {
+      // It lasts as long as the page, then.
+    }
+  };
   $("save-replay").onclick = () => {
     if (!current) return;
     const a = document.createElement("a");

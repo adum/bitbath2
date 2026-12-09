@@ -61,6 +61,15 @@ You see the game through your own fog of war:
 
 **Settings**, at the top right, picks how units are drawn: a symbol for each kind (a sword for infantry, pikes, a horse's head, a bow, an eye for the scout), or its letter. It also has the volume of the sound effects: short, quiet sounds for moves, fights, captures, builds, and the turn changing hands, in a game you play. At 0 they are off. Both choices are kept in the browser.
 
+The **Autopilot** row under the game's buttons lets a simple bot play your side, for finishing a game that is already won:
+
+- **Suggest** (**H**) draws the orders it would give for the rest of this turn, without giving them: a dashed arrow for a move, a line to a ring for an attack, and a letter over the hex for anything else (**C** capture, **L** and **U** for a wagon, **+I** for a build). **Accept** (**Y**) gives them and leaves the turn open. **Esc**, or any order of your own, takes the suggestion away.
+- **Play turn** has it play the rest of this turn and end it. After the opponent's turn the game is yours again.
+- **Autoplay** has it play every turn until you press **Pause** (or **Space**). It stops after the order it is giving, and the turn stays open.
+- The menu beside them sets how fast it plays. **Fast** gives a turn's orders at once. The choice is kept in the browser.
+
+The bot is [web/autopilot.js](web/autopilot.js). It is plain JavaScript, so it loads with the page and plans a turn in a few milliseconds. Its `TUNE` table at the top holds what there is to adjust, and the steps of a turn are one method each. It plans against a copy of what you see, so an order that turns up a hidden enemy makes it plan the rest again. A replay says how many of each turn's orders were the autopilot's.
+
 A unit that is dug in carries a white block on its top edge for each fortification level, yours and the opponent's alike, in games and in replays.
 
 The maps marked **ships and food** play the strategic ruleset ([STRATEGIC.md](STRATEGIC.md)): bread in place of gold, sites, wagons, rations, and ships. Islets is the small one to learn on, the islands map at 24 × 18 ([configs/islets.toml](configs/islets.toml)), Islands is [configs/islands.toml](configs/islands.toml), Seas is a mid-sized map of land and sea, and Strategic is [configs/strategic.toml](configs/strategic.toml) in full. The built-in opponent for them is Naval, which is [bots/naval_bot.py](bots/naval_bot.py) in a browser worker; the bots on disk are offered too. What these rules add to the controls:
@@ -355,4 +364,7 @@ cargo test --workspace
 python kits/python/test_bitbath.py
 python -m unittest bench.test_bench
 python tests/test_bot_index.py
+node --test tests/autopilot.test.cjs
 ```
+
+The last plays the Play page's autopilot through whole games, and needs the web engine built (`python scripts/build_web.py`). Node 16 needs `--experimental-wasm-reftypes` as well.

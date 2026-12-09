@@ -49,6 +49,18 @@
         <button id="save-replay" title="Download this game as a replay file">Save replay</button>
         <button id="play-again">New game</button>
       </div>
+      <div id="pilot">
+        <span id="pilot-name" title="A simple bot that can play your side: autopilot.js">Autopilot</span>
+        <button id="pilot-suggest" title="Show the orders the autopilot would give this turn, without giving them (H)">Suggest</button>
+        <button id="pilot-accept" title="Give the orders shown. Your turn stays open (Y)">Accept</button>
+        <button id="pilot-turn" title="The autopilot plays the rest of this turn and ends it">Play turn</button>
+        <button id="pilot-run" title="The autopilot plays every turn until you pause it (Space pauses)">Autoplay</button>
+        <select id="pilot-speed" title="How fast the autopilot plays" aria-label="Autopilot speed">
+          <option value="slow">Slow</option>
+          <option value="normal" selected>Normal</option>
+          <option value="fast">Fast</option>
+        </select>
+      </div>
       <div id="selection"></div>
       <div id="play-last">
         <h2>Opponent's last turn</h2>
@@ -73,6 +85,7 @@
   <div id="live-help">
     Click a unit, then a hex inside the line to move or a ringed enemy to attack. Right-click moves onto your own units.
     <kbd>C</kbd> captures, <kbd>N</kbd> picks the next unit, <kbd>Esc</kbd> deselects, and <kbd>E</kbd> ends your turn. Scroll to zoom, drag to pan.
+    <kbd>H</kbd> shows what the autopilot would do, <kbd>Y</kbd> accepts it, and <kbd>Space</kbd> pauses it.
   </div>
   <div id="army-legend" hidden></div>
   <div id="chart-box" hidden>
@@ -165,6 +178,7 @@
 <script src="reference-opponent.js"></script>
 <script src="bot-index.js"></script>
 <script src="bots.js"></script>
+<script src="autopilot.js"></script>
 <script src="pieces.js"></script>
 <script src="sounds.js"></script>
 <script src="viewer.js"></script>

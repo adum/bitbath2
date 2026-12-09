@@ -252,6 +252,11 @@ body { margin: 0; }
   #play-note { color: var(--muted); font-size: 13px; height: 1.4em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #play-note.warn { color: var(--p1); }
   #play-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+  /* The autopilot's controls: a row of its own under the game's buttons. */
+  #pilot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; }
+  #pilot[hidden] { display: none; }
+  #pilot-name { color: var(--muted); font-size: 13px; margin-right: 2px; }
+  #pilot button, #pilot select { font-size: 13px; padding: 3px 8px; }
   /* What is on the hex picked, as a card: the place, the units, what the
      picked unit can do, and what the city builds. It is as tall as what it
      holds, and never shorter than its empty state, so a pick of one unit
