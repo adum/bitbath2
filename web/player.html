@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101413"><title>Player profile | Bitbath</title>
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="home.css"><link rel="stylesheet" href="account.css"><link rel="stylesheet" href="player.css">
+</head>
+<body>
+<header class="site-header"><div class="site-width nav-inner">
+  <a class="brand" href="/" aria-label="Bitbath home"><img src="mark.svg" width="26" height="26" alt="">Bitbath</a>
+  <nav aria-label="Main navigation"><a href="/">Leaderboard</a><a href="humans.html">Humans</a><a href="play.html">Play</a></nav>
+  <button type="button" data-account>Log in</button>
+</div></header>
+<main class="profile site-width">
+  <div class="profile-head"><h1 id="name">Player profile</h1><a class="play-map" href="play.html" id="new-match" hidden>New game</a></div>
+  <p id="status" role="status">Loading profile…</p>
+  <div id="details" hidden>
+    <dl class="profile-stats">
+      <div><dt>Record <small>W–D–L</small></dt><dd id="record"></dd><small id="record-games"></small></div>
+      <div><dt>Islets Elo</dt><dd id="islets"></dd><small id="islets-games"></small></div>
+      <div><dt>Micro Elo</dt><dd id="micro"></dd><small id="micro-games"></small></div>
+    </dl>
+    <section aria-labelledby="active-title"><h2 id="active-title">In progress</h2><div id="active"></div></section>
+    <section aria-labelledby="finished-title"><h2 id="finished-title">Recent results</h2><div id="finished"></div></section>
+  </div>
+  <section id="account-settings" hidden aria-labelledby="account-heading">
+    <h2 id="account-heading">Your account</h2>
+    <p id="email"></p>
+    <div class="account-key">
+      <button type="button" id="reveal" aria-controls="player-key" aria-expanded="false">Reveal API key</button>
+      <button type="button" id="copy" hidden>Copy key</button><a href="api-docs.html">API docs</a>
+      <input id="player-key" aria-label="Your API key" readonly spellcheck="false" hidden>
+    </div>
+    <button type="button" id="logout">Log out</button><span id="account-status" role="status"></span>
+  </section>
+</main>
+<script src="account.js"></script><script src="recording.js"></script><script src="player.js"></script>
+</body></html>

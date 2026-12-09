@@ -42,11 +42,11 @@ def main():
         dist = Path(ROOT, "dist")
         destination = dist / "client"
         destination.mkdir(parents=True, exist_ok=True)
-        for name in ("index.html", "humans.html", "play.html", "arena.css", "home.css", "mark.svg", "micro-map.svg",
-                     "standings.js", "home.js", "bitbath_wasm.js", "engine.js", "kit.js", "bot-index.js", "bots.js", "autopilot.js",
+        for name in ("index.html", "humans.html", "play.html", "api-docs.html", "api-docs.css", "arena.css", "home.css", "mark.svg", "micro-map.svg", "islets-map.png",
+                     "standings.js", "islets-standings.js", "ranked-maps.js", "home.js", "bitbath_wasm.js", "engine.js", "kit.js", "bot-index.js", "bots.js", "autopilot.js",
                      "reference-bots.zip", "reference-worker.js", "reference-opponent.js", "astra.js", "astra.wasm",
                      "pieces.js", "sounds.js", "viewer.js", "play.js",
-                     "recording.js", "scoreboard.js", "scoreboard-position.js"):
+                     "account.js", "account.css", "player.html", "player.css", "player.js", "recording.js", "scoreboard.js", "scoreboard-position.js"):
             shutil.copyfile(os.path.join(ROOT, "web", name), os.path.join(destination, name))
             # Remove flat copies produced by the previous static build.
             (dist / name).unlink(missing_ok=True)
@@ -62,7 +62,8 @@ def main():
         metadata = dist / ".openai"
         server.mkdir(exist_ok=True)
         metadata.mkdir(exist_ok=True)
-        shutil.copyfile(Path(ROOT, "site/worker.mjs"), server / "index.js")
+        subprocess.run([*cmd, "--features", "server"], cwd=ROOT, check=True)
+        subprocess.run(["node", str(Path(ROOT, "site/build-worker.mjs"))], cwd=ROOT, check=True)
         config = json.loads(Path(ROOT, "site/wrangler.json").read_text(encoding="utf8"))
         config["main"] = "index.js"
         config["assets"]["directory"] = "../client"

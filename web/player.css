@@ -1,0 +1,18 @@
+.profile { padding-block: 22px 40px; }
+.profile-head { display: flex; gap: 1rem; align-items: center; justify-content: space-between; }
+.profile h1, .profile h2 { font: 650 1.3rem/1.35 var(--display); margin: 0; overflow-wrap: anywhere; }
+.profile h2 { margin: 20px 0 8px; font-size: 1.05rem; }
+.profile-stats { display: flex; flex-wrap: wrap; gap: 12px 32px; border-block: 1px solid var(--line); padding: 12px 0; margin: 14px 0; }
+.profile-stats dt { font-size: .88rem; }
+.profile-stats dd { font: 600 1.18rem/1.6 var(--mono); margin: 0; }
+.profile small, .profile .muted, #email { color: var(--soft); }
+.profile .human-table { min-width: 530px; }
+.profile .human-table th, .profile .human-table td { white-space: nowrap; }
+.profile td small { display: block; }
+.profile a.resume { color: var(--flame); font-weight: 600; }
+.profile button { cursor: pointer; }
+.profile .more, #logout { padding: 4px 0; margin-top: 6px; font: inherit; color: var(--soft); background: none; border: 0; text-decoration: underline; text-underline-offset: 3px; }
+.profile .muted, #email { margin: 5px 0; font-size: .9rem; }
+#account-settings { border-top: 1px solid var(--line); margin-top: 20px; }
+#account-status { margin-inline-start: 12px; }
+.profile .account-key { max-width: 48rem; }

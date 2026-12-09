@@ -131,3 +131,5 @@ class BitbathEngine {
     return this.out().split("\n");
   }
 }
+
+if (typeof module !== "undefined") module.exports = BitbathEngine;

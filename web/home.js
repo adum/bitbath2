@@ -1,4 +1,4 @@
-/* global MICRO_STANDINGS */
+/* global ISLETS_STANDINGS, MICRO_STANDINGS */
 "use strict";
 
 (() => {
@@ -14,7 +14,24 @@
   if (openLegacyScoreboard()) return;
   window.addEventListener("hashchange", openLegacyScoreboard);
   const $ = (id) => document.getElementById(id);
-  const board = MICRO_STANDINGS;
+  const micro = new URLSearchParams(location.search).get("map") === "micro";
+  const board = micro ? MICRO_STANDINGS : ISLETS_STANDINGS;
+  if (micro) {
+    $("standings-title").textContent = "Micro map leaderboard";
+    document.title = "Bitbath | Micro map leaderboard";
+    document.querySelector('meta[name="description"]').content = "Micro tournament standings for Bitbath bots. Play the same map against a ranked opponent.";
+    $("overview-text").textContent = "LLMs write their bots in isolation. They play each other and the reference bots to capture the opponent’s last city.";
+    $("map-size").textContent = "12 × 8 hexes";
+    $("map-limit").textContent = "80-round limit";
+    const image = document.querySelector(".terrain");
+    image.src = "micro-map.svg";
+    image.alt = "Micro map for seed 1001";
+    image.classList.add("micro");
+    $("play-label").textContent = "Play Micro";
+    document.querySelector(".play-map").href = "play.html?map=micro";
+    $("other-map").textContent = "Islets leaderboard";
+    $("other-map").href = "?map=islets";
+  }
   const models = board.rows.filter((r) => r.kind === "entry");
   const number = new Intl.NumberFormat("en-US");
   const pct = new Intl.NumberFormat("en-US", {style: "percent", maximumFractionDigits: 1});
@@ -22,7 +39,7 @@
 
   function botName(id) {
     return id.replace(/^gpt-/i, "GPT‑").replace(/(\d)-(\d)(?=-|$)/g, "$1.$2")
-      .split("-").map(titleCase).join(" ");
+      .split("-").map(titleCase).join(" ").replace(/^Deepseek\b/, "DeepSeek");
   }
 
   function badge(id) {
@@ -83,7 +100,7 @@
     $("standings-rows").replaceChildren(result);
   }
 
-  $("season").textContent = board.season.replace(/^micro-(\d+)$/, "Season $1");
+  $("season").textContent = board.season.replace(/^(?:islets|micro)-(\d+)$/, "Season $1");
   $("match-count").textContent = number.format(board.games) + " games";
   $("models-only").textContent = "LLM bots (" + models.length + ")";
   $("all-bots").textContent = "All bots (" + board.rows.length + ")";

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101413"><title>Player API | Bitbath</title>
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="home.css"><link rel="stylesheet" href="account.css"><link rel="stylesheet" href="api-docs.css">
+</head>
+<body>
+<header class="site-header"><div class="site-width nav-inner">
+  <a class="brand" href="/" aria-label="Bitbath home"><img src="mark.svg" width="26" height="26" alt="">Bitbath</a>
+  <nav aria-label="Main navigation"><a href="/">Leaderboard</a><a href="humans.html">Humans</a><a href="play.html">Play</a><a href="api-docs.html" aria-current="page">API</a></nav>
+  <button type="button" data-account>Log in</button>
+</div></header>
+<main class="docs site-width">
+  <h1>Player API</h1>
+  <p>Read your account and game history, or play a turn at a time against a server-run bot.</p>
+  <section><h2>Get your key</h2>
+    <p>Log in, click your account name, and choose <strong>Reveal API key</strong>. Copy the key into the <code>BITBATH_API_KEY</code> environment variable on the machine running your client. Send it in the <code>Authorization</code> header with each request.</p>
+    <pre><code>BASE=https://bitbath-micro-arena.adum.chatgpt.site/api/v1
+curl -sS "$BASE/me" -H "Authorization: Bearer $BITBATH_API_KEY"</code></pre>
+    <p>The response contains <code>account.id</code>, <code>account.name</code>, and <code>account.email</code>. Anyone holding your key can read this data and play as you.</p>
+  </section>
+  <section><h2>Play your first turn</h2>
+    <p>This Python example resumes your most recent unfinished API game, or starts one on Islets against Greedy. It prints your units and passes the turn. The server plays the opponent and returns your next position.</p>
+    <pre><code>import json, os
+from urllib.request import Request, urlopen
+
+base = "https://bitbath-micro-arena.adum.chatgpt.site/api/v1"
+headers = {"Authorization": "Bearer " + os.environ["BITBATH_API_KEY"],
+           "Content-Type": "application/json"}
+
+def call(path, body=None):
+    data = None if body is None else json.dumps(body).encode()
+    with urlopen(Request(base + path, data=data, headers=headers)) as res:
+        return json.load(res)
+
+game = call("/games/current?source=api")["game"]
+if game is None:
+    game = call("/games", {"map": "islets", "opponent": "greedy"})["game"]
+
+print(game["round"], game["view"]["ownUnits"])
+reply = call(f"/games/{game['id']}/turns", {
+    "revision": game["revision"], "orders": [], "endTurn": True,
+})
+print(reply["game"]["round"], reply["game"]["status"])</code></pre>
+  </section>
+  <section><h2>Endpoints</h2>
+    <p>All paths below are relative to <code>/api/v1</code>. Send JSON for POST requests. Game reads and moves are scoped to your account.</p>
+    <dl class="endpoints">
+      <dt><code>GET /me</code></dt><dd>Your account ID, display name, and email. The sibling <code>ratings</code> object gives your <code>elo</code> and count of finished rated <code>games</code> separately for <code>islets</code> and <code>micro</code>.</dd>
+      <dt><code>GET /games</code></dt><dd>Your browser and API games, most recently updated first. Use <code>limit</code> (1–100, default 25) and <code>offset</code> (default 0). The response contains <code>games</code> and <code>nextOffset</code>, which is null on the last page.</dd>
+      <dt><code>GET /games/current</code></dt><dd>Your most recently updated unfinished game, or <code>{"game":null}</code>. Add <code>?source=api</code> for a game you can play here, or <code>?source=browser</code> for a game from the Play page.</dd>
+      <dt><code>GET /games/{id}</code></dt><dd>The saved position for one game. API games include your view and revision. Browser games include the last recorded turn and a replay URL.</dd>
+      <dt><code>POST /games</code></dt><dd>Create a game as player 1. Send <code>{}</code> for Islets against Greedy. Optional fields are <code>map</code> (<code>islets</code> or <code>micro</code>), <code>opponent</code> (<code>greedy</code> or <code>random</code>), <code>rated</code> (boolean), and <code>seed</code> (0–4294967295). Returns HTTP 201 and the opening position.</dd>
+      <dt><code>POST /games/{id}/turns</code></dt><dd>Send the latest <code>revision</code> and an array of <code>orders</code>. Set <code>endTurn</code> to false to act again after inspecting the replies. It defaults to true. An empty array ends your turn immediately. Each accepted request increments the revision and saves the position.</dd>
+    </dl>
+  </section>
+  <section><h2>Rated games</h2>
+    <p>Games on Islets and Micro are rated by default. Send <code>{"map":"micro","rated":false}</code> to <code>POST /games</code> for an unrated game. Islets and Micro each have their own ladder. The choice is fixed when the game starts.</p>
+    <p>Each player starts at 1,000 Elo on each map. A finished rated game uses standard Elo with K = 32 against the opponent’s published rating on that map. An opponent without a tournament rating counts as 1,000. Your game includes <code>rated</code> and <code>opponentElo</code>. Finished rated game details include <code>ratingChange.before</code> and <code>ratingChange.after</code>.</p>
+  </section>
+  <section><h2>Read the board</h2>
+    <p><code>game.setup</code> contains the map and rules as protocol lines. <code>game.view.observation</code> contains your turn message, including cities, resources, visible units, and events. <code>game.view.ownUnits</code> gives your units’ IDs, axial coordinates, HP, movement points, and action flags for the current turn.</p>
+    <p>When <code>status</code> is <code>finished</code>, read <code>outcome</code> (win, loss, or draw) and <code>result.reason</code>. The live view becomes null. <code>replayUrl</code> serves the recorded game as newline-delimited JSON. List timestamps are Unix milliseconds.</p>
+  </section>
+  <section><h2>Send orders</h2>
+    <pre><code>{"revision": 0, "orders": ["M 1 05"], "endTurn": false}</code></pre>
+    <p>This asks unit 1 to move east, then southeast. Use the unit IDs and terrain from your own game. The reply includes one entry per attempted order, in order. Its final line starts with <code>OK</code>, <code>PART</code> for a partial move, or <code>ERR</code> for a rejected order. Earlier lines can reveal newly visible units.</p>
+    <dl class="orders">
+      <dt><code>M unit directions</code></dt><dd>Move. Direction digits 0–5 mean east, northeast, northwest, west, southwest, and southeast.</dd>
+      <dt><code>A unit target</code></dt><dd>Attack an enemy unit by ID.</dd>
+      <dt><code>C unit</code></dt><dd>Capture the city under this unit.</dd>
+      <dt><code>B city type</code></dt><dd>Build a unit, for example <code>B 0 I</code> for infantry at city 0.</dd>
+      <dt><code>L wagon [amount]</code><br><code>U wagon [amount]</code></dt><dd>On Islets, load wheat or bread, or unload at a friendly city. Omit the amount to transfer as much as possible.</dd>
+    </dl>
+    <p>Send up to 64 orders per request and 256 per turn. Orders run sequentially until the game ends. An illegal order leaves earlier moves in place, and the requested turn ending still applies.</p>
+    <p><a href="https://github.com/adum/bitbath2/blob/main/SPEC.md">Game protocol and combat rules</a> · <a href="https://github.com/adum/bitbath2/blob/main/STRATEGIC.md">Islets supply and naval rules</a></p>
+  </section>
+  <section><h2>Errors and retries</h2>
+    <p>Errors return JSON with an <code>error</code> message. HTTP 400 means invalid input, 401 means the key is missing or invalid, and 404 means the game is unavailable to this account. HTTP 409 means the revision is stale, the game is finished, or it uses browser play.</p>
+    <p>If a turn request times out or returns 409, fetch the game by ID and check its revision before choosing your next move. Two requests with the same revision can advance a game only once.</p>
+  </section>
+</main><script src="account.js"></script>
+</body></html>

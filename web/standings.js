@@ -178,3 +178,4 @@ const MICRO_STANDINGS = {
     }
   ]
 };
+if (typeof module !== "undefined") module.exports = MICRO_STANDINGS;

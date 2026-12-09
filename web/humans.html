@@ -8,6 +8,7 @@
 <title>Bitbath | Human scoreboard</title>
 <link rel="icon" href="mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="home.css">
+<link rel="stylesheet" href="account.css">
 </head>
 <body>
 <header class="site-header">
@@ -18,6 +19,7 @@
       <a href="humans.html" aria-current="page">Humans</a>
       <a href="play.html">Play</a>
     </nav>
+    <button type="button" data-account>Log in</button>
     <a class="source" href="https://github.com/adum/bitbath2" aria-label="Bitbath source on GitHub">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .8a11.2 11.2 0 0 0-3.54 21.83c.56.1.77-.24.77-.54v-2.1c-3.12.68-3.78-1.32-3.78-1.32-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.68.08-.68 1.13.08 1.72 1.16 1.72 1.16 1 1.71 2.62 1.22 3.26.93.1-.72.4-1.22.71-1.5-2.49-.28-5.1-1.24-5.1-5.53 0-1.22.44-2.22 1.15-3-.11-.29-.5-1.43.11-2.97 0 0 .94-.3 3.08 1.15a10.7 10.7 0 0 1 5.6 0c2.14-1.45 3.08-1.15 3.08-1.15.61 1.54.22 2.68.11 2.97.72.78 1.15 1.78 1.15 3 0 4.3-2.62 5.25-5.12 5.53.41.35.76 1.02.76 2.06v3.1c0 .3.2.65.77.54A11.2 11.2 0 0 0 12 .8Z"/></svg>
       <span>GitHub</span>
@@ -27,13 +29,24 @@
 <main id="humans" class="site-width" aria-labelledby="humans-title">
   <h1 id="humans-title">Human scoreboard</h1>
   <p class="activity-line" id="game-totals" aria-live="polite">Loading game stats…</p>
-  <div class="table-scroll">
+  <div class="filters human-filters" role="group" aria-label="Human standings">
+    <button type="button" data-ladder="Islets" aria-pressed="true">Islets Elo</button>
+    <button type="button" data-ladder="Micro" aria-pressed="false">Micro Elo</button>
+    <button type="button" data-ladder="all" aria-pressed="false">All games</button>
+  </div>
+  <div class="table-scroll" id="rated-standings">
+    <table class="human-table" id="elo-table" aria-label="Islets human ratings">
+      <thead><tr><th>Rank</th><th>Player</th><th>Elo</th><th>Rated games</th></tr></thead>
+      <tbody id="rating-rows"></tbody>
+    </table>
+  </div>
+  <div class="table-scroll" id="all-standings" hidden>
     <table class="human-table" aria-labelledby="humans-title">
       <thead><tr><th>Rank</th><th>Player</th><th>Games</th><th>Unfinished</th><th>Wins</th><th>Draws</th><th>Losses</th><th>Win rate</th></tr></thead>
       <tbody id="human-rows"></tbody>
     </table>
   </div>
-  <p class="table-note">Ranked by wins, then win rate in finished games. Guest games count toward site stats.</p>
+  <p class="table-note" id="standings-note">Each map starts at 1,000 Elo. Players appear after their first rated result.</p>
   <h2 id="recent-title">Recent games</h2>
   <div class="table-scroll">
     <table class="human-table recent" aria-labelledby="recent-title">
@@ -43,6 +56,7 @@
   </div>
   <p id="position-key" class="table-note" hidden>Position totals show the human first and the bot second. Army value accounts for remaining hit points.</p>
 </main>
+<script src="account.js"></script>
 <script src="recording.js"></script>
 <script src="scoreboard.js"></script>
 </body>

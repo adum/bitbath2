@@ -3,7 +3,7 @@
 // (bots.js). The game runs in the viewer's engine and is shown by the viewer
 // (viewer.js) as a replay that grows, through the human's fog of war. This
 // file runs the turns, and turns clicks and keys into the human's orders.
-/* global BitbathKit, BitbathBots, BitbathPieces, BitbathSounds, GameRecording */
+/* global BitbathEngine, BitbathKit, BitbathBots, BitbathPieces, BitbathSounds, GameRecording, PlayerAccount, ISLETS_STANDINGS, RankedMaps */
 "use strict";
 
 (function () {
@@ -49,15 +49,15 @@
    * configs/islands.toml, and Strategic is configs/strategic.toml.
    */
   const MAPS = [
-    { id: "micro", name: "Micro", about: "12 × 8 hexes, 2 neutral cities, 80 rounds: a quick skirmish.", config: "map_width = 12\nmap_height = 8\nneutral_cities = 2\nround_limit = 80" },
-    { id: "small", name: "Small", about: "20 × 14 hexes, 4 neutral cities, 80 rounds.", config: "map_width = 20\nmap_height = 14\nneutral_cities = 4\nround_limit = 80" },
-    { id: "medium", name: "Medium", about: "28 × 20 hexes, 6 neutral cities, 120 rounds.", config: "map_width = 28\nmap_height = 20\nneutral_cities = 6\nround_limit = 120" },
-    { id: "standard", name: "Standard", about: "40 × 30 hexes, 10 neutral cities, 200 rounds: what bots play, and a lot to run by hand.", config: "" },
     {
       id: "islets", name: "Islets", label: "Islets · ships and food", rules: "strategic",
       about: "The strategic rules on 24 × 18 hexes: bread instead of gold, wagons, rations, and ships. Each side has a home island with a port to take, and the richest sites are on the island between. 300 rounds.",
       config: strategic('map_layout = "islands"\nmap_width = 24\nmap_height = 18\nneutral_cities = 2\nsites = 4\nround_limit = 300\ntime_increment_ms = 1000\nsite_output_min = 10\nsite_output_max = 50\nsite_cap_min = 200\nsite_cap_max = 1500\nration_cost = 2\ncapture_points = 250\nunit.K.cost = 150\nunit.T.move = 5'),
     },
+    { id: "micro", name: "Micro", about: "12 × 8 hexes, 2 neutral cities, 80 rounds: a quick skirmish.", config: "map_width = 12\nmap_height = 8\nneutral_cities = 2\nround_limit = 80" },
+    { id: "small", name: "Small", about: "20 × 14 hexes, 4 neutral cities, 80 rounds.", config: "map_width = 20\nmap_height = 14\nneutral_cities = 4\nround_limit = 80" },
+    { id: "medium", name: "Medium", about: "28 × 20 hexes, 6 neutral cities, 120 rounds.", config: "map_width = 28\nmap_height = 20\nneutral_cities = 6\nround_limit = 120" },
+    { id: "standard", name: "Standard", about: "40 × 30 hexes, 10 neutral cities, 200 rounds: what bots play, and a lot to run by hand.", config: "" },
     {
       id: "islands", name: "Islands", label: "Islands · ships and food", rules: "strategic",
       about: "The same islands at 40 × 30 hexes, with longer coasts and more sea to cross. 500 rounds.",
@@ -339,6 +339,11 @@
       const turn = this.turn;
       const stats = this.stats[turn.player - 1];
       turn.used_ms = Math.round(performance.now() - this.turnStart);
+      turn.ended = true;
+      if (turn.player !== this.human) {
+        if (this.bot.random?.state) turn.botMemory = this.bot.random.state();
+        else if (Number.isInteger(this.bot.builds)) turn.botMemory = this.bot.builds;
+      }
       stats.turns++;
       stats.think_ms += turn.used_ms;
       stats.max_think_ms = Math.max(stats.max_think_ms, turn.used_ms);
@@ -346,7 +351,7 @@
       return v.engine.end();
     }
 
-    async botTurn() {
+    async botTurn(resuming = false) {
       this.busy = true;
       this.sel = null;
       this.problem = "";
@@ -357,7 +362,7 @@
         this.hps.set(u.id, u.hp);
         if (u.carrier) this.carriers.set(u.id, u.carrier);
       }
-      const lines = this.begin(3 - this.human, this.bot.clock);
+      const lines = resuming ? v.engine.turnMessage(this.turn.time_ms, this.turn.bank_ms) : this.begin(3 - this.human, this.bot.clock);
       const turn = this.turn;
       let over = false;
       /** @type {any} */ let failure = null;
@@ -949,7 +954,7 @@
       if (this.bot.stop) this.bot.stop();
       closeMenu();
       $("forecast").hidden = true;
-      if (current === this) current = null;
+      if (current === this) { current = null; $("rating-result").textContent = ""; }
     }
 
     /** The state shown has changed: works out again what the human can do, and shows it. */
@@ -1696,22 +1701,174 @@
 
   // Starting a game.
 
+  // The API remains the referee for its games. Apply only the steps the server
+  // accepted, so a browser and an API client can alternate on the same board.
+  class ServerGame extends Game {
+    async submit(orders, endTurn) {
+      if (!this.myTurn()) return;
+      this.busy = true;
+      this.update();
+      try {
+        const response = await fetch("/api/games/" + this.recording.id + "/turns", {
+          method: "POST", headers: { Authorization: "Bearer " + PlayerAccount.session.token, "Content-Type": "application/json" },
+          body: JSON.stringify({ revision: this.revision, orders, endTurn }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error);
+        if (this.closed) return;
+        for (const {seq, turn} of data.turns) {
+          if (seq === v.replay.turns.length + 1) V.append("T " + turn.player, { ...turn, orders: [] });
+          const local = v.replay.turns[seq - 1];
+          for (const order of turn.orders.slice(local.orders.length)) V.append("O " + order);
+          Object.assign(local, turn);
+        }
+        this.revision = data.game.revision;
+        this.turn = v.replay.turns.at(-1);
+        this.problem = data.replies.map(r => r.reply.at(-1)).filter(r => /^ERR|^PART/.test(r)).join(" ");
+        if (data.game.result) {
+          v.engine.end();
+          V.finishLive(data.game.result);
+          const change = data.game.ratingChange;
+          if (change) $("rating-result").textContent = data.game.map + " Elo " + change.before + " → " + change.after;
+        } else {
+          this.busy = false;
+          V.setPos(v.steps);
+        }
+        return data.replies;
+      } catch (error) {
+        if (this.closed) return;
+        this.problem = (error.message || "Could not confirm the move.") + " Reload to continue from the saved board.";
+        this.update();
+      }
+    }
+    order(line) { closeMenu(); return this.submit([line], false); }
+    endTurn() { return this.submit([], true); }
+    async advance(unit, plan) {
+      const dirs = this.reach.get(this.world.index(plan.from));
+      if (dirs === undefined) return;
+      const replies = await this.order("M " + unit.id + " " + dirs);
+      const last = replies?.[0]?.reply.at(-1)?.split(/\s+/);
+      if (last?.[0] === "OK" && +last[1] === plan.from[0] && +last[2] === plan.from[1])
+        return this.order("A " + unit.id + " " + plan.t.id);
+    }
+  }
+
+  async function resume(id) {
+    await PlayerAccount.ready;
+    const session = await PlayerAccount.requireUser();
+    await GameRecording.drain(id);
+    const response = await fetch("/api/games/" + encodeURIComponent(id) + "/resume", {
+      method: "POST", headers: { Authorization: "Bearer " + session.token },
+    });
+    const saved = await response.json();
+    if (!response.ok) {
+      if (saved.finished) {
+        location.replace("play.html?position=latest&replay=" + encodeURIComponent("/api/games/" + id + "/replay"));
+        return;
+      }
+      throw new Error(saved.error || "Could not resume this game.");
+    }
+    const {header, seat, turns} = saved;
+    const server = saved.revision != null;
+    const opponent = opponents.find(b => b.name === saved.opponent);
+    if (!server && !opponent) throw new Error("The opponent for this game is unavailable.");
+    const lastBot = turns.findLast(t => t.player !== seat && t.botMemory != null);
+    const seed = opponent?.id === "random" ? lastBot?.botMemory ?? header.seed : header.seed;
+    const bot = server ? {} : await opponent.create(seed);
+    const game = server ? new ServerGame(seat, bot, saved.opponent) : new Game(seat, bot, saved.opponent);
+    try {
+      if (PlayerAccount.session?.token !== session.token) throw new Error("Your account has changed.");
+      game.world = new Kit.World(header.setup);
+      game.recording = server ? { id, owner: session.user.id, map: saved.map } : await GameRecording.start(saved, session, saved);
+      if (!await V.openLive(header, game, turns)) throw new Error($("error").textContent);
+      current = game;
+      game.turnNumber = saved.lastSeq;
+      game.turn = v.replay.turns.at(-1);
+      const last = game.turn;
+      game.turnStart = performance.now() - (last?.used_ms || 0);
+      supplyHelp(game.world.supply);
+      if (server) {
+        game.revision = saved.revision;
+        game.busy = false;
+        game.update();
+        return;
+      }
+      if (bot.initMs) bot.initMs = game.world.c.init_ms || bot.initMs;
+      await bot.init(v.engine.initMessage(3 - seat), header.setup);
+      if (game.closed) return;
+      if (bot.restore) {
+        await bot.restore(turns, seat, round => { $("recording-status").textContent = "Restoring opponent · round " + round; });
+        if (game.closed) return;
+      }
+      if (opponent.id === "greedy") {
+        bot.builds = lastBot ? lastBot.botMemory : v.replay.script.filter((line, i) =>
+          line.startsWith("O B ") && turns[v.replay.stepTurn[i]].player !== seat && v.info.results[i]?.startsWith("OK")).length;
+      } else if (opponent.id === "random" && !lastBot && turns.some(t => t.player !== seat)) {
+        // Old recordings predate stored PRNG state. Replay completed bot turns
+        // on a separate referee to advance the generator without touching play.
+        const mirror = await BitbathEngine.create();
+        mirror.load(header.setup.join("\n"), "");
+        for (const [i, t] of turns.entries()) {
+          mirror.push("T " + t.player);
+          if (t.player === seat) { for (const order of t.orders) mirror.push("O " + order); continue; }
+          if (i === turns.length - 1 && !t.orders.length && !t.ended && !t.used_ms) break;
+          const proposed = [];
+          bot.turn(mirror.turnMessage(t.time_ms, t.bank_ms), line => {
+            proposed.push(line);
+            return mirror.push("O " + line);
+          });
+          if (proposed.length !== t.orders.length || proposed.some((o, i) => o !== t.orders[i]))
+            mirror.load(header.setup.join("\n"), v.replay.script.slice(0, v.replay.turnStart[i + 1] ?? v.steps).join("\n"), true);
+        }
+      }
+      for (const [i, t] of turns.entries()) {
+        const stats = game.stats[t.player - 1];
+        stats.orders += t.orders.length;
+        stats.invalid += t.rejected || 0;
+        if (i + 1 < turns.length || t.ended || t.used_ms > 0) {
+          stats.turns++;
+          stats.think_ms += t.used_ms || 0;
+          stats.max_think_ms = Math.max(stats.max_think_ms, t.used_ms || 0);
+        }
+      }
+      if (!last) return seat === 1 ? game.humanTurn() : game.botTurn();
+      if (v.state.outcome) return game.finish();
+      const ended = last.ended || last.used_ms > 0 || (last.player !== seat && last.orders.length > 0);
+      if (ended) {
+        if (v.engine.end()) return game.finish();
+        return last.player === seat ? game.botTurn() : game.humanTurn();
+      }
+      if (last.player !== seat) return game.botTurn(true);
+      game.busy = false;
+      game.update();
+    } catch (error) {
+      game.close();
+      throw error;
+    }
+  }
+
   /**
    * Starts a game against a bot: one built into the page, or one on disk.
-   * @param {{bot: string, map: string, human: number, seed: number, name?: string}} options
+   * @param {{bot: string, map: string, human: number, seed: number, rated?: boolean}} options
    */
   async function start(options) {
-    const kind = opponents.find((b) => b.id === options.bot) || opponents[0];
-    const map = MAPS.find((m) => m.id === options.map) || MAPS[0];
+    const session = await PlayerAccount.requireUser();
+    const requested = opponents.find((b) => b.id === options.bot);
+    const map = initialMap(options.map, requested);
+    const kind = requested || defaultOpponent(map);
+    const official = Object.hasOwn(RankedMaps.names, map.id);
+    const { rated = official } = options;
+    if (rated && !official) throw new Error("Only Islets and Micro support rated games.");
     if (!canPlayMap(kind, map)) throw new Error(kind.name + " cannot play " + map.name + ".");
     const human = options.human === 2 ? 2 : 1;
     const engine = await V.engine();
     const setup = engine.setup(map.config + "\nseed = " + options.seed);
-    const name = (options.name ?? GameRecording.savedName()).trim().slice(0, 48);
-    const names = human === 1 ? [name || "Human", kind.name] : [kind.name, name || "Human"];
+    const name = session.user.name;
+    const names = human === 1 ? [name, kind.name] : [kind.name, name];
     const header = Object.assign({ type: "header" }, engine.versions(), {
       map: "seed:" + options.seed,
       seed: options.seed,
+      rated,
       players: names.map((name, index) => ({ name, command: index + 1 === human ? "a person in the browser" : kind.command })),
       setup,
     });
@@ -1719,6 +1876,12 @@
     const bot = await kind.create(options.seed);
     const game = new Game(human, bot, kind.name);
     game.world = new Kit.World(setup);
+    try {
+      game.recording = await GameRecording.start({ opponent: kind.name, map: map.name, seat: human, rated, header }, session);
+    } catch (error) {
+      if (bot.stop) bot.stop();
+      throw error;
+    }
     if (!(await V.openLive(header, game))) {
       if (bot.stop) bot.stop();
       throw new Error($("error").textContent);
@@ -1728,16 +1891,14 @@
     // not bring that back in place of this game.
     try {
       const url = new URL(location.href);
-      if (url.searchParams.has("replay") || url.searchParams.has("position")) {
-        url.searchParams.delete("replay");
-        url.searchParams.delete("position");
-        history.replaceState(null, "", url);
-      }
+      url.searchParams.delete("replay");
+      url.searchParams.delete("position");
+      url.searchParams.set("resume", game.recording.id);
+      history.replaceState(null, "", url);
     } catch (e) {
       // A page opened as a file may not change its address.
     }
     supplyHelp(game.world.supply);
-    game.recording = GameRecording.start({ player: name, opponent: kind.name, map: map.name, seat: human, header });
     try {
       if (bot.initMs) bot.initMs = game.world.c.init_ms || bot.initMs;
       await bot.init(engine.initMessage(3 - human), setup);
@@ -1793,6 +1954,7 @@
     preview.setAttribute("aria-hidden", "true");
     const card = el("label", "", "map-card");
     card.append(input, preview, el("span", map.name, "map-name"), el("span", w + " × " + h + (map.rules === "strategic" ? " · ships and food" : ""), "map-dims"));
+    if (Object.hasOwn(RankedMaps.names, map.id)) card.append(el("span", "Ranked", "map-ranked"));
     $("map-size").append(card);
   }
 
@@ -1808,11 +1970,21 @@
   }
 
   const query = new URLSearchParams(location.search);
-  const mapId = query.get("map");
-  pickMap(MAPS.find((m) => m.id === mapId)?.id || MAPS[0].id);
-  $("opponent").value = "greedy";
-  const botId = query.get("bot");
-  if (opponents.some((b) => b.id === botId)) $("opponent").value = botId;
+  const requestedBot = opponents.find((b) => b.id === query.get("bot"));
+  const initial = initialMap(query.get("map"), requestedBot);
+  pickMap(initial.id);
+  $("opponent").value = (requestedBot && canPlayMap(requestedBot, initial) ? requestedBot : defaultOpponent(initial)).id;
+
+  /** A bot-only link opens the first compatible map. @param {string | null} id @param {any} bot */
+  function initialMap(id, bot) {
+    return MAPS.find((m) => m.id === id) || (!id && bot && MAPS.find((m) => canPlayMap(bot, m))) || MAPS[0];
+  }
+
+  /** @param {any} map */
+  function defaultOpponent(map) {
+    const preferred = map.id === "islets" ? "trident" : "greedy";
+    return opponents.find((b) => b.id === preferred && canPlayMap(b, map)) || opponents.find((b) => canPlayMap(b, map)) || opponents[0];
+  }
 
   /** Whether a bot is made for a map, and knows its rules. @param {any} bot @param {any} map */
   function canPlayMap(bot, map) {
@@ -1845,6 +2017,12 @@
    * @param {any} kind @param {any} map @returns {[string, string]}
    */
   function rating(kind, map) {
+    if (map.id === "islets") {
+      const row = ISLETS_STANDINGS.rows.find((/** @type {any} */ r) => r.bot === kind.rated);
+      if (!row) return ["", "Unrated in the Islets arena."];
+      const elo = String(Math.round(row.rating));
+      return [elo, "Islets arena rating: " + elo + "."];
+    }
     const found = ladderFor(map);
     if (!found) return ["", ""];
     const r = kind.rated ? found.ladder.ratings[kind.rated] : null;
@@ -1867,11 +2045,30 @@
   /** Whether a bot is known to know the rules with ships and food. One on disk that the index doesn't know isn't. @param {any} bot */
   const knowsNaval = (bot) => Array.isArray(bot.rules) && bot.rules.includes("strategic");
 
-  /** Says what the map and the opponent picked are, what the opponent's mark means, and how it rates there. */
+  let preferRated = true;
+  function describeRating() {
+    const map = pickedMap();
+    const official = Object.hasOwn(RankedMaps.names, map.id);
+    const rated = $("rated-match");
+    rated.disabled = !official;
+    rated.checked = official && preferRated;
+    $("unrated-match").checked = !rated.checked;
+    const mine = PlayerAccount.session?.ratings?.[map.id];
+    const personal = mine ? "Your " + map.name + " Elo: " + mine.elo.toLocaleString() + ". " : "";
+    $("rating-hint").textContent = official
+      ? personal + (rated.checked ? "The result counts toward your " + map.name + " rating." : "This game won't change your rating.")
+      : "Unrated map. Rated play is available on Islets and Micro.";
+  }
+  for (const id of ["unrated-match", "rated-match"]) $(id).addEventListener("change", () => {
+    preferRated = $("rated-match").checked;
+    describeRating();
+  });
+  /** Describe the selected map, match type and opponent. */
   function describe() {
     const map = pickedMap();
     const kind = opponents.find((b) => b.id === $("opponent").value) || opponents[0];
     $("map-about").textContent = map.about;
+    describeRating();
     const naval = knowsNaval(kind) ? NAVAL + " Knows the rules with ships and food." : "";
     $("opponent-about").textContent = [kind.about, naval, rating(kind, map)[1]].filter(Boolean).join(" ");
   }
@@ -1886,6 +2083,7 @@
   function offerOpponents() {
     const map = pickedMap();
     const select = /** @type {HTMLSelectElement} */ ($("opponent"));
+    const previous = select.value;
     const fits = (/** @type {string} */ id) => {
       const kind = opponents.find((b) => b.id === id);
       return !!kind && canPlayMap(kind, map);
@@ -1903,7 +2101,7 @@
     // Two without a rating compare as NaN, which falls through to their places in the list.
     order.sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[3] - b[3]);
     for (const [option] of order) select.append(option);
-    if (!fits(select.value)) select.value = fits("greedy") ? "greedy" : (opponents.find((b) => fits(b.id)) || opponents[0]).id;
+    select.value = fits(previous) ? previous : defaultOpponent(map).id;
     describe();
   }
   $("map-size").addEventListener("change", offerOpponents);
@@ -1996,7 +2194,7 @@
   $("redo-button").addEventListener("click", redo);
 
   // Starting a game drops the one being played, so the dialog says so.
-  const abandonNote = el("div", "Starting a new game ends the one you are playing. It can't be resumed.", "wide");
+  const abandonNote = el("div", "You can resume this game from your profile.", "wide");
   abandonNote.id = "new-game-abandon";
   abandonNote.setAttribute("role", "status");
   $("start").before(abandonNote);
@@ -2050,7 +2248,9 @@
   });
 
   function openDialog() {
-    $("player-name").value = GameRecording.savedName();
+    updateStart();
+    describeRating();
+    if (PlayerAccount.session) PlayerAccount.refresh().then(describeRating).catch(() => {});
     $("new-game-error").textContent = "";
     // A new game gets a new map, unless a seed is typed again. It's picked
     // now, so that the dialog can draw it.
@@ -2063,8 +2263,41 @@
   }
 
   $("new-game-button").onclick = $("play-button").onclick = $("play-again").onclick = openDialog;
-  $("player-name").onchange = () => GameRecording.setName($("player-name").value.trim());
-  if (!query.has("replay")) openDialog();
+  function updateStart() {
+    if (!$("start").disabled) $("start").textContent = PlayerAccount.session ? "Start" : "Log in to play";
+  }
+  window.addEventListener("bitbath-account", () => {
+    if (current?.recording && current.recording.owner !== PlayerAccount.session?.user.id) {
+      current.close();
+      location.reload();
+    }
+    updateStart();
+    describeRating();
+    if (PlayerAccount.session && !PlayerAccount.session.ratings) PlayerAccount.refresh().then(describeRating).catch(() => {});
+  });
+  window.addEventListener("bitbath-rating-saved", event => {
+    const { id, before, after } = /** @type {CustomEvent} */ (event).detail;
+    if (current?.recording?.id === id) $("rating-result").textContent = current.recording.map + " Elo " + before + " → " + after;
+    if ($("new-game").open) PlayerAccount.refresh().then(describeRating).catch(() => {});
+  });
+  window.addEventListener("bitbath-game-superseded", event => {
+    const record = event.detail;
+    if (current?.recording?.id === record.id && current.recording.writer === record.writer) {
+      const previous = current;
+      previous.close();
+      previous.problem = "This game was resumed in another tab. Reload to play here.";
+      previous.update();
+      $("recording-status").textContent = previous.problem;
+    }
+  });
+  if (query.has("resume") && !query.has("replay")) {
+    $("new-game-button").disabled = $("play-button").disabled = true;
+    $("recording-status").textContent = "Restoring game…";
+    resume(query.get("resume")).then(() => { $("recording-status").textContent = ""; }).catch(error => {
+      $("recording-status").textContent = error.message || "Could not resume the game.";
+      $("error").textContent = $("recording-status").textContent;
+    }).finally(() => { $("new-game-button").disabled = $("play-button").disabled = false; });
+  } else if (!query.has("replay")) openDialog();
   $("new-game").addEventListener("click", (/** @type {MouseEvent} */ e) => {
     if (e.target === $("new-game")) $("new-game").close();
   });
@@ -2072,11 +2305,9 @@
     $("start").disabled = true;
     $("start").textContent = "Starting…";
     $("new-game-error").textContent = "";
-    const name = $("player-name").value.trim();
-    GameRecording.setName(name);
     const seed = seedChosen();
     try {
-      await start({ bot: $("opponent").value, map: pickedMap().id, human: Number($("side-choice").value), seed, name });
+      await start({ bot: $("opponent").value, map: pickedMap().id, human: Number($("side-choice").value), seed, rated: $("rated-match").checked });
       $("new-game").close();
       $("arena").scrollIntoView({ block: "start" });
       $("arena").focus({ preventScroll: true });
@@ -2084,7 +2315,7 @@
       $("new-game-error").textContent = String(e instanceof Error ? e.message : e);
     } finally {
       $("start").disabled = false;
-      $("start").textContent = "Start";
+      updateStart();
     }
   };
   $("end-turn").onclick = () => current && current.endTurn();

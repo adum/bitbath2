@@ -37,6 +37,31 @@ fn set_out(s: String) {
     OUT.with(|o| *o.borrow_mut() = s);
 }
 
+#[cfg(feature = "server")]
+#[no_mangle]
+pub extern "C" fn bb_checkpoint() -> i32 {
+    with_viewer(|v| {
+        set_out(v.tip.checkpoint());
+        Ok(0)
+    })
+}
+
+/// Restore a private database checkpoint immediately after loading its map.
+/// # Safety
+/// The arguments must reference an allocated input buffer.
+#[cfg(feature = "server")]
+#[no_mangle]
+pub unsafe extern "C" fn bb_restore(ptr: *const u8, len: usize) -> i32 {
+    let data = input(ptr, len);
+    with_viewer(|v| {
+        v.tip.restore_checkpoint(&data)?;
+        v.snapshots = vec![(0, v.tip.clone())];
+        v.open = true;
+        set_out(String::new());
+        Ok(0)
+    })
+}
+
 /// Reads an input string that JavaScript wrote into wasm memory.
 ///
 /// # Safety

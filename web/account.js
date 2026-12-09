@@ -1,0 +1,122 @@
+"use strict";
+
+const PlayerAccount = (() => {
+  const key = "bitbath.session";
+  let session = null;
+  let onSuccess;
+  let dialog, form, title, submit, toggle, status, nameField, emailField, passwordField, mode;
+  const profileUrl = id => "/player.html?id=" + encodeURIComponent(id);
+  function token() {
+    try { return localStorage.getItem(key); } catch { return null; }
+  }
+  function changed(next) {
+    session = next;
+    const user = next?.user;
+    for (const el of document.querySelectorAll("[data-account]")) {
+      const control = document.createElement(user ? "a" : "button");
+      control.dataset.account = "";
+      control.textContent = user ? user.name : "Log in";
+      control.title = user ? "View your player profile" : "Log in or create an account";
+      if (user) control.href = profileUrl(user.id);
+      else { control.type = "button"; control.onclick = () => show(); }
+      el.replaceWith(control);
+    }
+    window.dispatchEvent(new Event("bitbath-account"));
+  }
+  function invalidate(value) {
+    if (value !== token()) return;
+    localStorage.removeItem(key);
+    changed(null);
+  }
+  async function refresh() {
+    const value = token();
+    if (!value) { if (session) changed(null); return null; }
+    const response = await fetch("/api/account/me", { headers: { Authorization: "Bearer " + value }, cache: "no-store" });
+    if (value !== token()) return null;
+    if (response.status === 401) { invalidate(value); return null; }
+    if (!response.ok) throw new Error("Could not reach your account. Try again.");
+    const { user, ratings } = await response.json();
+    if (value !== token()) return null;
+    if (session?.token !== value) changed({ token: value, user, ratings });
+    else Object.assign(session, { user, ratings });
+    return session;
+  }
+  function render(view) {
+    mode = view;
+    const registering = view === "register";
+    title.textContent = registering ? "Create account" : "Log in";
+    status.textContent = "";
+    nameField.parentElement.hidden = !registering;
+    nameField.required = registering;
+    passwordField.autocomplete = registering ? "new-password" : "current-password";
+    submit.textContent = registering ? "Create account" : "Log in";
+    toggle.textContent = registering ? "Already registered? Log in" : "Create an account";
+    passwordField.value = "";
+  }
+  function makeDialog() {
+    dialog = document.createElement("dialog");
+    dialog.className = "account-dialog";
+    dialog.setAttribute("aria-labelledby", "account-title");
+    dialog.innerHTML = '<div class="account-head"><h2 id="account-title"></h2><button type="button" class="account-close" aria-label="Close">×</button></div>' +
+      '<form class="account-form"><label>Name<input name="name" autocomplete="nickname" maxlength="48"></label>' +
+      '<label>Email<input name="email" type="email" autocomplete="username" maxlength="254" required></label>' +
+      '<label>Password<input name="password" type="password" required></label><button class="account-submit"></button></form>' +
+      '<p class="account-status" role="status"></p><button type="button" class="account-toggle"></button>';
+    document.body.append(dialog);
+    form = dialog.querySelector("form");
+    [nameField, emailField, passwordField] = form.querySelectorAll("input");
+    title = dialog.querySelector("h2");
+    submit = form.querySelector("button");
+    toggle = dialog.querySelector(".account-toggle");
+    status = dialog.querySelector("[role=status]");
+    dialog.querySelector(".account-close").onclick = () => dialog.close();
+    toggle.onclick = () => { render(mode === "login" ? "register" : "login"); (mode === "register" ? nameField : emailField).focus(); };
+    dialog.addEventListener("close", () => {
+      passwordField.value = "";
+      onSuccess?.(null);
+      onSuccess = null;
+    });
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      submit.disabled = toggle.disabled = true;
+      const input = { email: emailField.value, password: passwordField.value };
+      if (mode === "register") input.name = nameField.value;
+      try {
+        const res = await fetch("/api/account/" + mode, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+        localStorage.setItem(key, data.token);
+        changed(data);
+        onSuccess?.(data);
+        onSuccess = null;
+        dialog.close();
+      } catch (err) { status.textContent = err.message || "Could not sign in. Try again."; }
+      finally { submit.disabled = toggle.disabled = false; }
+    };
+  }
+  function show(callback) {
+    if (!dialog) makeDialog();
+    if (dialog.open) return;
+    onSuccess = callback;
+    render("login");
+    dialog.showModal();
+    emailField.focus();
+  }
+  async function requireUser() {
+    const existing = await refresh();
+    if (existing) return existing;
+    const signedIn = await new Promise(resolve => show(resolve));
+    if (!signedIn) throw new Error("Sign in to start a game.");
+    return signedIn;
+  }
+  for (const el of document.querySelectorAll("[data-account]")) el.onclick = () => show();
+  window.addEventListener("storage", event => {
+    if (event.key === key || event.key === null) {
+      changed(null);
+      refresh().catch(() => {});
+    }
+  });
+  const ready = refresh().catch(() => null);
+  return { requireUser, invalidate, ready, refresh, profileUrl, get session() { return session?.token === token() ? session : null; } };
+})();

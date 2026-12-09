@@ -1,0 +1,14 @@
+.docs { max-width: 52rem; margin-block: 2rem 4rem; }
+.docs h1, .docs h2 { font-family: var(--display); line-height: 1.2; }
+.docs h1 { font-size: 1.75rem; margin: 0; }
+.docs h2 { font-size: 1.25rem; margin: 0 0 .7rem; }
+.docs section { border-top: 1px solid var(--line); padding-top: 1.25rem; margin-top: 1.4rem; }
+.docs p, .docs dd { color: #c8cfc6; }
+.docs p { margin: .6rem 0; }
+.docs code { font-family: var(--mono); font-size: .9em; overflow-wrap: anywhere; }
+.docs pre { padding: .9rem 1rem; margin: .9rem 0; overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 5px; }
+.docs pre code { font-size: .875rem; }
+.docs dl { margin: .7rem 0; }
+.docs dt { font-weight: 650; color: #e9eede; }
+.docs dd { margin: .2rem 0 1rem; }
+.docs a { text-underline-offset: 3px; }

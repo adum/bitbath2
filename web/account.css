@@ -1,0 +1,25 @@
+[data-account] { font: inherit; font-size: .86rem; color: inherit; background: transparent; border: 0; cursor: pointer; padding: 4px 8px; max-width: 10rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-decoration: none; }
+a[data-account]:hover { text-decoration: underline; text-underline-offset: 3px; }
+.nav-inner > [data-account] { margin-left: auto; }
+.nav-inner > [data-account] + .source { margin-left: 12px; }
+dialog.account-dialog { box-sizing: border-box; width: min(23rem, calc(100vw - 2rem)); max-height: 90dvh; padding: 22px; background: #171d1b; color: #eff0df; border: 1px solid #455149; border-radius: 8px; font: 1rem/1.4 "Segoe UI", sans-serif; color-scheme: dark; }
+.account-dialog::backdrop { background: rgb(0 0 0 / 65%); }
+.account-dialog [hidden] { display: none; }
+.account-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+.account-head h2 { font-weight: 650; font-size: 1.25rem; margin: 0; }
+.account-dialog button { font: inherit; cursor: pointer; }
+.account-close, .account-toggle, .account-logout { background: transparent; color: inherit; border: 0; }
+.account-dialog .account-close { font-size: 1.4rem; line-height: 1; }
+.account-form, .account-form label { display: grid; gap: 5px; }
+.account-form { gap: 12px; }
+.account-form input { box-sizing: border-box; width: 100%; padding: 8px 10px; font: inherit; color: inherit; background: #101413; border: 1px solid #58625b; border-radius: 4px; }
+.account-submit { background: #ff885f; color: #171a14; border: 0; border-radius: 4px; padding: 8px; }
+.account-status { margin: 10px 0; overflow-wrap: anywhere; }
+.account-status:empty { display: none; }
+.account-key { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 12px 0; }
+.account-key button { padding: 5px 10px; color: inherit; background: #29332e; border: 1px solid #526157; border-radius: 4px; }
+.account-key input { order: 2; box-sizing: border-box; width: 100%; padding: 8px; color: inherit; background: #101413; border: 1px solid #58625b; border-radius: 4px; font: .85rem/1.4 monospace; }
+.account-key .key-copy { order: 3; }
+.account-key a { font-size: .9rem; color: inherit; }
+.account-dialog .account-toggle, .account-dialog .account-logout { padding: 0; margin-top: 12px; text-decoration: underline; text-underline-offset: 3px; font-size: .9rem; }
+@media (max-width: 520px) { .nav-inner > [data-account] { max-width: 5rem; } .nav-inner > [data-account] + .source { display: none; } }

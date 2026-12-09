@@ -1,6 +1,6 @@
 {
   "name": "bitbath-arena",
-  "main": "worker.mjs",
+  "main": "../dist/server/index.js",
   "compatibility_date": "2025-09-01",
   "assets": { "directory": "../dist/client", "binding": "ASSETS" },
   "d1_databases": [{

@@ -1,7 +1,27 @@
 import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
+export const accounts = sqliteTable("accounts", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  email: text("email").notNull().unique(),
+  passwordHash: text("password_hash").notNull(),
+});
+
+export const sessions = sqliteTable("sessions", {
+  tokenHash: text("token_hash").primaryKey(),
+  accountId: text("account_id").notNull().references(() => accounts.id),
+  expires: integer("expires").notNull(),
+}, (s) => [index("sessions_expiry").on(s.expires)]);
+
+export const authAttempts = sqliteTable("auth_attempts", {
+  source: text("source").primaryKey(),
+  until: integer("until").notNull(),
+  attempts: integer("attempts").notNull(),
+});
+
 export const games = sqliteTable("games", {
   id: text("id").primaryKey(),
+  accountId: text("account_id").notNull().references(() => accounts.id),
   playerName: text("player_name"),
   opponent: text("opponent").notNull(),
   mapName: text("map_name").notNull(),
@@ -12,7 +32,11 @@ export const games = sqliteTable("games", {
   header: text("header").notNull(),
   outcome: text("outcome"),
   result: text("result"),
-}, (g) => [index("games_recent").on(g.updatedAt)]);
+  opponentElo: integer("opponent_elo"),
+  apiRevision: integer("api_revision"),
+  apiState: text("api_state"),
+  apiWriteId: text("api_write_id"),
+}, (g) => [index("games_recent").on(g.updatedAt), index("games_account_recent").on(g.accountId, g.updatedAt, g.id)]);
 
 export const turns = sqliteTable("turns", {
   gameId: text("game_id").notNull().references(() => games.id),
@@ -20,3 +44,13 @@ export const turns = sqliteTable("turns", {
   revision: integer("revision").notNull(),
   data: text("data").notNull(),
 }, (t) => [primaryKey({ columns: [t.gameId, t.seq] })]);
+
+// One rating change per finished rated game, in database settlement order.
+export const ratingChanges = sqliteTable("rating_changes", {
+  id: integer("id").primaryKey(),
+  gameId: text("game_id").notNull().unique().references(() => games.id),
+  accountId: text("account_id").notNull().references(() => accounts.id),
+  mapName: text("map_name").notNull(),
+  before: integer("elo_before").notNull(),
+  after: integer("elo_after").notNull(),
+}, (c) => [index("rating_changes_account_map").on(c.accountId, c.mapName, c.id)]);

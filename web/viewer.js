@@ -2247,7 +2247,7 @@
     showMismatch("");
     try {
       const unfinished = !play && !replay.result;
-      const { steps, info } = (await engine()).load(replay.header.setup.join("\n"), replay.script.join("\n"), unfinished);
+      const { steps, info } = (await engine()).load(replay.header.setup.join("\n"), replay.script.join("\n"), !replay.result);
       v.play = play || null;
       v.replay = replay;
       v.info = info;
@@ -2271,6 +2271,7 @@
       $("arena").classList.add("has-match");
       const h = replay.header;
       $("matchup").textContent = h.players[0].name + " (P1) vs " + h.players[1].name + " (P2) · " + h.map + " · " + info.width + "×" + info.height;
+      if (typeof h.rated === "boolean") $("matchup").textContent += h.rated ? " · Rated" : " · Unrated";
       document.title = h.players[0].name + " vs " + h.players[1].name + " · Bitbath";
       syncMode();
       computeGeo();
@@ -2343,9 +2344,13 @@
 
   /**
    * Starts a game to be played in the page, from a replay header.
-   * @param {any} header @param {any} play the game's controls: see play.js
+   * @param {any} header @param {any} play the game's controls: see play.js @param {any[]} [turns] saved turns, including the current one
    */
-  function openLive(header, play) {
+  function openLive(header, play, turns) {
+    if (turns?.length) {
+      const replay = BitbathEngine.parseReplay([header, ...turns].map(t => JSON.stringify(t)).join("\n"));
+      return show(replay, play, true);
+    }
     return show({ header, turns: [], script: [], stepTurn: [], turnStart: [], init: null, result: null }, play);
   }
 

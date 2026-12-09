@@ -1,33 +1,139 @@
 // Site-played games only. Tournament standings ship separately with the homepage.
+import { playerApi, playAccountTurn, revealApiKey } from "./player-api.mjs";
+import ranked from "../web/ranked-maps.js";
+import { personalRatings, rankedStandings, settleRating } from "./ratings.mjs";
 const finalSeq = 1000000;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const json = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
+
+
+const utf8 = new TextEncoder();
+const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
+const random = size => hex(crypto.getRandomValues(new Uint8Array(size)));
+const digest = async value => hex(await crypto.subtle.digest("SHA-256", utf8.encode(value)));
+const unauthorized = () => json({ error: "Sign in to play." }, 401);
+
+async function hashPassword(password, salt, iterations) {
+  const key = await crypto.subtle.importKey("raw", utf8.encode(password), "PBKDF2", false, ["deriveBits"]);
+  return hex(await crypto.subtle.deriveBits({ name: "PBKDF2", salt: utf8.encode(salt), iterations, hash: "SHA-512" }, key, 256));
+}
+
+// Compare fixed-size derived keys without exiting on the first differing byte.
+function matches(a, b) {
+  let different = a.length ^ b.length;
+  for (let i = 0; i < a.length; i++) different |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return different === 0;
+}
+
+async function tokenHash(request) {
+  const match = /^Bearer ([a-f0-9]{64})$/.exec(request.headers.get("Authorization") || "");
+  return match && digest(match[1]);
+}
+
+async function currentUser(db, request) {
+  const hash = await tokenHash(request);
+  return hash && db.prepare("SELECT a.id, a.name, a.email FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires > ?")
+    .bind(hash, Date.now()).first();
+}
+
+async function account(db, action, request) {
+  if (action === "me" && request.method === "GET") {
+    const user = await currentUser(db, request);
+    return user ? json({ user, ratings: await personalRatings(db, user.id) }) : unauthorized();
+  }
+  if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+  if (action === "logout") {
+    const hash = await tokenHash(request);
+    if (hash) await db.batch([db.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(hash)]);
+    return json({ signedOut: true });
+  }
+  if (action !== "login" && action !== "register") return json({ error: "Unknown endpoint" }, 404);
+  if (Number(request.headers.get("Content-Length")) > 65536) return json({ error: "Request too large." }, 413);
+  let body;
+  try { body = await request.json(); } catch { return json({ error: "Expected JSON." }, 400); }
+  const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+  const password = body?.password;
+  const name = typeof body?.name === "string" ? body.name.trim() : "";
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 ||
+      typeof password !== "string" || !password.length || (action === "register" && (!name || name.length > 48))) {
+    return json({ error: "Enter a valid email, a password, and a name when registering." }, 400);
+  }
+  const now = Date.now();
+  const source = await digest(request.headers.get("CF-Connecting-IP") || "local");
+  const [, attempts] = await db.batch([
+    db.prepare("DELETE FROM auth_attempts WHERE until <= ?").bind(now),
+    db.prepare("INSERT INTO auth_attempts (source, until, attempts) VALUES (?, ?, 1) ON CONFLICT(source) DO UPDATE SET attempts = attempts + 1 RETURNING attempts")
+      .bind(source, now + 10 * 60 * 1000),
+  ]);
+  if (attempts.results[0].attempts > 40) return json({ error: "Too many attempts. Try again in ten minutes." }, 429);
+  const token = random(32);
+  const tokenDigest = await digest(token);
+  const writes = [db.prepare("DELETE FROM sessions WHERE expires <= ?").bind(now)];
+  let user;
+  if (action === "register") {
+    user = { id: crypto.randomUUID(), name };
+    const salt = random(16);
+    const derived = await hashPassword(password, salt, 100000);
+    writes.push(db.prepare("INSERT INTO accounts (id, name, email, password_hash) VALUES (?, ?, ?, ?) ON CONFLICT(email) DO NOTHING")
+      .bind(user.id, name, email, ["pbkdf2-sha512", 100000, salt, derived].join("$")));
+  } else {
+    const row = await db.prepare("SELECT id, name, password_hash FROM accounts WHERE email = ?").bind(email).first();
+    const [, rounds, salt, expected] = row?.password_hash.split("$") || ["", "100000", "0".repeat(32), "0".repeat(64)];
+    const derived = await hashPassword(password, salt, Number(rounds));
+    if (!matches(derived, expected) || !row) return json({ error: "Email or password is incorrect." }, 401);
+    user = { id: row.id, name: row.name };
+  }
+  writes.push(db.prepare("INSERT INTO sessions (token_hash, account_id, expires) SELECT ?, id, ? FROM accounts WHERE id = ? RETURNING account_id")
+    .bind(tokenDigest, now + 30 * 86400000, user.id));
+  const result = await db.batch(writes);
+  if (!result.at(-1).results.length) return json({ error: "That email is already registered." }, 409);
+  return json({ token, user: { ...user, email } }, action === "register" ? 201 : 200);
+}
 
 function check(ok) {
   if (!ok) throw new TypeError("Invalid game record");
 }
 
-async function save(db, id, request) {
+async function save(env, id, request, user) {
+  const db = env.DB;
   let records;
   try { records = await request.json(); } catch { return json({ error: "Expected JSON" }, 400); }
   const writes = [];
   let latest = 0, round = 0;
+  const writer = records?.[0]?.writer ?? null;
   try {
     check(Array.isArray(records) && records.length > 0 && records.length <= 24);
+    check(writer === null || (typeof writer === "string" && uuid.test(writer)));
     for (const record of records) {
+      check((record.writer ?? null) === writer);
       const { seq, revision, at, data } = record;
       check(Number.isSafeInteger(seq) && seq >= 0 && seq <= finalSeq &&
         Number.isSafeInteger(revision) && revision >= 1 && Number.isSafeInteger(at) && at > 0 && data);
       latest = Math.max(latest, Math.min(at, Date.now()));
       if (seq === 0) {
-        const { player, opponent, map, seat, header } = data;
-        check(typeof player === "string" && player.length <= 48 && typeof opponent === "string" && opponent.length <= 128 &&
+        const { opponent, map, seat, header, rated = false } = data;
+        check(typeof rated === "boolean");
+        check(typeof opponent === "string" && opponent.length <= 128 &&
           typeof map === "string" && map.length <= 48 && (seat === 1 || seat === 2) &&
-          header?.type === "header" && Array.isArray(header.setup) && header.players?.length === 2);
-        writes.push(db.prepare(`INSERT INTO games
-          (id, player_name, opponent, map_name, human_seat, started_at, updated_at, header)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
-          .bind(id, player.trim() || null, opponent, map, seat, at, latest, JSON.stringify(header)));
+          header?.type === "header" && Array.isArray(header.setup) && Array.isArray(header.players) && header.players.length === 2);
+        let opponentElo = null;
+        if (rated) {
+          const mapId = map.toLowerCase();
+          if (ranked.names[mapId] !== map) return json({ error: "Rated games require Islets or Micro." }, 400);
+          check(Number.isSafeInteger(header.seed) && header.seed >= 0);
+          const setup = env.runtime.engine().setup(env.runtime.configs[mapId] + "\nseed = " + header.seed);
+          if (setup.length !== header.setup.length || !setup.every((line, i) => line === header.setup[i]))
+            return json({ error: "Rated games require the official map settings." }, 400);
+          const bot = env.runtime.bots.list.find(b => b.name === opponent);
+          opponentElo = ranked.opponentElo(mapId, bot?.id);
+        }
+        header.rated = rated;
+        header.opponentElo = opponentElo;
+        header.players[seat - 1] = { ...header.players[seat - 1], name: user.name };
+        writes.unshift(db.prepare(`INSERT INTO games
+          (id, account_id, player_name, opponent, map_name, human_seat, started_at, updated_at, header, opponent_elo)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
+          .bind(id, user.id, user.name, opponent, map, seat, at, latest, JSON.stringify(header), opponentElo));
       } else {
         check(Number.isSafeInteger(data.round) && data.round >= 0);
         round = Math.max(round, data.round);
@@ -35,12 +141,13 @@ async function save(db, id, request) {
           check(data.type === "result" && [0, 1, 2].includes(data.winner));
           writes.push(db.prepare(`UPDATE games SET result = ?,
             outcome = CASE WHEN ? = 0 THEN 'draw' WHEN ? = human_seat THEN 'win' ELSE 'loss' END
-            WHERE id = ? AND result IS NULL`).bind(JSON.stringify(data), data.winner, data.winner, id));
+            WHERE id = ? AND account_id = ? AND api_revision IS NULL AND api_write_id IS ? AND result IS NULL`).bind(JSON.stringify(data), data.winner, data.winner, id, user.id, writer));
         } else {
           check(data.type === "turn" && [1, 2].includes(data.player) && Array.isArray(data.orders));
-          writes.push(db.prepare(`INSERT INTO turns (game_id, seq, revision, data) VALUES (?, ?, ?, ?)
+          writes.push(db.prepare(`INSERT INTO turns (game_id, seq, revision, data)
+            SELECT id, ?, ?, ? FROM games WHERE id = ? AND account_id = ? AND api_revision IS NULL AND api_write_id IS ?
             ON CONFLICT(game_id, seq) DO UPDATE SET revision = excluded.revision, data = excluded.data
-            WHERE excluded.revision > turns.revision`).bind(id, seq, revision, JSON.stringify(data)));
+            WHERE excluded.revision > turns.revision`).bind(seq, revision, JSON.stringify(data), id, user.id, writer));
         }
       }
     }
@@ -48,31 +155,84 @@ async function save(db, id, request) {
     if (error instanceof TypeError) return json({ error: "Invalid game record" }, 400);
     throw error;
   }
-  // A final record arriving ahead of its header must remain in the browser's outbox.
-  if (!records.some(r => r.seq === 0) && !await db.prepare("SELECT id FROM games WHERE id = ?").bind(id).first()) {
-    return json({ error: "Game header pending" }, 409);
-  }
-  writes.push(db.prepare("UPDATE games SET updated_at = MAX(updated_at, ?), round = MAX(round, ?) WHERE id = ?")
-    .bind(latest, round, id));
-  await db.batch(writes);
-  return new Response(null, { status: 204 });
+  const finishing = records.some(r => r.seq === finalSeq);
+  if (finishing) writes.push(settleRating(db, id, user.id));
+  writes.push(db.prepare("UPDATE games SET updated_at = MAX(updated_at, ?), round = MAX(round, ?) WHERE id = ? AND account_id = ? AND api_revision IS NULL AND api_write_id IS ?")
+    .bind(latest, round, id, user.id, writer));
+  writes.push(db.prepare(`SELECT g.account_id, g.api_revision, g.api_write_id, r.elo_before, r.elo_after
+    FROM games g LEFT JOIN rating_changes r ON r.game_id = g.id WHERE g.id = ?`).bind(id));
+  const owner = (await db.batch(writes)).at(-1).results[0];
+  if (!owner) return json({ error: "Game header pending" }, 409);
+  if (owner.account_id !== user.id) return json({ error: "This game belongs to another player." }, 403);
+  if (owner.api_revision != null) return json({ error: "Use the turns API for this game." }, 409);
+  if (owner.api_write_id !== writer) return json({ error: "This game was resumed in another tab.", code: "superseded" }, 409);
+  const headers = finishing && owner.elo_after != null
+    ? { "X-Rating-Before": String(owner.elo_before), "X-Rating-After": String(owner.elo_after) } : {};
+  return new Response(null, { status: 204, headers });
 }
 
 async function scoreboard(db) {
-  const [summary, players, recent] = await db.batch([
+  const [summary, players, recent, ladders] = await db.batch([
     db.prepare(`SELECT COUNT(*) AS started, COUNT(outcome) AS finished,
       COUNT(CASE WHEN outcome = 'win' THEN 1 END) AS wins,
       ROUND(AVG(CASE WHEN outcome IS NOT NULL THEN round END), 1) AS avgRounds FROM games`),
-    db.prepare(`SELECT MIN(player_name) AS name, COUNT(*) AS games, COUNT(outcome) AS finished,
+    db.prepare(`SELECT account_id AS playerId, MIN(player_name) AS name, COUNT(*) AS games, COUNT(outcome) AS finished,
       COUNT(CASE WHEN outcome = 'win' THEN 1 END) AS wins,
       COUNT(CASE WHEN outcome = 'draw' THEN 1 END) AS draws, COUNT(CASE WHEN outcome = 'loss' THEN 1 END) AS losses
-      FROM games WHERE player_name IS NOT NULL GROUP BY player_name COLLATE NOCASE
+      FROM games GROUP BY account_id
       ORDER BY (COUNT(outcome) > 0) DESC, wins DESC, 1.0 * COUNT(CASE WHEN outcome = 'win' THEN 1 END)
       / NULLIF(COUNT(outcome), 0) DESC, finished DESC, name COLLATE NOCASE LIMIT 100`),
-    db.prepare(`SELECT id, player_name AS player, opponent, human_seat AS seat, map_name AS map, round, outcome, updated_at AS updatedAt
-      FROM games WHERE round >= 2 ORDER BY updated_at DESC, id LIMIT 12`),
+    db.prepare(`SELECT g.id, g.account_id AS playerId, player_name AS player, opponent, human_seat AS seat, g.map_name AS map, round, outcome,
+      updated_at AS updatedAt, opponent_elo IS NOT NULL AS rated, r.elo_before AS eloBefore, r.elo_after AS eloAfter
+      FROM games g LEFT JOIN rating_changes r ON r.game_id = g.id WHERE round >= 2 ORDER BY updated_at DESC, g.id LIMIT 12`),
+    rankedStandings(db),
   ]);
-  return json({ summary: summary.results[0], players: players.results, recent: recent.results });
+  return json({ summary: summary.results[0], players: players.results, recent: recent.results, ladders: ladders.results });
+}
+
+async function profile(db, id, viewer, params) {
+  const player = await db.prepare("SELECT id, name FROM accounts WHERE id = ?").bind(id).first();
+  if (!player) return json({ error: "Player not found." }, 404);
+  const active = Number(params.get("active") ?? 0), finished = Number(params.get("finished") ?? 0);
+  if (![active, finished].every(n => Number.isSafeInteger(n) && n >= 0)) return json({ error: "Invalid page." }, 400);
+  const limit = 15;
+  const own = viewer?.id === id;
+  const games = (unfinished, offset) => db.prepare(`SELECT g.id, opponent, g.map_name AS map, round, outcome,
+    updated_at AS updatedAt, opponent_elo IS NOT NULL AS rated, elo_after - elo_before AS delta
+    FROM games g LEFT JOIN rating_changes r ON r.game_id = g.id WHERE g.account_id = ?
+    AND outcome IS ${unfinished ? "NULL" : "NOT NULL"} ${own ? "" : "AND round >= 2"}
+    ORDER BY updated_at DESC, g.id LIMIT ? OFFSET ?`).bind(id, limit + 1, offset);
+  const [record, playing, recent] = await db.batch([
+    db.prepare(`SELECT COUNT(*) AS games, COUNT(outcome) AS finished,
+      COUNT(CASE WHEN outcome='win' THEN 1 END) AS wins, COUNT(CASE WHEN outcome='loss' THEN 1 END) AS losses,
+      COUNT(CASE WHEN outcome='draw' THEN 1 END) AS draws FROM games WHERE account_id = ?`).bind(id),
+    games(true, active), games(false, finished),
+  ]);
+  const page = (rows, offset) => ({ games: rows.slice(0, limit), next: rows.length > limit ? offset + limit : null });
+  return json({ player, record: record.results[0], ratings: await personalRatings(db, id),
+    active: page(playing.results, active), finished: page(recent.results, finished) });
+}
+
+// Taking over a browser game rotates its writer in the same snapshot as the turn
+// history. A delayed save from a previous tab cannot overwrite resumed play.
+async function resume(db, id, user) {
+  const writer = crypto.randomUUID();
+  const [, game, turns] = await db.batch([
+    db.prepare("UPDATE games SET api_write_id = ? WHERE id = ? AND account_id = ? AND api_revision IS NULL AND outcome IS NULL")
+      .bind(writer, id, user.id),
+    db.prepare("SELECT header, opponent, map_name AS map, human_seat AS seat, api_revision AS revision, outcome FROM games WHERE id = ? AND account_id = ?")
+      .bind(id, user.id),
+    db.prepare("SELECT t.seq, t.revision, t.data FROM turns t JOIN games g ON g.id = t.game_id WHERE g.id = ? AND g.account_id = ? AND g.outcome IS NULL ORDER BY t.seq")
+      .bind(id, user.id),
+  ]);
+  const row = game.results[0];
+  if (!row) return json({ error: "Game not found." }, 404);
+  if (row.outcome) return json({ error: "This game has finished.", finished: true }, 409);
+  return json({ id, map: row.map, opponent: row.opponent, seat: row.seat, revision: row.revision,
+    writer: row.revision == null ? writer : null, header: JSON.parse(row.header),
+    lastSeq: turns.results.at(-1)?.seq || 0,
+    lastRevision: turns.results.reduce((max, t) => Math.max(max, t.revision), 1),
+    turns: turns.results.map(t => JSON.parse(t.data)) });
 }
 
 async function replay(db, id) {
@@ -92,14 +252,30 @@ async function replay(db, id) {
 
 export default {
   async fetch(request, env) {
-    const path = new URL(request.url).pathname;
+    const url = new URL(request.url), path = url.pathname;
     if (!path.startsWith("/api/")) return env.ASSETS.fetch(request);
     try {
+      if (path.startsWith("/api/v1/")) return await playerApi(env, request, url);
+      if (path === "/api/account/key" && request.method === "GET") {
+        const user = await currentUser(env.DB, request);
+        return user ? json({ key: await revealApiKey(env, user.id) }) : unauthorized();
+      }
       if (path === "/api/bots") return json({ bots: [] });
       if (path === "/api/scoreboard" && request.method === "GET") return await scoreboard(env.DB);
       const [, , route, id, suffix] = path.split("/");
+      if (route === "players" && !suffix && uuid.test(id) && request.method === "GET")
+        return await profile(env.DB, id, await currentUser(env.DB, request), url.searchParams);
+      if (route === "account" && !suffix) return await account(env.DB, id, request);
       if (route === "games" && uuid.test(id)) {
-        if (!suffix && request.method === "POST") return await save(env.DB, id, request);
+        if ((suffix === "resume" || suffix === "turns") && request.method === "POST") {
+          const user = await currentUser(env.DB, request);
+          if (!user) return unauthorized();
+          return suffix === "resume" ? await resume(env.DB, id, user) : await playAccountTurn(env, user, id, request);
+        }
+        if (!suffix && request.method === "POST") {
+          const user = await currentUser(env.DB, request);
+          return user ? await save(env, id, request, user) : unauthorized();
+        }
         if (suffix === "replay" && request.method === "GET") return await replay(env.DB, id);
       }
       return json({ error: "Unknown endpoint" }, 404);

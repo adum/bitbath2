@@ -4,6 +4,7 @@
 importScripts("bitbath_wasm.js", "engine.js");
 
 let engine, driver;
+let setupLines, historySteps = [];
 let step = 0;
 let orders = [], stderr = "", ended = false;
 
@@ -77,9 +78,36 @@ self.onmessage = async ({ data }) => {
       [engine, driver] = await Promise.all([BitbathEngine.create(),
         data.id === "gpt-6-astra" ? loadAstra() : loadPythonBot(data.id)]);
     } else if (data.action === "init") {
+      setupLines = data.setup;
       engine.load(data.setup.join("\n"), "");
       driver.init(data.lines);
+    } else if (data.action === "history") {
+      for (const t of data.turns) {
+        const start = "T " + t.player;
+        historySteps.push(start);
+        engine.push(start);
+        step++;
+        const recorded = t.orders.map(line => "O " + line);
+        if (t === data.turns.at(-1)) {
+          // Let the strategy reconstruct its memory from the original position.
+          // A time-limited or randomized strategy can choose different moves.
+          driver.turn(engine.turnMessage(t.time_ms, t.bank_ms));
+          const proposed = orders.filter(o => !o.line.startsWith("D ")).map(o => o.line);
+          historySteps.push(...recorded);
+          if (proposed.length !== t.orders.length || proposed.some((line, i) => line !== t.orders[i])) {
+            engine.load(setupLines.join("\n"), historySteps.join("\n"), true);
+            step = historySteps.length;
+          }
+          ended = false;
+        } else {
+          for (const line of recorded) { engine.push(line); step++; }
+          historySteps.push(...recorded);
+        }
+      }
+      orders = [];
+      stderr = "";
     } else if (data.action === "turn") {
+      historySteps = [];
       for (const line of data.steps) {
         engine.push(line);
         step++;

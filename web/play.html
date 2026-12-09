@@ -7,6 +7,7 @@
 <title>Play Bitbath</title>
 <link rel="icon" href="mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="arena.css">
+<link rel="stylesheet" href="account.css">
 </head>
 <body>
 <main id="arena" tabindex="-1" aria-label="Game and replay viewer">
@@ -20,7 +21,9 @@
   <small id="redo-commands" class="mono" title="The commands this replay's bots ran. Redo runs them again, with the same arguments."></small>
   <small id="redo-status" role="status"></small>
   <small id="recording-status" role="status"></small>
+  <small id="rating-result" role="status"></small>
   <button id="rules-button" title="The rules this game was played under" hidden>Rules</button>
+  <button type="button" data-account>Log in</button>
   <button id="settings-button" title="How the game looks and sounds">Settings</button>
 </header>
 <div id="mismatch" role="alert" hidden>
@@ -150,12 +153,15 @@
     <button title="Close (Esc)" aria-label="Close">✕</button>
   </form>
   <div id="new-game-body">
-    <label for="player-name">Player name</label>
-    <input id="player-name" type="text" maxlength="48" placeholder="Guest" autocomplete="off">
-    <div class="hint">Optional. Use the same name to combine your scoreboard results.</div>
     <span id="map-label">Map</span>
     <div id="map-size" role="radiogroup" aria-labelledby="map-label" aria-describedby="map-about"></div>
     <div class="hint" id="map-about"></div>
+    <span id="rating-label">Match type</span>
+    <div class="rating-choice" role="radiogroup" aria-labelledby="rating-label" aria-describedby="rating-hint">
+      <label><input type="radio" name="match-type" value="unrated" id="unrated-match">Unrated</label>
+      <label><input type="radio" name="match-type" value="rated" id="rated-match" checked>Rated</label>
+    </div>
+    <div class="hint" id="rating-hint" aria-live="polite"></div>
     <label for="opponent">Opponent</label>
     <select id="opponent" aria-describedby="opponent-about"></select>
     <div class="hint" id="opponent-about"></div>
@@ -168,7 +174,7 @@
     <input id="seed" type="number" min="0" step="1" placeholder="random">
     <div class="hint">The maps above are this seed's. Leave it as it is to play them, or type another. The same seed and map always give the same map.</div>
     <div class="wide" id="new-game-error" role="status"></div>
-    <button id="start" class="primary wide">Start</button>
+    <button id="start" class="primary wide">Log in to play</button>
   </div>
 </dialog>
 </main>
@@ -182,7 +188,11 @@
 <script src="pieces.js"></script>
 <script src="sounds.js"></script>
 <script src="viewer.js"></script>
+<script src="account.js"></script>
 <script src="recording.js"></script>
+<script src="islets-standings.js"></script>
+<script src="standings.js"></script>
+<script src="ranked-maps.js"></script>
 <script src="play.js"></script>
 </body>
 </html>

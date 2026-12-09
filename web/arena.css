@@ -112,6 +112,11 @@ body { margin: 0; }
   /* Not laid over its box, as the board's canvas is. */
   .map-preview { position: static; display: block; width: 100%; height: auto; aspect-ratio: 3 / 2; border-radius: 4px; background: var(--bg); margin-bottom: 3px; }
   .map-name { font-weight: 600; }
+  .map-ranked { position: absolute; top: 7px; left: 7px; padding: 2px 5px; border-radius: 3px; background: #174636; color: #f1fff8; font-size: 12px; line-height: 1.2; font-weight: 650; }
+  .rating-choice { display: flex; gap: 16px; align-items: center; }
+  .rating-choice label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+  #new-game-body .rating-choice input { width: auto; margin: 0; accent-color: var(--accent); }
+  .rating-choice label:has(input:disabled) { color: var(--muted); cursor: default; }
   .map-dims { color: var(--muted); font-size: 12px; }
   #new-game-body { padding: 12px 16px 16px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 12px; align-items: center; }
   #new-game-body select, #new-game-body input { width: 100%; }

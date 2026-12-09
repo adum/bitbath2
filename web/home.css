@@ -39,9 +39,10 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .specs { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 0; list-style: none; padding: 0; margin: 0; color: var(--soft); font: .76rem/1.4 var(--mono); }
 .specs li + li::before, .season-info span + span::before { content: "·"; margin-inline: .6em; color: #849080; }
 .terrain-frame { width: 276px; height: 156px; overflow: clip; border-radius: 4px; overflow-clip-margin: 4px; }
-.terrain { display: block; width: 100%; height: 100%; object-fit: contain; transform: translateY(17%) scale(2); }
-.play-micro { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 7px 12px; border: 0; border-radius: 4px; background: var(--flame); color: #1b1d16; font-size: .87rem; font-weight: 650; white-space: nowrap; }
-.play-micro:hover { background: #ff9c75; }
+.terrain { display: block; width: 100%; height: 100%; object-fit: contain; }
+.terrain.micro { transform: translateY(17%) scale(2); }
+.play-map { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 7px 12px; border: 0; border-radius: 4px; background: var(--flame); color: #1b1d16; font-size: .87rem; font-weight: 650; white-space: nowrap; }
+.play-map:hover { background: #ff9c75; }
 .play-icon { width: 0; height: 0; border-block: 4px solid transparent; border-left: 6px solid currentColor; }
 .standings-controls { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding-block: 8px; }
 .filters { display: inline-flex; padding: 2px; border: 1px solid var(--line); border-radius: 4px; background: #131916; }
@@ -72,7 +73,9 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .rate-bar { height: 4px; width: 40px; background: #313b34; overflow: hidden; border-radius: 2px; }
 .rate-bar i { display: block; height: 100%; background: #91a991; }
 .standings tr:first-child .rate-bar i { background: var(--flame); }
-.rating-note { margin: 6px 0 0; }
+.standings-footer { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; margin-top: 6px; }
+.rating-note { margin: 0; }
+.standings-footer a { font-size: .82rem; text-underline-offset: 3px; }
 #humans { padding-block: 16px 32px; }
 #humans h1, #humans h2 { margin: 0; font: 650 1.18rem/1.3 var(--display); }
 #humans h2 { margin-block: 20px 6px; font-size: 1rem; }
@@ -86,6 +89,8 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .human-table .win { color: #a8dfc8; }
 .position-summary { display: block; white-space: nowrap; color: var(--soft); font-size: .8rem; }
 .human-table a { text-underline-offset: 3px; }
+.human-filters { margin: 3px 0 9px; }
+.game-mode { display: block; color: var(--soft); font-size: .78rem; white-space: nowrap; }
 #humans .table-note { font-size: .76rem; }
 @media (max-width: 720px) {
   .site-width { width: calc(100% - 28px); }
@@ -99,7 +104,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
   .overview { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
   .overview-copy { display: contents; }
   .overview h1 { grid-area: 1 / 1; font-size: 1.3rem; }
-  .play-micro { grid-area: 1 / 2; }
+  .play-map { grid-area: 1 / 2; }
   .overview p, .specs { grid-column: 1 / -1; margin: 0; }
   .season-info { display: grid; justify-items: end; font-size: .7rem; }
   .season-info span + span::before { content: none; }

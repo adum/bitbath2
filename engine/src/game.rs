@@ -5,6 +5,9 @@ use crate::map::{parse_setup, Map};
 use crate::rules::Rules;
 use crate::PROTOCOL_VERSION;
 
+#[cfg(feature = "serde_json")]
+mod checkpoint;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unit {
     pub id: u32,

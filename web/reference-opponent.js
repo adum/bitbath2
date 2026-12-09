@@ -49,6 +49,23 @@ class ReferenceOpponent {
     return this.request({ action: "init", lines, setup });
   }
 
+  // Restore observations to the strategy, including fog-of-war history. Run
+  // each past turn in the worker with the same per-turn deadline as live play.
+  async restore(turns, human, progress) {
+    let from = 0, steps = 0;
+    for (let i = 0; i < turns.length; i++) {
+      const t = turns[i];
+      steps += 1 + t.orders.length;
+      if (t.player === human) continue;
+      const complete = i + 1 < turns.length || t.ended || t.used_ms > 0 || t.orders.length > 0;
+      if (!complete) break;
+      progress(t.round);
+      await this.request({ action: "history", turns: turns.slice(from, i + 1) });
+      this.synced = steps;
+      from = i + 1;
+    }
+  }
+
   async turn(lines, send, script) {
     const orders = await this.request({ action: "turn", lines, steps: script.slice(this.synced) });
     for (const { line, reply } of orders) {

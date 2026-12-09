@@ -74,7 +74,12 @@
     link.className = g.outcome || "unfinished";
     const match = (g.player || "Guest") + " vs " + g.opponent;
     link.setAttribute("aria-label", g.outcome ? link.textContent + " · watch " + match : "View latest position · " + match);
-    const tr = row([g.player || "Guest", g.opponent, g.map, g.round, link, time]);
+    const tr = row([playerLink(g.playerId, g.player || "Guest"), g.opponent, g.map, g.round, link, time]);
+    const mode = document.createElement("small");
+    mode.className = "game-mode";
+    const delta = g.eloAfter == null ? null : g.eloAfter - g.eloBefore;
+    mode.textContent = !g.rated ? "Unrated" : delta == null ? "Rated" : "Rated · " + (delta > 0 ? "+" : "") + delta + " Elo";
+    tr.cells[2].append(mode);
     if (!g.outcome) {
       tr.cells[4].prepend("Unfinished · ");
       tr.cells[4].append(positionFor(g));
@@ -82,21 +87,44 @@
     return tr;
   }
 
+  function playerLink(id, name) {
+    if (!id) return name;
+    const link = document.createElement("a");
+    link.href = PlayerAccount.profileUrl(id);
+    link.textContent = name;
+    return link;
+  }
   let loading = false;
   let previous = "";
+  let selected = "Islets", ladders = [];
+  function showLadder() {
+    const all = selected === "all";
+    document.getElementById("all-standings").hidden = !all;
+    document.getElementById("rated-standings").hidden = all;
+    for (const button of document.querySelectorAll("[data-ladder]")) button.setAttribute("aria-pressed", String(button.dataset.ladder === selected));
+    document.getElementById("standings-note").textContent = all ? "Ranked by wins, then win rate in finished games." :
+      "Each map starts at 1,000 Elo. Players appear after their first rated result.";
+    if (all) return;
+    document.getElementById("elo-table").setAttribute("aria-label", selected + " human ratings");
+    display("rating-rows", ladders.filter(p => p.map === selected).map(p => row([p.rank, playerLink(p.playerId, p.name), number.format(p.elo), p.games])),
+      4, "No rated " + selected + " games have finished yet.");
+  }
+  for (const button of document.querySelectorAll("[data-ladder]")) button.onclick = () => { selected = button.dataset.ladder; showLadder(); };
   async function refresh() {
     if (loading || document.hidden || location.protocol === "file:") return;
     loading = true;
     try {
       const response = await fetch("/api/scoreboard", { cache: "no-store", signal: AbortSignal.timeout(15000) });
       if (!response.ok) throw new Error();
-      const { summary: s, players, recent } = await response.json();
+      const { summary: s, players, recent, ladders: standings } = await response.json();
+      ladders = standings || [];
+      showLadder();
       previous = [number.format(s.started) + " started", number.format(s.finished) + " finished",
         number.format(s.started - s.finished) + " unfinished", number.format(s.wins) + " human wins" +
         (s.finished ? " (" + rate(s.wins, s.finished) + ")" : "")].join(" · ");
       if (s.avgRounds !== null) previous += " · " + s.avgRounds + " rounds on average in finished games";
       totals.textContent = previous;
-      display("human-rows", players.map((p, i) => row([p.finished ? i + 1 : "—", p.name, p.games, p.games - p.finished,
+      display("human-rows", players.map((p, i) => row([p.finished ? i + 1 : "-", playerLink(p.playerId, p.name), p.games, p.games - p.finished,
         p.wins, p.draws, p.losses, rate(p.wins, p.finished)])), 8, "No named players have started a game yet.");
       const partials = new Set(recent.filter(g => !g.outcome).map(g => g.id));
       for (const id of positions.keys()) if (!partials.has(id)) positions.delete(id);
