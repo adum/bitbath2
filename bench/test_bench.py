@@ -409,7 +409,12 @@ class FakeArena:
     the games."""
 
     def __init__(self):
-        self.files, self.tournaments, self.failing, self.refreshed = {}, [], set(), 0
+        self.files, self.tournaments, self.failing, self.refreshed, self.minutes = {}, [], set(), 0, 0
+
+    def now(self):
+        """The time, which is a minute later each time it is asked."""
+        self.minutes += 1
+        return f"2026-01-01T{self.minutes // 60:02d}:{self.minutes % 60:02d}:00+00:00"
 
     def docker(self, image, *, cpus, memory):
         self.files = {}
@@ -481,7 +486,7 @@ class GuestsInTheArena(unittest.TestCase):
             name: {"kind": "reference", "source": f"bots/{name}_bot.py",
                    "archive": archive_of({"bot.toml": f'run = "{name}"\n'.encode()})} for name in ("naval", "forager")}
         with mock.patch.multiple(arena, Docker=world.docker, stream=world.stream, download=world.download,
-                                 committed=lambda commit, path: b"", reference_bots=references,
+                                 committed=lambda commit, path: b"", reference_bots=references, now=world.now,
                                  refresh_leaderboard=world.refresh, SEASONS=home / "arena", ENTRIES=home / "entries"), \
                 mock.patch.object(guests, "GUESTS", home / "guests"), \
                 contextlib.redirect_stdout(io.StringIO()) as said:
@@ -502,8 +507,9 @@ class GuestsInTheArena(unittest.TestCase):
             home = Path(directory)
             season, with_guests = home / "arena" / "s1", home / "arena" / "s1" / "guests"
             own = lambda: {name: (season / name).read_bytes() for name in ("games.jsonl", "ratings.json")}
+            dated = lambda: json.loads((season / "arena.json").read_text(encoding="utf-8"))["updated"]
             self.play(world, home)
-            before = own()
+            before, date = own(), dated()
             self.assertEqual((len(lines(season / "games.jsonl")), with_guests.exists()), (4, False))
 
             # A guest's games are a second tournament, which starts from the season's games.
@@ -546,6 +552,15 @@ class GuestsInTheArena(unittest.TestCase):
             self.assertEqual(world.tournaments[-1], ("/workspace/arena/out", ["naval", "forager"], 0))
             self.assertEqual(((with_guests / "games.jsonl").read_bytes(), own()), (guests_before, before))
             self.assertEqual(world.refreshed, 5)
+
+            # A season's date is that of its own last game, and the homepage shows it with the
+            # standings. None of those runs played one, and a run that does moves the date.
+            self.assertEqual(dated(), date)
+            games = season / "games.jsonl"
+            games.write_bytes(b"".join(games.read_bytes().splitlines(keepends=True)[:-1]))
+            self.play(world, home)
+            self.assertEqual(world.tournaments[-1], ("/workspace/arena/out", ["naval", "forager"], 1))
+            self.assertGreater(dated(), date)
 
     def test_a_guest_that_fails_its_check_sits_out(self):
         world = FakeArena()

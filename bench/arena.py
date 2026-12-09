@@ -288,8 +288,9 @@ def arena(args):
         configs[Path(settings["check_config"]).name] = committed(commit, settings["check_config"])
         docker.put(container, archive_of(configs), f"{HOME}/configs")
         games = season / "games.jsonl"
-        if games.is_file():
-            docker.put(container, archive_of({"games.jsonl": games.read_bytes()}), f"{HOME}/out")
+        played = games.read_bytes() if games.is_file() else None
+        if played is not None:
+            docker.put(container, archive_of({"games.jsonl": played}), f"{HOME}/out")
 
         # A bot owns its directory while it is built. After that root does,
         # and the bot, which the runner then runs as the user numbered like
@@ -317,9 +318,10 @@ def arena(args):
 
         # The season's own record names no guest, and the guests have one of their own.
         state.update(track=track["name"], kit_sha256=image["kit_sha256"], kit_commit=commit, image=image["id"],
-                     updated=now(), settings=settings,
-                     failed_checks={name: why for name, why in failed.items() if name in bots})
+                     settings=settings, failed_checks={name: why for name, why in failed.items() if name in bots})
         state["bots"].update({name: {k: bots[name][k] for k in ("kind", "source", "sha256")} for name in playing})
+        if "updated" not in state:
+            state["updated"] = now()
         write_json(state_path, state)
         if visitors:
             guest_results.mkdir(exist_ok=True)
@@ -334,6 +336,12 @@ def arena(args):
         finally:
             # Whatever was played is kept, so the next run continues from it.
             download(container, f"{HOME}/out", season)
+            # A season's date is that of its own last game, and the homepage
+            # shows it with the standings. A run that only plays guests, or
+            # finds nothing left to play, leaves it.
+            if games.is_file() and games.read_bytes() != played:
+                state["updated"] = now()
+                write_json(state_path, state)
         if visiting:
             # The season's tournament is over, with only its own bots in it.
             # The guests' is a second one, in a directory of its own, that
