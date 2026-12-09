@@ -666,10 +666,21 @@
       this.order(op + " " + unit.id + (amount ? " " + amount : ""));
     }
 
+    /**
+     * Whether a city of the human's was taken this turn: it had another owner
+     * as the turn began. The engine counts a capture as the city's build for
+     * the turn, so it can't build until the next.
+     * @param {any} city
+     */
+    takenThisTurn(city) {
+      const start = v.base.state?.cities?.[city.id];
+      return !!start && start[0] !== city.owner;
+    }
+
     /** Why a city of the human's can't build a unit type right now, or "" if it can. @param {any} city @param {any} type */
     cantBuild(city, type) {
       const view = this.kit.view;
-      if (city.built) return "This city has built its unit for this turn.";
+      if (city.built) return this.takenThisTurn(city) ? "A city can't build on the turn it is captured." : "This city has built its unit for this turn.";
       if (type.naval) {
         // A ship goes onto the water next to a port (STRATEGIC.md §6).
         if (!this.world.isPort(city.hex)) return "Only a port, a city next to water, builds ships.";
@@ -1874,7 +1885,7 @@
         const whys = types.map((type) => this.cantBuild(city, type));
         const build = part("sel-build");
         const title = el("div", "", "sel-title");
-        title.append(el("b", "Build"), el("span", city.built ? "done for this turn" : "one unit a turn"));
+        title.append(el("b", "Build"), el("span", !city.built ? "one unit a turn" : this.takenThisTurn(city) ? "captured this turn" : "done for this turn"));
         const grid = el("div", "", "sel-grid");
         // The default game's five types fit one row.
         if (types.length <= 5) grid.style.gridTemplateColumns = "repeat(" + types.length + ", minmax(0, 1fr))";
