@@ -2317,10 +2317,71 @@
    * @type {{id: string, name: string, label?: string, about: string, rules: string[] | "any", maps: string[] | "any", rated: string | null, command: string, create: (seed: number) => any}[]}
    */
   const opponents = Bots.list.map((/** @type {any} */ b) => Object.assign({ command: "built-in " + b.id + " bot", rated: b.id }, b));
-  for (const kind of opponents) {
-    const option = el("option", kind.name);
-    option.value = kind.id;
-    $("opponent").append(option);
+
+  /**
+   * The mark in the opponent list on a bot that knows the rules with ships
+   * and food: an anchor, asked for as text so it is drawn in the text's own
+   * color and not as a picture.
+   */
+  const NAVAL = "⚓︎";
+
+  /** Whether a bot is known to know the rules with ships and food. One on disk that the index doesn't know isn't. @param {any} bot */
+  const knowsNaval = (bot) => Array.isArray(bot.rules) && bot.rules.includes("strategic");
+
+  /** The languages bots are written in, as the bot index spells them, in words. @type {Record<string, string>} */
+  const LANGUAGES = { python: "Python", "c++": "C++", rust: "Rust", javascript: "JavaScript", typescript: "TypeScript", go: "Go", java: "Java", c: "C" };
+
+  /** What sort of bot one is, for the opponent list: "Reference bot · Python", say, or "LLM entry · C++". @param {any} kind */
+  function botType(kind) {
+    const sort = { reference: "Reference bot", sample: "Sample bot", entry: "LLM entry" }[/** @type {string} */ (kind.kind)];
+    const language = kind.language ? LANGUAGES[kind.language] || V.capitalize(kind.language) : "";
+    const disk = kind.id.startsWith("disk:") ? (sort ? "on disk" : "On disk") : "";
+    return [sort, language, disk].filter(Boolean).join(" · ");
+  }
+
+  /**
+   * A row of the opponent list: a radio button, hidden, with the bot's name,
+   * what sort of bot it is, and its rating on the map picked, which
+   * offerOpponents() fills in.
+   * @param {any} kind
+   */
+  function opponentRow(kind) {
+    const input = /** @type {HTMLInputElement} */ (document.createElement("input"));
+    input.type = "radio";
+    input.name = "opponent";
+    input.value = kind.id;
+    const row = el("label", "", "opp-row");
+    row.dataset.id = kind.id;
+    const name = el("span", kind.name, "opp-name");
+    if (knowsNaval(kind)) {
+      const anchor = el("span", " " + NAVAL, "opp-naval");
+      anchor.title = "Knows the rules with ships and food";
+      name.append(anchor);
+    }
+    row.append(input, name, el("span", "", "opp-rating"), el("span", botType(kind), "opp-type"));
+    $("opponent").append(row);
+  }
+  for (const kind of opponents) opponentRow(kind);
+
+  /** The id of the opponent picked in the dialog, or "" if none is. */
+  function pickedOpponent() {
+    const input = /** @type {HTMLInputElement | null} */ ($("opponent").querySelector("input:checked"));
+    return input ? input.value : "";
+  }
+
+  /** @param {string} id */
+  function pickOpponent(id) {
+    for (const input of /** @type {NodeListOf<HTMLInputElement>} */ ($("opponent").querySelectorAll("input"))) input.checked = input.value === id;
+  }
+
+  /** Scrolls the opponent list, and only it, to show the one picked. */
+  function showPickedOpponent() {
+    const list = $("opponent");
+    const row = /** @type {HTMLElement | null} */ (list.querySelector(".opp-row:has(input:checked)"));
+    if (!row || !list.clientHeight) return;
+    const top = row.offsetTop - list.offsetTop;
+    if (top < list.scrollTop) list.scrollTop = top - 2;
+    else if (top + row.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = top + row.offsetHeight - list.clientHeight + 2;
   }
 
   /** A map's size in hexes, from its config: the default game's 40 × 30 unless it says otherwise. @param {any} map */
@@ -2366,7 +2427,7 @@
   const requestedBot = opponents.find((b) => b.id === query.get("bot"));
   const initial = initialMap(query.get("map"), requestedBot);
   pickMap(initial.id);
-  $("opponent").value = (requestedBot && canPlayMap(requestedBot, initial) ? requestedBot : defaultOpponent(initial)).id;
+  pickOpponent((requestedBot && canPlayMap(requestedBot, initial) ? requestedBot : defaultOpponent(initial)).id);
 
   /** A bot-only link opens the first compatible map. @param {string | null} id @param {any} bot */
   function initialMap(id, bot) {
@@ -2405,7 +2466,7 @@
   }
 
   /**
-   * A bot's rating for a map: the number for the opponent menu, and a
+   * A bot's rating for a map: the number for the opponent list, and a
    * sentence on where it comes from, each empty if there's nothing to say.
    * @param {any} kind @param {any} map @returns {[string, string]}
    */
@@ -2427,16 +2488,6 @@
     if (r.stale) text += ", before its latest changes";
     return [String(r.rating), text + "." + elsewhere];
   }
-
-  /**
-   * The mark in the opponent menu on a bot that knows the rules with ships
-   * and food: an anchor, asked for as text so it is drawn in the menu's
-   * own color and not as a picture. A menu's options can hold nothing but text.
-   */
-  const NAVAL = "⚓︎";
-
-  /** Whether a bot is known to know the rules with ships and food. One on disk that the index doesn't know isn't. @param {any} bot */
-  const knowsNaval = (bot) => Array.isArray(bot.rules) && bot.rules.includes("strategic");
 
   let preferRated = true;
   function describeRating() {
@@ -2463,7 +2514,7 @@
   /** Describe the selected map, match type and opponent. */
   function describe() {
     const map = pickedMap();
-    const kind = opponents.find((b) => b.id === $("opponent").value) || opponents[0];
+    const kind = opponents.find((b) => b.id === pickedOpponent()) || opponents[0];
     $("map-about").textContent = map.about;
     describeRating();
     const naval = knowsNaval(kind) ? NAVAL + " Knows the rules with ships and food." : "";
@@ -2471,35 +2522,38 @@
   }
 
   /**
-   * Offers the opponents that can play the map picked, each with its rating
-   * there and an anchor if it knows the rules with ships and food, and
-   * picks one of them if the one picked can't. The bots built in
+   * Lists the opponents that can play the map picked, each with its rating
+   * there, and picks one of them if the one picked can't. The bots built in
    * come first, then the ones on disk, each weakest first, and the ones
    * without a rating after those, in the index's order.
    */
   function offerOpponents() {
     const map = pickedMap();
-    const select = /** @type {HTMLSelectElement} */ ($("opponent"));
-    const previous = select.value;
+    const list = $("opponent");
+    const previous = pickedOpponent();
     const fits = (/** @type {string} */ id) => {
       const kind = opponents.find((b) => b.id === id);
       return !!kind && canPlayMap(kind, map);
     };
-    /** @type {[HTMLOptionElement, number, number, number][]} */
+    /** @type {[HTMLElement, number, number, number][]} */
     const order = [];
-    for (const option of Array.from(select.options)) {
-      const kind = opponents.find((b) => b.id === option.value);
+    for (const row of /** @type {HTMLElement[]} */ (Array.from(list.querySelectorAll(".opp-row")))) {
+      const kind = opponents.find((b) => b.id === row.dataset.id);
       if (!kind) continue;
       const [number] = rating(kind, map);
-      option.textContent = (kind.label || kind.name) + (knowsNaval(kind) ? " " + NAVAL : "") + (number ? " · " + number : "");
-      option.hidden = option.disabled = !fits(option.value);
-      order.push([option, kind.id.startsWith("disk:") ? 1 : 0, number ? Number(number) : Infinity, opponents.indexOf(kind)]);
+      /** @type {HTMLElement} */ (row.querySelector(".opp-rating")).textContent = number;
+      const input = /** @type {HTMLInputElement} */ (row.querySelector("input"));
+      row.hidden = input.disabled = !fits(kind.id);
+      order.push([row, kind.id.startsWith("disk:") ? 1 : 0, number ? Number(number) : Infinity, opponents.indexOf(kind)]);
     }
     // Two without a rating compare as NaN, which falls through to their places in the list.
     order.sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[3] - b[3]);
-    for (const [option] of order) select.append(option);
-    select.value = fits(previous) ? previous : defaultOpponent(map).id;
+    for (const [row] of order) list.append(row);
+    // On a map with ships and food, every bot listed knows them: the anchors go.
+    list.classList.toggle("strategic", map.rules === "strategic");
+    pickOpponent(fits(previous) ? previous : defaultOpponent(map).id);
     describe();
+    showPickedOpponent();
   }
   $("map-size").addEventListener("change", offerOpponents);
   $("opponent").addEventListener("change", describe);
@@ -2534,10 +2588,10 @@
               return bot;
             },
           };
+          // What sort of bot it is, if the bot index knows it.
+          if (known) Object.assign(item, { kind: known.kind, language: known.language });
           opponents.push(item);
-          const option = el("option", item.label);
-          option.value = item.id;
-          $("opponent").append(option);
+          opponentRow(item);
         }
         // Labels them with their ratings, and hides the ones that can't play the map picked.
         offerOpponents();
@@ -2658,6 +2712,7 @@
     abandonNote.hidden = !(current && !current.over && !current.closed);
     $("new-game").showModal();
     drawPreviews();
+    showPickedOpponent();
   }
 
   $("new-game-button").onclick = $("play-button").onclick = $("play-again").onclick = openDialog;
@@ -2710,7 +2765,7 @@
     $("new-game-error").textContent = "";
     const seed = seedChosen();
     try {
-      await start({ bot: $("opponent").value, map: pickedMap().id, human: Number($("side-choice").value), seed, rated: $("rated-match").checked });
+      await start({ bot: pickedOpponent(), map: pickedMap().id, human: Number($("side-choice").value), seed, rated: $("rated-match").checked });
       $("new-game").close();
       $("arena").scrollIntoView({ block: "start" });
       $("arena").focus({ preventScroll: true });

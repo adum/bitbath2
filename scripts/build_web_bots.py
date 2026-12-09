@@ -26,7 +26,7 @@ VERSION = "0.28.3"
 RUNTIME_DIR = f"pyodide-{VERSION}"
 INTEGRITY = "rtCsyTU55oNGpLzSVuAd55ZvruJDEX8o6keSdWKN9jPeBVSNlynaKFG7eRqkiIgU7i2M6HEgYtm0atCEQX3u4A=="
 # What the page needs to know of each of its bots, besides its id.
-PAGE_FIELDS = ("name", "about", "rules", "maps", "play_page")
+PAGE_FIELDS = ("name", "about", "kind", "language", "rules", "maps", "play_page")
 
 
 def build(root):

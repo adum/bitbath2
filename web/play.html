@@ -164,6 +164,7 @@
     <button title="Close (Esc)" aria-label="Close">✕</button>
   </form>
   <div id="new-game-body">
+  <div id="new-game-main">
     <a href="challenges.html" class="wide" data-challenges>Challenge a human player</a>
     <span id="map-label">Map</span>
     <div id="map-size" role="radiogroup" aria-labelledby="map-label" aria-describedby="map-about"></div>
@@ -174,9 +175,6 @@
       <label><input type="radio" name="match-type" value="rated" id="rated-match" checked>Rated</label>
     </div>
     <div class="hint" id="rating-hint" aria-live="polite"></div>
-    <label for="opponent">Opponent</label>
-    <select id="opponent" aria-describedby="opponent-about"></select>
-    <div class="hint" id="opponent-about"></div>
     <label for="side-choice">You play</label>
     <select id="side-choice">
       <option value="1">Red, moving first</option>
@@ -185,8 +183,16 @@
     <label for="seed">Map seed</label>
     <input id="seed" type="number" min="0" step="1" placeholder="random">
     <div class="hint">The maps above are this seed's. Leave it as it is to play them, or type another. The same seed and map always give the same map.</div>
+  </div>
+  <section id="opponent-pane">
+    <span id="opponent-label">Opponent</span>
+    <div id="opponent" role="radiogroup" aria-labelledby="opponent-label" aria-describedby="opponent-about"></div>
+    <div class="hint" id="opponent-about"></div>
+  </section>
+  <div id="new-game-foot">
     <div class="wide" id="new-game-error" role="status"></div>
     <button id="start" class="primary wide">Log in to play</button>
+  </div>
   </div>
 </dialog>
 </main>
