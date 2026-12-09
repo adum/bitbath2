@@ -1027,7 +1027,7 @@
       ctx.save();
       ctx.lineCap = ctx.lineJoin = "round";
       // Lines are drawn twice: dark and a little wider, then in the autopilot's color on top, so they show on any terrain.
-      for (const [color, width] of [["rgba(0,0,0,.55)", Math.max(4, s * 0.2)], [PILOT_COLOR, Math.max(2, s * 0.11)]]) {
+      for (const [color, width] of [["rgba(0,0,0,.55)", Math.max(2.5, s * 0.1)], [PILOT_COLOR, Math.max(1.2, s * 0.055)]]) {
         ctx.strokeStyle = ctx.fillStyle = /** @type {string} */ (color);
         ctx.lineWidth = /** @type {number} */ (width);
         for (const { step, pts, ring } of shapes) {
