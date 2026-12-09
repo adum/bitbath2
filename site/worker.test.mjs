@@ -7,6 +7,103 @@ import Engine from "../web/engine.js";
 import bots from "../web/bots.js";
 import Kit from "../web/kit.js";
 
+test("human invitations, private turns and two-sided map ratings", async () => {
+  const module = new WebAssembly.Module(readFileSync(new URL("../dist/server/engine.wasm", import.meta.url)));
+  const configs = Object.fromEntries(["micro","islets"].map(map => [map,readFileSync(new URL("../configs/"+map+".toml",import.meta.url),"utf8")]));
+  const env={DB:localDatabase(),BITBATH_KEY_SECRET:crypto.randomUUID(),runtime:{engine:()=>new Engine(new WebAssembly.Instance(module).exports),configs,bots}};
+  const req=(path,token,body)=>worker.fetch(new Request("https://game.test/api/"+path,{method:body===undefined?"GET":"POST",
+    headers:{"Authorization":"Bearer "+token},body:JSON.stringify(body)}),env);
+  const register=async name=>(await req("account/register","",{name,email:name+"@example.test",password:"x"})).json();
+  const alice=await register("Alice"), bob=await register("Bob"), third=await register("Cora");
+  const invite=async (rated,map)=> (await req("challenges",alice.token,{recipient:bob.user.id,map,rated})).json();
+  const action=(id,verb,who)=>req("challenges/"+id+"/"+verb,who.token,{});
+  assert.equal((await req("challenges","")).status,401);
+  assert.equal((await req("challenges",alice.token,{recipient:alice.user.id})).status,400);
+  assert.deepEqual((await (await req("challenges/players?q=bo",alice.token)).json()).players,[{id:bob.user.id,name:"Bob"}]);
+  let {id}=await invite(true,"micro");
+  assert.equal((await action(id,"accept",third)).status,409);
+  assert.equal((await action(id,"accept",alice)).status,409);
+  assert.equal((await action(id,"cancel",bob)).status,409);
+  assert.equal((await action(id,"decline",bob)).status,200);
+  assert.equal((await action(id,"accept",bob)).status,409);
+  ({id}=await invite(true,"micro"));
+  assert.equal((await action(id,"cancel",alice)).status,200);
+  for(const rated of [true,false]){
+    ({id}=await invite(rated,"micro"));
+    assert.equal((await req("challenges",alice.token,{recipient:bob.user.id,map:"micro",rated})).status,409);
+    const accepted=await Promise.all([action(id,"accept",bob),action(id,"accept",bob)]);
+    assert.ok(accepted.every(r=>r.status===200));
+    const path="matches/"+id, turn=(who,revision,orders=[],endTurn=true)=>req(path+"/turns",who.token,{revision,orders,endTurn});
+    const start=await (await req(path,alice.token)).json();
+    const [first,second]=start.game.seat===1?[alice,bob]:[bob,alice];
+    const initial=await (await req(path,first.token)).json();
+    assert.ok(initial.board.units.every(u=>u[1]===1 || +initial.board.vis[new Kit.World(initial.header.setup).index([u[3],u[4]])]===1));
+    assert.ok(!JSON.stringify(initial).includes("checkpoint"));
+    for(const p of [first,second]){
+      const profile=await (await req("players/"+p.user.id,p.token)).json();
+      assert.equal(profile.active.games[0].id,id);
+      assert.equal(profile.active.games[0].yourTurn,p===first?1:0);
+      assert.equal((await (await req("challenges",p.token)).json()).games[0].id,id);
+      assert.equal((await req("games/"+id+"/resume",p.token,{})).status,404);
+      const {key}=await (await req("account/key",p.token)).json();
+      assert.equal((await (await req("v1/games/"+id,key)).json()).game.seat,p===first?1:2);
+      assert.equal((await (await req("v1/games/current?source=human",key)).json()).game.id,id);
+    }
+    assert.equal((await req("games/"+id+"/replay")).status,404);
+    assert.equal((await req(path,third.token)).status,404);
+    assert.equal((await turn(second,0)).status,409);
+    assert.equal((await req(path+"?since=0",second.token)).status,204);
+    const c=initial.board.cities.findIndex(city=>city[0]===1);
+    const build=await (await turn(first,0,["B "+c+" I"],false)).json();
+    assert.equal(build.game.yourTurn,true);assert.equal(build.replies.length,1);
+    const races=await Promise.all([turn(first,1),turn(first,1)]);
+    assert.deepEqual(races.map(r=>r.status).sort(),[200,409]);
+    const handoff=await (await req(path,second.token)).json();
+    assert.equal(handoff.game.yourTurn,true);assert.equal(handoff.board.player,2);
+    assert.equal((await turn(second,2)).status,200);
+    assert.equal((await (await req(path,first.token)).json()).game.round,2);
+    const after=await (await req(path+"/resign",second.token,{revision:3})).json();
+    assert.equal(after.game.outcome,"loss");
+    assert.equal((await req(path+"/resign",second.token,{revision:3})).status,409);
+    const replay=(await (await req("games/"+id+"/replay")).text()).trim().split("\n").map(JSON.parse);
+    assert.equal(replay.at(-1).winner,1);
+    assert.deepEqual(replay.filter(t=>t.type==="turn").map(t=>t.player),[1,2,1]);
+    for(const p of [first,second]){
+      const profile=await (await req("players/"+p.user.id,p.token)).json();
+      assert.equal(profile.active.games.length,0);
+      assert.equal(profile.finished.games.find(g=>g.id===id).outcome,p===first?"win":"loss");
+      assert.equal(profile.ratings.micro.games,1);assert.equal(profile.ratings.islets.games,0);
+      if(rated) assert.equal(profile.ratings.micro.elo,p===first?1016:984);
+    }
+  }
+  const board=await (await req("scoreboard")).json();
+  assert.equal(board.summary.finished,2);assert.equal(board.players.length,2);
+  assert.equal(board.recent.length,2);assert.equal(board.ladders.length,2);
+  ({id}=await invite(true,"islets"));
+  await action(id,"accept",bob);
+  const draw=(who,revision,decision)=>req("matches/"+id+"/draw",who.token,{revision,decision});
+  assert.equal((await draw(alice,0,"offer")).status,200);
+  assert.equal((await draw(alice,1,"accept")).status,409);
+  assert.equal((await draw(bob,1,"decline")).status,200);
+  assert.equal((await draw(bob,2,"offer")).status,200);
+  assert.equal((await draw(bob,3,"withdraw")).status,200);
+  assert.equal((await draw(alice,4,"offer")).status,200);
+  assert.equal((await (await draw(bob,5,"accept")).json()).game.outcome,"draw");
+  for (const p of [alice,bob]) {
+    const profile=await (await req("players/"+p.user.id,p.token)).json();
+    assert.deepEqual(profile.ratings.islets,{elo:1000,games:1});
+  }
+  configs.micro += "\nround_limit = 1";
+  ({id}=await invite(false,"micro"));
+  await action(id,"accept",bob);
+  const first=(await (await req("matches/"+id,alice.token)).json()).game.yourTurn ? alice : bob;
+  for (const [i,p] of [first,first===alice?bob:alice].entries()) {
+    const data=await (await req("matches/"+id+"/turns",p.token,{revision:i,orders:[]})).json();
+    if (i===1) assert.equal(data.game.status,"finished");
+  }
+});
+
+
 // Exercise the Worker's D1 statements and transactions against SQLite.
 function localDatabase(withGuests = false) {
   const db = new DatabaseSync(":memory:");

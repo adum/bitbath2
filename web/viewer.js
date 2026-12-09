@@ -1443,7 +1443,7 @@
     // fog of war lets them: the units in sight, and none of the orders.
     const fog = fogged();
     const secretTurn = !!(fog && turn && turn.player !== fog);
-    let title = "Start";
+    let title = v.play?.position ? "Round " + st.round + " · " + playerName(st.player) : "Start";
     if (turn) title = "Round " + st.round + " · " + playerName(st.player) + " (P" + st.player + ")";
     if (v.pos === v.steps && v.replay.result) {
       const res = v.replay.result;
@@ -2086,7 +2086,7 @@
       v.deaths = [];
     }
     v.pos = Math.max(0, Math.min(v.steps, k));
-    v.state = v.engine.seek(v.pos);
+    v.state = v.play?.position || v.engine.seek(v.pos);
     v.marks = turnMarks();
     v.built = new Set();
     if (v.pos > 0) {

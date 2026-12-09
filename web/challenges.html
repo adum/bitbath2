@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101413"><title>Challenges | Bitbath</title>
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="home.css"><link rel="stylesheet" href="account.css"><link rel="stylesheet" href="player.css"><link rel="stylesheet" href="challenges.css">
+</head>
+<body><header class="site-header"><div class="site-width nav-inner">
+  <a class="brand" href="/" aria-label="Bitbath home"><img src="mark.svg" width="26" height="26" alt="">Bitbath</a>
+  <nav aria-label="Main navigation"><a href="/">Leaderboard</a><a href="humans.html">Humans</a><a href="challenges.html" aria-current="page">Challenges</a><a href="play.html">Play</a></nav>
+  <button type="button" data-account>Log in</button>
+</div></header>
+<main class="profile site-width lobby"><h1>Human challenges</h1>
+  <p id="notice" role="status"></p>
+  <button id="sign-in" type="button" hidden>Log in to challenge a player</button>
+  <div id="lobby" hidden>
+    <section><h2>Games in progress</h2><div id="matches"></div></section>
+    <section><h2>Invitations</h2><div id="invites"></div></section>
+    <section><h2>Challenge a player</h2>
+      <form id="challenge-form">
+        <div class="player-field"><label>Find a player<input id="search" type="search" placeholder="Search by name" maxlength="48"></label>
+          <label>Opponent<select id="recipient" required></select></label></div>
+        <div class="challenge-options"><label>Map<select id="map"><option value="islets">Islets</option><option value="micro">Micro</option></select></label>
+          <label>Match type<select id="mode"><option value="rated">Rated</option><option value="unrated">Unrated</option></select></label>
+          <button class="play-map" type="submit">Send challenge</button></div>
+        <p class="muted">Rated games count toward both players’ Elo on the selected map.</p>
+        <p id="form-status" role="status"></p>
+      </form>
+    </section>
+  </div>
+</main><script src="account.js"></script><script src="challenges.js"></script></body></html>

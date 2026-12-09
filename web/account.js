@@ -134,6 +134,23 @@ const PlayerAccount = (() => {
     }
   });
   const ready = probe.then(playLocally).then(refresh).catch(() => null);
+  const links = [...document.querySelectorAll('nav a[href="challenges.html"],header a[data-challenges]')];
+  async function notices() {
+    for (const link of document.querySelectorAll("[data-challenges]")) link.hidden = local;
+    if (!links.length || document.hidden) return;
+    const active = session;
+    if (!active) { for (const link of links) link.textContent="Challenges"; return; }
+    try {
+      const r = await fetch("/api/challenges/count",{headers:{Authorization:"Bearer "+active.token},cache:"no-store"});
+      if (!r.ok) return;
+      const {awaiting} = await r.json();
+      if (session === active) for (const link of links) link.textContent = awaiting ? "Challenges ("+awaiting+")" : "Challenges";
+    } catch {}
+  }
+  ready.then(notices);
+  window.addEventListener("bitbath-account",notices);
+  window.addEventListener("focus",notices);
+  if (links.length) setInterval(notices,30000);
   return {
     requireUser, invalidate, ready, refresh, profileUrl,
     /** Whether the page plays without an account. False until `ready` has found out. */

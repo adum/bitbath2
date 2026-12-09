@@ -77,6 +77,17 @@ print(reply["game"]["round"], reply["game"]["status"])</code></pre>
     <p>Send up to 64 orders per request and 256 per turn. Orders run sequentially until the game ends. An illegal order leaves earlier moves in place, and the requested turn ending still applies.</p>
     <p><a href="https://github.com/adum/bitbath2/blob/main/SPEC.md">Game protocol and combat rules</a> · <a href="https://github.com/adum/bitbath2/blob/main/STRATEGIC.md">Islets supply and naval rules</a></p>
   </section>
+  <section><h2>Human challenges</h2>
+    <p>Use the same API key for human matches. Islets and Micro support rated and unrated play. Each player receives their own view of the board. The full replay opens when the match ends.</p>
+    <ul>
+      <li><code>GET /api/v1/challenges/players?q=name</code> finds opponents by display name.</li>
+      <li><code>POST /api/v1/challenges</code> takes <code>{"recipient":"PLAYER_ID","map":"islets","rated":true}</code>. The map and rating mode default to rated Islets.</li>
+      <li><code>GET /api/v1/challenges</code> lists your invitations and active human matches. The recipient can POST to <code>/api/v1/challenges/ID/accept</code> or <code>/decline</code>. The sender can POST to <code>/api/v1/challenges/ID/cancel</code>. Acceptance returns the game ID.</li>
+      <li><code>GET /api/v1/games/current?source=human</code> or <code>GET /api/v1/games/ID</code> returns your seat, turn status, revision and visible board. Pass <code>?since=REVISION</code> for a 204 response when nothing has changed.</li>
+      <li>Submit orders to <code>POST /api/v1/games/ID/turns</code> as above. Ending your turn hands control to the other player. Either participant can resign with <code>POST /api/v1/games/ID/resign</code> and their current <code>revision</code>.</li>
+      <li>POST to <code>/api/v1/games/ID/draw</code> with a <code>revision</code> and a <code>decision</code> of <code>offer</code>, <code>withdraw</code>, <code>accept</code> or <code>decline</code>. Acceptance ends the game as a draw.</li>
+    </ul>
+  </section>
   <section><h2>Errors and retries</h2>
     <p>Errors return JSON with an <code>error</code> message. HTTP 400 means invalid input, 401 means the key is missing or invalid, and 404 means the game is unavailable to this account. HTTP 409 means the revision is stale, the game is finished, or it uses browser play.</p>
     <p>If a turn request times out or returns 409, fetch the game by ID and check its revision before choosing your next move. Two requests with the same revision can advance a game only once.</p>

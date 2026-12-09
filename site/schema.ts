@@ -1,4 +1,4 @@
-import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const accounts = sqliteTable("accounts", {
   id: text("id").primaryKey(),
@@ -36,7 +36,21 @@ export const games = sqliteTable("games", {
   apiRevision: integer("api_revision"),
   apiState: text("api_state"),
   apiWriteId: text("api_write_id"),
-}, (g) => [index("games_recent").on(g.updatedAt), index("games_account_recent").on(g.accountId, g.updatedAt, g.id)]);
+  secondAccountId: text("second_account_id").references(() => accounts.id),
+  activeSeat: integer("active_seat"),
+}, (g) => [index("games_recent").on(g.updatedAt), index("games_account_recent").on(g.accountId, g.updatedAt, g.id),
+  index("games_second_recent").on(g.secondAccountId, g.updatedAt)]);
+
+// Only pending invitations live here. Acceptance creates a game with the same id.
+export const challenges = sqliteTable("challenges", {
+  id: text("id").primaryKey(),
+  sender: text("sender").notNull().references(() => accounts.id),
+  recipient: text("recipient").notNull().references(() => accounts.id),
+  map: text("map").notNull(),
+  rated: integer("rated").notNull(),
+  createdAt: integer("created_at").notNull(),
+}, (c) => [uniqueIndex("challenges_pair").on(c.sender, c.recipient, c.map, c.rated),
+  index("challenges_received").on(c.recipient, c.createdAt)]);
 
 export const turns = sqliteTable("turns", {
   gameId: text("game_id").notNull().references(() => games.id),
@@ -48,9 +62,10 @@ export const turns = sqliteTable("turns", {
 // One rating change per finished rated game, in database settlement order.
 export const ratingChanges = sqliteTable("rating_changes", {
   id: integer("id").primaryKey(),
-  gameId: text("game_id").notNull().unique().references(() => games.id),
+  gameId: text("game_id").notNull().references(() => games.id),
   accountId: text("account_id").notNull().references(() => accounts.id),
   mapName: text("map_name").notNull(),
   before: integer("elo_before").notNull(),
   after: integer("elo_after").notNull(),
-}, (c) => [index("rating_changes_account_map").on(c.accountId, c.mapName, c.id)]);
+}, (c) => [index("rating_changes_account_map").on(c.accountId, c.mapName, c.id),
+  uniqueIndex("rating_changes_game_player").on(c.gameId, c.accountId)]);

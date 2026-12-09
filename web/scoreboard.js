@@ -74,13 +74,15 @@
     link.className = g.outcome || "unfinished";
     const match = (g.player || "Guest") + " vs " + g.opponent;
     link.setAttribute("aria-label", g.outcome ? link.textContent + " · watch " + match : "View latest position · " + match);
-    const tr = row([playerLink(g.playerId, g.player || "Guest"), g.opponent, g.map, g.round, link, time]);
+    const liveMatch = g.opponentId && !g.outcome;
+    const tr = row([playerLink(g.playerId, g.player || "Guest"), playerLink(g.opponentId,g.opponent), g.map, g.round,
+      liveMatch ? "In progress" : link, time]);
     const mode = document.createElement("small");
     mode.className = "game-mode";
     const delta = g.eloAfter == null ? null : g.eloAfter - g.eloBefore;
     mode.textContent = !g.rated ? "Unrated" : delta == null ? "Rated" : "Rated · " + (delta > 0 ? "+" : "") + delta + " Elo";
     tr.cells[2].append(mode);
-    if (!g.outcome) {
+    if (!g.outcome && !liveMatch) {
       tr.cells[4].prepend("Unfinished · ");
       tr.cells[4].append(positionFor(g));
     }

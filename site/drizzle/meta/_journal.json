@@ -29,6 +29,13 @@
       "when": 1796784280946,
       "tag": "0003_ranked_games",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796796619699,
+      "tag": "0004_human_challenges",
+      "breakpoints": true
     }
   ]
 }

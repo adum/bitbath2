@@ -8,11 +8,27 @@ export function settleRating(db, id, owner) {
       CASE g.outcome WHEN 'win' THEN 1.0 WHEN 'draw' THEN 0.5 ELSE 0.0 END AS score,
       COALESCE((SELECT elo_after FROM rating_changes r WHERE r.account_id = g.account_id
         AND r.map_name = g.map_name ORDER BY r.id DESC LIMIT 1), ?) AS previous
-    FROM games g WHERE g.id = ? AND g.account_id = ? AND g.outcome IS NOT NULL AND g.opponent_elo IS NOT NULL
+    FROM games g WHERE g.id = ? AND g.account_id = ? AND g.second_account_id IS NULL AND g.outcome IS NOT NULL AND g.opponent_elo IS NOT NULL
   ) INSERT INTO rating_changes (game_id, account_id, map_name, elo_before, elo_after)
     SELECT id, account_id, map_name, previous,
       previous + CAST(ROUND(32 * (score - 1.0 / (1 + POW(10, (opponent_elo - previous) / 400.0)))) AS INTEGER)
-    FROM match WHERE 1 ON CONFLICT(game_id) DO NOTHING`).bind(ranked.initial, id, owner);
+    FROM match WHERE 1 ON CONFLICT(game_id, account_id) DO NOTHING`).bind(ranked.initial, id, owner);
+}
+
+// Read both pre-game ratings in one statement so the same Elo transfer is
+// applied to both players. A retried finish cannot create another transfer.
+export function settleHumanRatings(db, id, writeId) {
+  return db.prepare(`WITH scores AS MATERIALIZED (
+    SELECT g.*, COALESCE((SELECT elo_after FROM rating_changes WHERE account_id=g.account_id
+      AND map_name=g.map_name ORDER BY id DESC LIMIT 1), ?) AS a,
+      COALESCE((SELECT elo_after FROM rating_changes WHERE account_id=g.second_account_id
+      AND map_name=g.map_name ORDER BY id DESC LIMIT 1), ?) AS b
+    FROM games g WHERE g.id=? AND g.api_write_id=? AND g.outcome IS NOT NULL AND g.opponent_elo IS NOT NULL
+  ), change AS MATERIALIZED (SELECT *, CAST(ROUND(32*((CASE outcome WHEN 'win' THEN 1.0
+      WHEN 'draw' THEN 0.5 ELSE 0 END) - 1.0/(1+POW(10,(b-a)/400.0)))) AS INTEGER) AS delta FROM scores)
+    INSERT OR IGNORE INTO rating_changes(game_id,account_id,map_name,elo_before,elo_after)
+    SELECT id,account_id,map_name,a,a+delta FROM change UNION ALL
+    SELECT id,second_account_id,map_name,b,b-delta FROM change`).bind(ranked.initial, ranked.initial, id, writeId);
 }
 
 export async function personalRatings(db, id) {

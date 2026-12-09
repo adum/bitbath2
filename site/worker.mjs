@@ -1,5 +1,6 @@
 // Site-played games only. Tournament standings ship separately with the homepage.
-import { playerApi, playAccountTurn, revealApiKey } from "./player-api.mjs";
+import { playerApi, playAccountTurn, revealApiKey, bodyOf } from "./player-api.mjs";
+import { challengeApi, humanGame, participants } from "./challenges.mjs";
 import ranked from "../web/ranked-maps.js";
 import { personalRatings, rankedStandings, settleRating } from "./ratings.mjs";
 const finalSeq = 1000000;
@@ -174,17 +175,17 @@ async function save(env, id, request, user) {
 async function scoreboard(db) {
   const [summary, players, recent, ladders] = await db.batch([
     db.prepare(`SELECT COUNT(*) AS started, COUNT(outcome) AS finished,
-      COUNT(CASE WHEN outcome = 'win' THEN 1 END) AS wins,
+      COUNT(CASE WHEN outcome = 'win' OR (second_account_id IS NOT NULL AND outcome='loss') THEN 1 END) AS wins,
       ROUND(AVG(CASE WHEN outcome IS NOT NULL THEN round END), 1) AS avgRounds FROM games`),
     db.prepare(`SELECT account_id AS playerId, MIN(player_name) AS name, COUNT(*) AS games, COUNT(outcome) AS finished,
       COUNT(CASE WHEN outcome = 'win' THEN 1 END) AS wins,
       COUNT(CASE WHEN outcome = 'draw' THEN 1 END) AS draws, COUNT(CASE WHEN outcome = 'loss' THEN 1 END) AS losses
-      FROM games GROUP BY account_id
+      FROM ${participants} GROUP BY account_id
       ORDER BY (COUNT(outcome) > 0) DESC, wins DESC, 1.0 * COUNT(CASE WHEN outcome = 'win' THEN 1 END)
       / NULLIF(COUNT(outcome), 0) DESC, finished DESC, name COLLATE NOCASE LIMIT 100`),
     db.prepare(`SELECT g.id, g.account_id AS playerId, player_name AS player, opponent, human_seat AS seat, g.map_name AS map, round, outcome,
-      updated_at AS updatedAt, opponent_elo IS NOT NULL AS rated, r.elo_before AS eloBefore, r.elo_after AS eloAfter
-      FROM games g LEFT JOIN rating_changes r ON r.game_id = g.id WHERE round >= 2 ORDER BY updated_at DESC, g.id LIMIT 12`),
+      updated_at AS updatedAt, second_account_id AS opponentId, opponent_elo IS NOT NULL AS rated, r.elo_before AS eloBefore, r.elo_after AS eloAfter
+      FROM games g LEFT JOIN rating_changes r ON r.game_id = g.id AND r.account_id=g.account_id WHERE round >= 2 ORDER BY updated_at DESC, g.id LIMIT 12`),
     rankedStandings(db),
   ]);
   return json({ summary: summary.results[0], players: players.results, recent: recent.results, ladders: ladders.results });
@@ -198,14 +199,15 @@ async function profile(db, id, viewer, params) {
   const limit = 15;
   const own = viewer?.id === id;
   const games = (unfinished, offset) => db.prepare(`SELECT g.id, opponent, g.map_name AS map, round, outcome,
-    updated_at AS updatedAt, opponent_elo IS NOT NULL AS rated, elo_after - elo_before AS delta
-    FROM games g LEFT JOIN rating_changes r ON r.game_id = g.id WHERE g.account_id = ?
+    updated_at AS updatedAt, opponent_elo IS NOT NULL AS rated, elo_after - elo_before AS delta,
+    multiplayer, opponent_id AS opponentId, active_seat=human_seat AS yourTurn
+    FROM ${participants} g LEFT JOIN rating_changes r ON r.game_id = g.id AND r.account_id=g.account_id WHERE g.account_id = ?
     AND outcome IS ${unfinished ? "NULL" : "NOT NULL"} ${own ? "" : "AND round >= 2"}
     ORDER BY updated_at DESC, g.id LIMIT ? OFFSET ?`).bind(id, limit + 1, offset);
   const [record, playing, recent] = await db.batch([
     db.prepare(`SELECT COUNT(*) AS games, COUNT(outcome) AS finished,
       COUNT(CASE WHEN outcome='win' THEN 1 END) AS wins, COUNT(CASE WHEN outcome='loss' THEN 1 END) AS losses,
-      COUNT(CASE WHEN outcome='draw' THEN 1 END) AS draws FROM games WHERE account_id = ?`).bind(id),
+      COUNT(CASE WHEN outcome='draw' THEN 1 END) AS draws FROM ${participants} WHERE account_id = ?`).bind(id),
     games(true, active), games(false, finished),
   ]);
   const page = (rows, offset) => ({ games: rows.slice(0, limit), next: rows.length > limit ? offset + limit : null });
@@ -220,7 +222,7 @@ async function resume(db, id, user) {
   const [, game, turns] = await db.batch([
     db.prepare("UPDATE games SET api_write_id = ? WHERE id = ? AND account_id = ? AND api_revision IS NULL AND outcome IS NULL")
       .bind(writer, id, user.id),
-    db.prepare("SELECT header, opponent, map_name AS map, human_seat AS seat, api_revision AS revision, outcome FROM games WHERE id = ? AND account_id = ?")
+    db.prepare("SELECT header, opponent, map_name AS map, human_seat AS seat, api_revision AS revision, outcome FROM games WHERE id = ? AND account_id = ? AND second_account_id IS NULL")
       .bind(id, user.id),
     db.prepare("SELECT t.seq, t.revision, t.data FROM turns t JOIN games g ON g.id = t.game_id WHERE g.id = ? AND g.account_id = ? AND g.outcome IS NULL ORDER BY t.seq")
       .bind(id, user.id),
@@ -238,8 +240,8 @@ async function resume(db, id, user) {
 async function replay(db, id) {
   // Read the header, turns, and optional result from one consistent snapshot.
   const [games, turns] = await db.batch([
-    db.prepare("SELECT header, result FROM games WHERE id = ?").bind(id),
-    db.prepare("SELECT data FROM turns WHERE game_id = ? ORDER BY seq").bind(id),
+    db.prepare("SELECT header, result FROM games WHERE id = ? AND (second_account_id IS NULL OR outcome IS NOT NULL)").bind(id),
+    db.prepare("SELECT data FROM turns WHERE game_id = ? AND EXISTS (SELECT 1 FROM games WHERE id=turns.game_id AND (second_account_id IS NULL OR outcome IS NOT NULL)) ORDER BY seq").bind(id),
   ]);
   const game = games.results[0];
   if (!game) return json({ error: "Game not found" }, 404);
@@ -263,6 +265,15 @@ export default {
       if (path === "/api/bots") return json({ bots: [] });
       if (path === "/api/scoreboard" && request.method === "GET") return await scoreboard(env.DB);
       const [, , route, id, suffix] = path.split("/");
+      if (route === "challenges" || route === "matches") {
+        const user = await currentUser(env.DB,request);
+        if (!user) return unauthorized();
+        if (route === "challenges") return await challengeApi(env,user,request,url,bodyOf);
+        if (uuid.test(id) && !suffix && request.method === "GET") return await humanGame(env,user,id,url.searchParams);
+        if (uuid.test(id) && ["turns","resign","draw"].includes(suffix) && request.method === "POST")
+          return await humanGame(env,user,id,null,await bodyOf(request),suffix);
+        return json({error:"Unknown match endpoint."},404);
+      }
       if (route === "players" && !suffix && uuid.test(id) && request.method === "GET")
         return await profile(env.DB, id, await currentUser(env.DB, request), url.searchParams);
       if (route === "account" && !suffix) return await account(env.DB, id, request);

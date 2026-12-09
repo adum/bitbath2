@@ -1,15 +1,16 @@
 import { Match, maps, opponents } from "./game-runtime.mjs";
 import ranked from "../web/ranked-maps.js";
 import { personalRatings, settleRating } from "./ratings.mjs";
+import { participants, humanGame, challengeApi } from "./challenges.mjs";
 
 const utf8 = new TextEncoder();
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const bearer = new RegExp("^Bearer bb1_("+uuid+")\\.([0-9a-f]{64})$");
-const gamePath = new RegExp("^/games/("+uuid+")(/turns)?$");
+const gamePath = new RegExp("^/games/("+uuid+")(/turns|/resign|/draw)?$");
 const json = (data, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 const error = (message, status) => json({ error: message }, status);
 const columns = "id, opponent, map_name AS map, human_seat AS seat, round, outcome, started_at AS startedAt, updated_at AS updatedAt, api_revision AS revision, opponent_elo AS opponentElo";
-const owned = " FROM games WHERE account_id = ?";
+const owned = " FROM games WHERE account_id = ? AND second_account_id IS NULL";
 
 async function signingKey(secret) {
   if (!secret) throw new Error("Missing API signing secret");
@@ -29,9 +30,10 @@ async function authenticate(env, request) {
 }
 function summary(row) {
   const { id, opponent, map, seat, round, outcome, startedAt, updatedAt, revision } = row;
-  return { id, source: revision == null ? "browser" : "api", opponent, map, seat, round, outcome,
-    status: outcome ? "finished" : "in_progress", rated: row.opponentElo != null, opponentElo: row.opponentElo,
-    startedAt, updatedAt, revision, replayUrl: "/api/games/" + id + "/replay" };
+  return { id, source: row.multiplayer ? "human" : revision == null ? "browser" : "api", opponent, map, seat, round, outcome,
+    status: outcome ? "finished" : "in_progress", rated: row.opponentElo != null, opponentElo: row.multiplayer ? null : row.opponentElo,
+    startedAt, updatedAt, revision, replayUrl: row.multiplayer && !outcome ? null : "/api/games/" + id + "/replay",
+    ...(row.multiplayer ? {yourTurn:row.active_seat === seat} : {}) };
 }
 function details(row) {
   const game = summary(row);
@@ -54,11 +56,11 @@ async function list(db, accountId, params) {
   const offset = Number(params.get("offset") ?? 0);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0)
     return error("Use limit 1–100 and a nonnegative offset.", 400);
-  const { results } = await db.prepare("SELECT " + columns + owned + " ORDER BY updated_at DESC, id LIMIT ? OFFSET ?")
+  const { results } = await db.prepare("SELECT " + columns + ",multiplayer,active_seat FROM " + participants + " WHERE account_id=? ORDER BY updated_at DESC, id LIMIT ? OFFSET ?")
     .bind(accountId, limit + 1, offset).all();
   return json({ games: results.slice(0, limit).map(summary), nextOffset: results.length > limit ? offset + limit : null });
 }
-async function bodyOf(request) {
+export async function bodyOf(request) {
   if (!request.body) return {};
   if (Number(request.headers.get("Content-Length")) > 32768) return null;
   // Also cap chunked requests before accumulating their contents.
@@ -143,13 +145,17 @@ export async function playerApi(env, request, url) {
   const user = await authenticate(env, request);
   if (!user) return error("A valid player API key is required.", 401);
   const path = url.pathname.slice("/api/v1".length);
+  if (path === "/challenges" || path.startsWith("/challenges/")) return challengeApi(env,user,request,url,bodyOf);
   if (path === "/me" && request.method === "GET") return json({ account: user, ratings: await personalRatings(env.DB, user.id) });
   if (path === "/games" && request.method === "GET") return list(env.DB, user.id, url.searchParams);
   if (path === "/games/current" && request.method === "GET") {
     const source = url.searchParams.get("source");
-    if (source && !["api", "browser"].includes(source)) return error("source must be api or browser.", 400);
-    const filter = source === "api" ? " AND api_revision IS NOT NULL" : source === "browser" ? " AND api_revision IS NULL" : "";
-    const row = await env.DB.prepare(full + " AND outcome IS NULL" + filter + " ORDER BY updated_at DESC, id LIMIT 1").bind(user.id).first();
+    if (source && !["api", "browser", "human"].includes(source)) return error("source must be api, browser or human.", 400);
+    const filter = source === "api" ? " AND api_revision IS NOT NULL AND NOT multiplayer" : source === "browser" ? " AND api_revision IS NULL" : source === "human" ? " AND multiplayer" : "";
+    const latest = await env.DB.prepare("SELECT id,multiplayer FROM "+participants+" WHERE account_id=? AND outcome IS NULL"+filter+" ORDER BY updated_at DESC,id LIMIT 1").bind(user.id).first();
+    if (!latest) return json({game:null});
+    if (latest.multiplayer) return humanGame(env,user,latest.id,url.searchParams);
+    const row = await env.DB.prepare(full + " AND id=?").bind(user.id,latest.id).first();
     return json({ game: row ? details(row) : null });
   }
   if (path === "/games" && request.method === "POST") {
@@ -158,8 +164,9 @@ export async function playerApi(env, request, url) {
   }
   const route = gamePath.exec(path);
   if (route && (route[2] ? request.method === "POST" : request.method === "GET")) {
+    if (route[2] === "/resign" || route[2] === "/draw") return humanGame(env,user,route[1],null,await bodyOf(request),route[2].slice(1));
     const row = await env.DB.prepare(full + " AND id = ?").bind(user.id, route[1]).first();
-    if (!row) return error("Game not found.", 404);
+    if (!row) return humanGame(env,user,route[1],url.searchParams,route[2] ? await bodyOf(request) : undefined);
     if (!route[2]) return json({ game: details(row) });
     const body = await bodyOf(request);
     return body ? advance(env, user, row, body) : error("Expected a JSON object up to 32 KiB.", 400);

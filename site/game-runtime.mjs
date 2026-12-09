@@ -14,10 +14,11 @@ export class Match {
     this.steps = 0;
     this.turns = new Map();
   }
-  start(map, bot, seed, name) {
+  start(map, bot, seed, name, secondPlayer) {
     const setup = this.engine.setup(this.configs[map] + "\nseed = " + seed);
     const header = { type: "header", ...this.engine.versions(), map: "seed:" + seed, seed,
-      players: [{ name, command: "Bitbath API" }, { name: opponents[bot], command: bot }], setup };
+      players: secondPlayer === undefined ? [{ name, command: "Bitbath API" }, { name: opponents[bot], command: bot }] :
+        [name, secondPlayer].map(name => ({ name, command: "a person in the browser" })), setup };
     this.engine.load(setup.join("\n"), "");
     this.state = { bot, memory: bot === "random" ? seed : 0, seq: 0 };
     this.begin(1);
@@ -65,6 +66,10 @@ export class Match {
     if (!endTurn || this.result) return replies;
     this.endTurn();
     if (this.result) return replies;
+    if (this.state.bot === null) {
+      this.begin(3 - this.state.turn.player);
+      return replies;
+    }
     this.begin(2);
     const greedy = this.state.bot === "greedy";
     const bot = greedy ? new this.bots.GreedyBot() : new this.bots.RandomBot(this.state.memory);
@@ -84,6 +89,7 @@ export class Match {
     if (this.result) return null;
     this.engine.ex.bb_checkpoint();
     this.state.checkpoint = this.engine.out();
+    if (this.state.bot === null) return JSON.stringify(this.state);
     const tip = this.engine.seek(this.steps);
     this.state.view = { observation: this.engine.turnMessage(),
       ownUnits: tip.units.filter(u => u[1] === 1).map(u => ({

@@ -36,11 +36,25 @@
     cell(String(Math.max(1, game.round)));
     cell(date.format(game.updatedAt));
     const resume = own && !game.outcome;
+    if (game.multiplayer && !game.outcome) {
+      if (own) {
+        const open = el("a",game.yourTurn ? "Play your turn" : "View game");
+        open.href = "play.html?match=" + encodeURIComponent(game.id);
+        cell(open);
+        if (!game.yourTurn) row.lastElementChild.append(el("small","Opponent’s turn"));
+      } else cell("In progress");
+      return row;
+    }
     const link = el("a", resume ? "Resume" : game.outcome ? ({win:"Win", loss:"Loss", draw:"Draw"})[game.outcome] + " · Replay" : "View board");
     link.href = resume ? "play.html?resume=" + encodeURIComponent(game.id) :
       "play.html?position=latest&replay=" + encodeURIComponent("/api/games/" + game.id + "/replay");
     if (resume) link.className = "resume";
     cell(link);
+    if (own && game.multiplayer && game.outcome) {
+      const rematch = el("a","Rematch");
+      rematch.href="challenges.html?"+new URLSearchParams({player:game.opponentId,map:game.map.toLowerCase(),mode:game.rated?"rated":"unrated"});
+      const next=el("small",""); next.append(rematch); row.lastElementChild.append(next);
+    }
     return row;
   }
   function history(group, page, id, session, seq) {
@@ -78,6 +92,7 @@
   async function load() {
     const seq = ++version;
     hideKey();
+    $("challenge-player").hidden = true;
     $("email").textContent = $("account-status").textContent = "";
     $("account-settings").hidden = $("details").hidden = $("new-match").hidden = true;
     const session = PlayerAccount.session, id = requested || session?.user.id;
@@ -97,6 +112,10 @@
       }
       for (const group of ["active", "finished"]) history(group, data[group], id, session, seq);
       $("details").hidden = false;
+      if (!PlayerAccount.local && session?.user.id !== id) {
+        $("challenge-player").href="challenges.html?player="+encodeURIComponent(id);
+        $("challenge-player").hidden=false;
+      }
       if (session?.user.id === id) {
         $("new-match").hidden = $("account-settings").hidden = false;
         $("email").textContent = session.user.email || "";

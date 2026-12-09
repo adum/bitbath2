@@ -14,6 +14,10 @@
 <header>
   <a class="home-link" href="index.html"><img src="mark.svg" alt="" width="22" height="22">Home</a>
   <button id="new-game-button" title="Play a game against a built-in bot">New game</button>
+  <a class="home-link" href="challenges.html" data-challenges>Challenges</a>
+  <button id="resign-match" type="button" hidden>Resign</button>
+  <button id="draw-match" type="button" hidden>Offer draw</button>
+  <button id="decline-draw" type="button" hidden>Decline draw</button>
   <label class="file-button" for="file">Open replay</label>
   <input class="file-input" type="file" id="file" accept=".bbr,.jsonl,.json">
   <span id="matchup"></span>
@@ -153,6 +157,7 @@
     <button title="Close (Esc)" aria-label="Close">✕</button>
   </form>
   <div id="new-game-body">
+    <a href="challenges.html" class="wide" data-challenges>Challenge a human player</a>
     <span id="map-label">Map</span>
     <div id="map-size" role="radiogroup" aria-labelledby="map-label" aria-describedby="map-about"></div>
     <div class="hint" id="map-about"></div>

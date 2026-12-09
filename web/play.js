@@ -1753,6 +1753,114 @@
     }
   }
 
+  // A human match receives only this seat's visible position. Its full replay
+  // becomes available when the game ends.
+  class HumanGame extends ServerGame {
+    async request(suffix, body) {
+      const response = await fetch("/api/matches/" + this.recording.id + suffix, {
+        method:body === undefined ? "GET" : "POST", cache:"no-store",
+        headers:{Authorization:"Bearer "+this.session.token,"Content-Type":"application/json"}, body:JSON.stringify(body),
+      });
+      if (response.status === 204) return null;
+      const data = await response.json();
+      if (response.status === 401) PlayerAccount.invalidate(this.session.token);
+      if (!response.ok) throw new Error(data.error || "Could not load the match.");
+      return data;
+    }
+    apply(data) {
+      if (this.closed || PlayerAccount.session?.token !== this.session.token || data.game.revision < this.revision) return;
+      if (data.game.result) {
+        this.close();
+        location.replace("play.html?position=latest&replay="+encodeURIComponent(data.game.replayUrl));
+        return;
+      }
+      this.revision = data.game.revision;
+      this.drawOffer = data.game.drawOffer;
+      this.position = data.board;
+      this.busy = !data.game.yourTurn;
+      this.problem = (data.replies || []).map(r=>r.reply.at(-1)).filter(s=>/^ERR|^PART/.test(s)).join(" ");
+      V.setPos(0);
+    }
+    async refresh() {
+      if (this.closed || this.sending || this.polling || document.hidden) return;
+      this.polling = true;
+      try {
+        const data = await this.request("?since="+this.revision);
+        if (!this.closed && !this.sending && data) this.apply(data);
+        if (!this.closed && !this.sending && !data && this.recovering) {
+          this.busy = this.position.player !== this.human; this.problem = ""; this.update();
+        }
+        this.recovering = false;
+      } catch (e) {
+        if (!this.closed) { this.problem=e.message+" Reconnecting…"; this.recovering=true; this.update(); }
+      } finally { this.polling=false; }
+    }
+    async submit(orders, endTurn, action="turns", decision) {
+      if (this.closed || this.sending || (action === "turns" && !this.myTurn())) return;
+      this.sending = this.busy = true;
+      this.update();
+      try {
+        const data = await this.request("/"+action,{revision:this.revision,orders,endTurn,decision});
+        this.apply(data);
+        return data.replies;
+      } catch(e) {
+        if (!this.closed) { this.problem=e.message; this.recovering=true; this.update(); }
+      } finally {
+        this.sending=false;
+        if (!this.closed) this.update();
+        if (this.recovering) this.refresh();
+      }
+    }
+    render() {
+      super.render();
+      if ($("pilot")) $("pilot").hidden = true;
+      $("draw-match").hidden = false;
+      $("decline-draw").hidden = !this.drawOffer || this.drawOffer === this.human;
+      $("draw-match").textContent = !this.drawOffer ? "Offer draw" : this.drawOffer === this.human ? "Withdraw draw offer" : "Accept draw";
+      $("draw-match").disabled = $("decline-draw").disabled = $("resign-match").disabled = !!this.sending;
+      if (!this.myTurn()) $("play-status").textContent = this.sending ? "Saving…" : "Waiting for "+this.botName+" · round "+this.position.round;
+    }
+    suggest() {} // Local simulations are unavailable on a fog-limited board.
+    close() {
+      clearInterval(this.timer);
+      window.removeEventListener("focus",this.onFocus);
+      document.removeEventListener("visibilitychange",this.onFocus);
+      $("draw-match").hidden = $("decline-draw").hidden = $("resign-match").hidden = true;
+      super.close();
+    }
+  }
+
+  async function openMatch(id) {
+    const session = await PlayerAccount.requireUser();
+    if (session.local) throw new Error("Human matches are available on the hosted site.");
+    const game = new HumanGame(1, {}, "");
+    game.session = session;
+    game.recording = {id,owner:session.user.id};
+    const data = await game.request("");
+    if (PlayerAccount.session?.token !== session.token) throw new Error("Your account has changed.");
+    if (data.game.result) {
+      location.replace("play.html?position=latest&replay="+encodeURIComponent(data.game.replayUrl));
+      return;
+    }
+    game.world = new Kit.World(data.header.setup);
+    game.human = data.game.seat; game.botName = data.game.opponent;
+    game.position = data.board; game.revision=data.game.revision; game.busy=!data.game.yourTurn;
+    game.drawOffer=data.game.drawOffer;
+    if (!await V.openLive(data.header,game)) throw new Error($("error").textContent);
+    current=game;
+    game.onFocus=()=>game.refresh();
+    game.timer=setInterval(game.onFocus,4000);
+    window.addEventListener("focus",game.onFocus);
+    document.addEventListener("visibilitychange",game.onFocus);
+    $("resign-match").hidden=false;
+    $("resign-match").onclick=()=>{
+      if (confirm("Resign this game against "+game.botName+"?"+(data.game.rated?" This counts as a rated loss.":"")))
+        game.submit([],false,"resign");
+    };
+    $("draw-match").onclick=()=>game.submit([],false,"draw",!game.drawOffer ? "offer" : game.drawOffer === game.human ? "withdraw" : "accept");
+    $("decline-draw").onclick=()=>game.submit([],false,"draw","decline");
+  }
+
   async function resume(id) {
     await PlayerAccount.ready;
     const session = await PlayerAccount.requireUser();
@@ -1905,6 +2013,7 @@
     try {
       const url = new URL(location.href);
       url.searchParams.delete("replay");
+      url.searchParams.delete("match");
       url.searchParams.delete("position");
       if (game.recording) url.searchParams.set("resume", game.recording.id);
       else url.searchParams.delete("resume");
@@ -2309,7 +2418,12 @@
       $("recording-status").textContent = previous.problem;
     }
   });
-  if (query.has("resume") && !query.has("replay")) {
+  if (query.has("match") && !query.has("replay")) {
+    $("new-game-button").disabled = $("play-button").disabled = true;
+    openMatch(query.get("match")).catch(e=>{ $("error").textContent=e.message; }).finally(()=>{
+      $("new-game-button").disabled = $("play-button").disabled = false;
+    });
+  } else if (query.has("resume") && !query.has("replay")) {
     $("new-game-button").disabled = $("play-button").disabled = true;
     $("recording-status").textContent = "Restoring game…";
     resume(query.get("resume")).then(() => { $("recording-status").textContent = ""; }).catch(error => {
