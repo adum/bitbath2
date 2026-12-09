@@ -144,6 +144,8 @@ body { margin: 0; }
   .opp-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .opp-rating { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; align-self: center; grid-row: span 2; }
   .opp-type { color: var(--muted); font-size: 12px; }
+  /* A guest's rating is from the guests' own table (play.js). */
+  .opp-rating.guest { font-style: italic; }
   #opponent.strategic .opp-naval { display: none; }
   @media (max-width: 720px) {
     #new-game-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "main" "opponents" "foot"; }

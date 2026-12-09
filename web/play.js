@@ -2313,8 +2313,9 @@
    * `rules` are the rule sets it knows, and its `maps` the maps it's made
    * for, both from the bot index (bots/index.json). A bot on disk that the
    * index doesn't know may play any. `rated` is a bot's id among the
-   * ratings (bots/ratings.json), if it has one.
-   * @type {{id: string, name: string, label?: string, about: string, rules: string[] | "any", maps: string[] | "any", rated: string | null, command: string, create: (seed: number) => any}[]}
+   * ratings (bots/ratings.json), if it has one. `guest` is a bot on disk's
+   * guest rating on Islets: see guestFor().
+   * @type {{id: string, name: string, label?: string, about: string, rules: string[] | "any", maps: string[] | "any", rated: string | null, guest?: any, command: string, create: (seed: number) => any}[]}
    */
   const opponents = Bots.list.map((/** @type {any} */ b) => Object.assign({ command: "built-in " + b.id + " bot", rated: b.id }, b));
 
@@ -2333,7 +2334,7 @@
 
   /** What sort of bot one is, for the opponent list: "Reference bot · Python", say, or "LLM entry · C++". @param {any} kind */
   function botType(kind) {
-    const sort = { reference: "Reference bot", sample: "Sample bot", entry: "LLM entry" }[/** @type {string} */ (kind.kind)];
+    const sort = kind.guest ? "Guest" : { reference: "Reference bot", sample: "Sample bot", entry: "LLM entry" }[/** @type {string} */ (kind.kind)];
     const language = kind.language ? LANGUAGES[kind.language] || V.capitalize(kind.language) : "";
     const disk = kind.id.startsWith("disk:") ? (sort ? "on disk" : "On disk") : "";
     return [sort, language, disk].filter(Boolean).join(" · ");
@@ -2471,6 +2472,15 @@
    * @param {any} kind @param {any} map @returns {[string, string]}
    */
   function rating(kind, map) {
+    if (map.id === "islets" && kind.guest) {
+      const g = kind.guest;
+      const elo = String(Math.round(g.rating));
+      const range = g.interval ? " (" + g.interval.map(Math.round).join("–") + ")" : "";
+      const source = g.source ? " (" + g.source + ")" : "";
+      const others = g.others.length ? " Other versions: " + g.others.map((/** @type {any} */ o) => o.version + " " + Math.round(o.rating)).join(", ") + "." : "";
+      return [elo, "Guest rating in the Islets arena: " + elo + range + ", for version " + g.version + source + ", from " + g.games + " games against " + ISLETS_STANDINGS.season + "'s bots and the other guests. " +
+        "Guests are rated in a table of their own, apart from the season's, so the two scales differ a little." + others];
+    }
     if (map.id === "islets") {
       const row = ISLETS_STANDINGS.rows.find((/** @type {any} */ r) => r.bot === kind.rated);
       if (!row) return ["", "Unrated in the Islets arena."];
@@ -2541,7 +2551,11 @@
       const kind = opponents.find((b) => b.id === row.dataset.id);
       if (!kind) continue;
       const [number] = rating(kind, map);
-      /** @type {HTMLElement} */ (row.querySelector(".opp-rating")).textContent = number;
+      const shown = /** @type {HTMLElement} */ (row.querySelector(".opp-rating"));
+      shown.textContent = number;
+      const guest = !!kind.guest && map.id === "islets" && !!number;
+      shown.classList.toggle("guest", guest);
+      shown.title = guest ? "Guest rating, from the guests' own table" : "";
       const input = /** @type {HTMLInputElement} */ (row.querySelector("input"));
       row.hidden = input.disabled = !fits(kind.id);
       order.push([row, kind.id.startsWith("disk:") ? 1 : 0, number ? Number(number) : Infinity, opponents.indexOf(kind)]);
@@ -2562,9 +2576,8 @@
   // The bots on disk. A page opened as a file, or served by anything but
   // `bitbath serve`, has none.
   if (location.protocol.startsWith("http")) {
-    fetch("/api/bots")
-      .then((res) => (res.ok ? res.json() : { bots: [] }))
-      .then((/** @type {{bots: {name: string, command: string, index: any}[], redo?: boolean}} */ data) => {
+    Promise.all([fetch("/api/bots").then((res) => (res.ok ? res.json() : { bots: [] })), isletsGuests()])
+      .then((/** @type {[{bots: {name: string, command: string, index: any}[], redo?: boolean}, any[]]} */ [data, guests]) => {
         // A server that can play a replay's match again gets the Redo button: see redo().
         v.canRedo = data.redo === true;
         V.syncMode();
@@ -2576,10 +2589,12 @@
             id: "disk:" + b.name,
             name,
             label: name + " (on disk)",
-            about: (known ? known.about + " " : "") + "Runs on this machine: " + b.command,
+            about: (known ? known.about + " " : "") + "Runs on this machine: " + b.command + ".",
             rules: known ? known.rules : "any",
             maps: known ? known.maps : "any",
             rated: known ? b.name : null,
+            // Its guest rating on Islets, if the bot index doesn't know it and it is a guest.
+            guest: known ? null : guestFor(b.name, guests),
             command: b.command,
             create: async () => {
               const bot = new RemoteBot(b.name, b.command);
@@ -2597,6 +2612,44 @@
         offerOpponents();
       })
       .catch(() => {});
+  }
+
+  /**
+   * The guests of the Islets season the standings are from, with their
+   * ratings: bots that played the season's field apart from the season,
+   * whose games and table are under arena/<season>/guests/ (see the
+   * README's Guests section). `bitbath serve` serves those files from the
+   * repository. Anywhere else, or with no guests, there are none.
+   * @returns {Promise<{version: string, source: string, rating: number, interval: number[] | null, games: number}[]>}
+   */
+  async function isletsGuests() {
+    try {
+      const base = "/arena/" + encodeURIComponent(ISLETS_STANDINGS.season) + "/guests/";
+      const [list, table] = await Promise.all(["guests.json", "ratings.json"].map((f) => fetch(base + f).then((res) => (res.ok ? res.json() : null))));
+      if (!list || !table) return [];
+      const out = [];
+      for (const [version, record] of Object.entries(list.bots || {})) {
+        const row = (table.ratings || []).find((/** @type {any} */ r) => r.bot === version);
+        if (row) out.push({ version, source: record.source || "", rating: row.rating, interval: row.interval || null, games: row.games });
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * A bot on disk's guest rating, if it is a guest: the versions named as
+   * it is, or as it is with a "-" and more after it. The one with its own
+   * name exactly is the one rated, or failing that the version added last,
+   * and the rest are the others.
+   * @param {string} name @param {any[]} guests
+   */
+  function guestFor(name, guests) {
+    const versions = guests.filter((g) => g.version === name || g.version.startsWith(name + "-"));
+    if (!versions.length) return null;
+    const rated = versions.find((g) => g.version === name) || versions[versions.length - 1];
+    return Object.assign({}, rated, { others: versions.filter((g) => g !== rated) });
   }
 
   /**

@@ -90,7 +90,7 @@ To play against a bot on disk, let `bitbath serve` serve the page:
 target/release/bitbath serve
 ```
 
-Then open `http://localhost:8000/web/play.html`. The New game dialog's opponent list now also has the bots on disk, marked "on disk", after the built-in ones.
+Then open `http://localhost:8000/web/play.html`. The New game dialog's opponent list now also has the bots on disk, marked "on disk", after the built-in ones. A bot on disk that is an Islets guest (see [Guests](#guests)) shows its guest rating on Islets, in italics: that of the version with its name, or else of the version added last, from the guests' table of the season the standings are from, which the server reads from `arena/<season>/guests/`.
 
 - **Which bots.** The server offers every Python file in `bots/` and every program in `target/release/`. A bot in the [bot index](#the-bot-index) goes by its id there, and the page shows its name and about line, and offers it only on the maps it's made for, if it knows their rules. Any other bot is named by its file without `_bot`, and offered for every map. The server doesn't check that they are bots, so the list can hold a program that isn't one. Add any other bot with `--bot <name>=<command>`, and pass `--no-discover` to offer only those.
 
