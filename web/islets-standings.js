@@ -1,8 +1,8 @@
 // Generated from Islets arena results by bench/leaderboard.py.
 const ISLETS_STANDINGS = {
-  "season": "islets-2",
-  "date": "2026-11-30",
-  "games": 4800,
+  "season": "islets-3",
+  "date": "2026-12-06",
+  "games": 6120,
   "anchor": {
     "bot": "naval",
     "rating": 1000.0
@@ -10,147 +10,171 @@ const ISLETS_STANDINGS = {
   "rows": [
     {
       "bot": "gemini-4-neon-high-8h",
-      "rating": 1818.1,
+      "rating": 1822.2,
       "interval": [
-        1744.7,
-        1898.5
+        1757.2,
+        1898.0
       ],
-      "wins": 529,
+      "wins": 589,
       "draws": 0,
-      "losses": 71,
+      "losses": 91,
+      "kind": "entry"
+    },
+    {
+      "bot": "gemini-4-neon-high-4h",
+      "rating": 1742.8,
+      "interval": [
+        1680.9,
+        1814.2
+      ],
+      "wins": 550,
+      "draws": 0,
+      "losses": 130,
       "kind": "entry"
     },
     {
       "bot": "trident",
-      "rating": 1720.8,
+      "rating": 1726.1,
       "interval": [
-        1652.6,
-        1798.2
+        1665.7,
+        1807.8
       ],
-      "wins": 489,
+      "wins": 541,
       "draws": 0,
-      "losses": 111,
+      "losses": 139,
       "kind": "reference"
     },
     {
-      "bot": "gemini-4-neon-high-4h",
-      "rating": 1716.4,
-      "interval": [
-        1649.5,
-        1789.4
-      ],
-      "wins": 487,
-      "draws": 0,
-      "losses": 113,
-      "kind": "entry"
-    },
-    {
       "bot": "gemini-4-neon-high",
-      "rating": 1647.8,
+      "rating": 1699.3,
       "interval": [
-        1583.3,
-        1723.4
+        1641.1,
+        1767.2
       ],
-      "wins": 454,
+      "wins": 526,
       "draws": 0,
-      "losses": 146,
+      "losses": 154,
       "kind": "entry"
     },
     {
       "bot": "breakwater",
-      "rating": 1616.5,
+      "rating": 1638.7,
       "interval": [
-        1537.2,
-        1697.5
+        1576.1,
+        1716.5
       ],
-      "wins": 438,
+      "wins": 490,
       "draws": 0,
-      "losses": 162,
+      "losses": 190,
       "kind": "reference"
     },
     {
-      "bot": "armada",
-      "rating": 1534.6,
+      "bot": "gpt-6-sol-gpu",
+      "rating": 1630.6,
       "interval": [
-        1465.9,
-        1609.5
+        1571.7,
+        1700.5
       ],
-      "wins": 394,
+      "wins": 485,
       "draws": 0,
-      "losses": 206,
-      "kind": "reference"
-    },
-    {
-      "bot": "gemini-4-neon-high-2",
-      "rating": 1430.5,
-      "interval": [
-        1369.5,
-        1502.0
-      ],
-      "wins": 336,
-      "draws": 0,
-      "losses": 264,
+      "losses": 195,
       "kind": "entry"
     },
     {
-      "bot": "gpt-6-astra-4h",
-      "rating": 1421.5,
+      "bot": "armada",
+      "rating": 1572.2,
       "interval": [
-        1357.2,
-        1493.6
+        1507.9,
+        1641.5
       ],
-      "wins": 331,
+      "wins": 448,
       "draws": 0,
-      "losses": 269,
+      "losses": 232,
+      "kind": "reference"
+    },
+    {
+      "bot": "gpt-6-astra-4h",
+      "rating": 1464.8,
+      "interval": [
+        1401.9,
+        1537.8
+      ],
+      "wins": 378,
+      "draws": 0,
+      "losses": 302,
+      "kind": "entry"
+    },
+    {
+      "bot": "gemini-4-neon-high-2",
+      "rating": 1437.2,
+      "interval": [
+        1374.5,
+        1505.6
+      ],
+      "wins": 360,
+      "draws": 0,
+      "losses": 320,
+      "kind": "entry"
+    },
+    {
+      "bot": "claude-opus-5-5-4h",
+      "rating": 1401.3,
+      "interval": [
+        1338.0,
+        1469.5
+      ],
+      "wins": 337,
+      "draws": 0,
+      "losses": 343,
       "kind": "entry"
     },
     {
       "bot": "deepseek-v4-1-flash-8h",
-      "rating": 1346.9,
+      "rating": 1371.1,
       "interval": [
-        1273.6,
-        1423.5
+        1310.2,
+        1448.0
       ],
-      "wins": 290,
+      "wins": 318,
       "draws": 0,
-      "losses": 310,
+      "losses": 362,
       "kind": "entry"
     },
     {
       "bot": "claude-opus-5-5",
-      "rating": 1318.8,
+      "rating": 1318.5,
       "interval": [
-        1251.0,
-        1387.4
+        1258.0,
+        1388.4
       ],
-      "wins": 275,
+      "wins": 286,
       "draws": 0,
-      "losses": 325,
-      "kind": "entry"
-    },
-    {
-      "bot": "gpt-6-astra",
-      "rating": 1242.4,
-      "interval": [
-        1171.5,
-        1314.1
-      ],
-      "wins": 236,
-      "draws": 0,
-      "losses": 364,
+      "losses": 394,
       "kind": "entry"
     },
     {
       "bot": "brigantine",
-      "rating": 1230.0,
+      "rating": 1269.8,
       "interval": [
-        1166.6,
-        1297.9
+        1207.6,
+        1334.8
       ],
-      "wins": 230,
+      "wins": 258,
       "draws": 0,
-      "losses": 370,
+      "losses": 422,
       "kind": "reference"
+    },
+    {
+      "bot": "gpt-6-astra",
+      "rating": 1236.7,
+      "interval": [
+        1171.8,
+        1310.4
+      ],
+      "wins": 240,
+      "draws": 0,
+      "losses": 440,
+      "kind": "entry"
     },
     {
       "bot": "naval",
@@ -159,45 +183,45 @@ const ISLETS_STANDINGS = {
         1000.0,
         1000.0
       ],
-      "wins": 137,
+      "wins": 138,
       "draws": 0,
-      "losses": 463,
+      "losses": 542,
       "kind": "reference"
     },
     {
       "bot": "deepseek-v4-1-flash",
-      "rating": 948.2,
+      "rating": 953.0,
       "interval": [
-        868.8,
-        1018.7
+        886.7,
+        1018.2
       ],
-      "wins": 121,
+      "wins": 123,
       "draws": 0,
-      "losses": 479,
+      "losses": 557,
       "kind": "entry"
     },
     {
       "bot": "forager",
-      "rating": 603.5,
+      "rating": 604.0,
       "interval": [
-        481.6,
-        693.5
+        481.7,
+        693.1
       ],
       "wins": 50,
       "draws": 0,
-      "losses": 550,
+      "losses": 630,
       "kind": "reference"
     },
     {
       "bot": "supply",
-      "rating": 136.2,
+      "rating": 136.9,
       "interval": [
-        -196.1,
-        308.7
+        -215.4,
+        306.3
       ],
       "wins": 3,
       "draws": 0,
-      "losses": 597,
+      "losses": 677,
       "kind": "reference"
     }
   ]
