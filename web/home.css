@@ -37,7 +37,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .overview h1 { margin: 0; font: 680 1.55rem/1.15 var(--display); letter-spacing: -.035em; }
 .overview p { margin: 5px 0; color: #c3cbc0; font-size: .93rem; line-height: 1.4; }
 .specs { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 0; list-style: none; padding: 0; margin: 0; color: var(--soft); font: .76rem/1.4 var(--mono); }
-.specs li + li::before, .season-info span + span::before { content: "·"; margin-inline: .6em; color: #849080; }
+.specs li + li::before { content: "·"; margin-inline: .6em; color: #849080; }
 .terrain-frame { width: 276px; height: 156px; overflow: clip; border-radius: 4px; overflow-clip-margin: 4px; }
 .terrain { display: block; width: 100%; height: 100%; object-fit: contain; }
 .terrain.micro { transform: translateY(17%) scale(2); }
@@ -45,11 +45,19 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .play-map:hover { background: #ff9c75; }
 .play-icon { width: 0; height: 0; border-block: 4px solid transparent; border-left: 6px solid currentColor; }
 .standings-controls { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding-block: 8px; }
+#entry-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; }
+#entry-filters label { display: inline-flex; align-items: center; gap: 5px; padding-block: 3px; font-size: .875rem; cursor: pointer; }
+#entry-filters input { margin: 0 2px 0 0; accent-color: var(--flame); }
+.filter-count { color: var(--soft); font-variant-numeric: tabular-nums; }
+#account-standings-status { padding-block: 6px; }
+.standings a.bot-name { text-underline-offset: 3px; overflow-wrap: anywhere; }
+.origin-label.type-account { border-color: #946e52; color: #ffc997; }
+.origin-label:is(.type-reference,.type-guest) { border-color: transparent; color: var(--soft); }
 .filters { display: inline-flex; padding: 2px; border: 1px solid var(--line); border-radius: 4px; background: #131916; }
 .filters button { border: 0; border-radius: 2px; color: var(--soft); background: transparent; font-size: .82rem; line-height: 1.3; padding: 4px 10px; }
 .filters button[aria-pressed=true] { background: #333d35; color: #f1f2e3; font-weight: 650; }
 .filters button:hover { color: #fff; }
-.season-info, .rating-note { color: var(--soft); font: .75rem/1.4 var(--mono); }
+.rating-note { color: var(--soft); font: .75rem/1.4 var(--mono); margin: 0; }
 .standings { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .standings th { text-align: left; color: var(--soft); font: 500 .75rem/1.3 var(--mono); padding: 4px 10px; border-block: 1px solid var(--line); background: #191f1b; }
 .standings td { padding: 3px 10px; border-bottom: 1px solid #2b332e; font: .86rem/1.25 var(--mono); }
@@ -73,9 +81,8 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .rate-bar { height: 4px; width: 40px; background: #313b34; overflow: hidden; border-radius: 2px; }
 .rate-bar i { display: block; height: 100%; background: #91a991; }
 .standings tr:first-child .rate-bar i { background: var(--flame); }
-.standings-footer { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; margin-top: 6px; }
-.rating-note { margin: 0; }
-.standings-footer a { font-size: .82rem; text-underline-offset: 3px; }
+#rating-note { margin-top: 6px; }
+#other-map { font-size: .82rem; text-underline-offset: 3px; white-space: nowrap; }
 #humans { padding-block: 16px 32px; }
 #humans h1, #humans h2 { margin: 0; font: 650 1.18rem/1.3 var(--display); }
 #humans h2 { margin-block: 20px 6px; font-size: 1rem; }
@@ -101,13 +108,13 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
   .rate-bar { display: none; }
 }
 @media (max-width: 520px) {
+  .standings-controls { flex-wrap: wrap; gap: 2px 12px; }
+  #entry-filters { column-gap: 12px; }
   .overview { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
   .overview-copy { display: contents; }
   .overview h1 { grid-area: 1 / 1; font-size: 1.3rem; }
   .play-map { grid-area: 1 / 2; }
   .overview p, .specs { grid-column: 1 / -1; margin: 0; }
-  .season-info { display: grid; justify-items: end; font-size: .7rem; }
-  .season-info span + span::before { content: none; }
   .standings th, .standings td { padding-inline: 4px; }
   .standings :is(th, td):first-child { width: auto; }
   .standings td { font-size: .76rem; }

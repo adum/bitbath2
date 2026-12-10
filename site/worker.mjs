@@ -1,8 +1,8 @@
 // Site-played games only. Tournament standings ship separately with the homepage.
-import { playerApi, playAccountTurn, revealApiKey, bodyOf } from "./player-api.mjs";
+import { playerApi, playAccountTurn, revealApiKey, bodyOf, accountSettings } from "./player-api.mjs";
 import { challengeApi, humanGame, participants } from "./challenges.mjs";
 import ranked from "../web/ranked-maps.js";
-import { personalRatings, rankedStandings, settleRating } from "./ratings.mjs";
+import { personalRatings, rankedStandings, ratedAccounts, settleRating } from "./ratings.mjs";
 const finalSeq = 1000000;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const json = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
@@ -192,7 +192,7 @@ async function scoreboard(db) {
 }
 
 async function profile(db, id, viewer, params) {
-  const player = await db.prepare("SELECT id, name FROM accounts WHERE id = ?").bind(id).first();
+  const player = await db.prepare("SELECT id, name, description FROM accounts WHERE id = ?").bind(id).first();
   if (!player) return json({ error: "Player not found." }, 404);
   const active = Number(params.get("active") ?? 0), finished = Number(params.get("finished") ?? 0);
   if (![active, finished].every(n => Number.isSafeInteger(n) && n >= 0)) return json({ error: "Invalid page." }, 400);
@@ -258,11 +258,20 @@ export default {
     if (!path.startsWith("/api/")) return env.ASSETS.fetch(request);
     try {
       if (path.startsWith("/api/v1/")) return await playerApi(env, request, url);
+      if (path === "/api/account/settings") {
+        const user = await currentUser(env.DB, request);
+        return user ? await accountSettings(env.DB, user.id, request) : unauthorized();
+      }
       if (path === "/api/account/key" && request.method === "GET") {
         const user = await currentUser(env.DB, request);
         return user ? json({ key: await revealApiKey(env, user.id) }) : unauthorized();
       }
       if (path === "/api/bots") return json({ bots: [] });
+      if (path === "/api/leaderboard/accounts" && request.method === "GET") {
+        const map = url.searchParams.get("map") ?? "islets";
+        if (!Object.hasOwn(ranked.names, map)) return json({ error: "Choose Islets or Micro." }, 400);
+        return json({ accounts: await ratedAccounts(env.DB, ranked.names[map]) });
+      }
       if (path === "/api/scoreboard" && request.method === "GET") return await scoreboard(env.DB);
       const [, , route, id, suffix] = path.split("/");
       if (route === "challenges" || route === "matches") {

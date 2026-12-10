@@ -50,3 +50,21 @@ export function rankedStandings(db) {
     FROM latest JOIN rating_changes r ON r.id = latest.last JOIN accounts a ON a.id = r.account_id
   ) SELECT * FROM ladder WHERE rank <= 100 ORDER BY map, rank, games DESC, name COLLATE NOCASE`);
 }
+
+// The ledger includes one row per account at settlement, including both seats
+// of a rated challenge. Use it for eligibility, win rate and the latest Elo.
+export async function ratedAccounts(db, mapName) {
+  const { results } = await db.prepare(`WITH records AS (
+    SELECT r.account_id, MAX(r.id) AS latest, COUNT(*) AS games,
+      SUM(CASE WHEN (r.account_id = g.account_id AND g.outcome = 'win')
+                    OR (r.account_id = g.second_account_id AND g.outcome = 'loss')
+               THEN 1 ELSE 0 END) AS wins
+    FROM rating_changes r JOIN games g ON g.id = r.game_id
+    WHERE r.map_name = ? GROUP BY r.account_id
+  )
+  SELECT a.id, a.name, last.elo_after AS rating, records.games, records.wins
+  FROM records JOIN accounts a ON a.id = records.account_id
+    JOIN rating_changes last ON last.id = records.latest
+  ORDER BY rating DESC, a.name COLLATE NOCASE, a.id`).bind(mapName).all();
+  return results;
+}

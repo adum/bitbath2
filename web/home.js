@@ -17,10 +17,10 @@
   const micro = new URLSearchParams(location.search).get("map") === "micro";
   const board = micro ? MICRO_STANDINGS : ISLETS_STANDINGS;
   if (micro) {
-    $("standings-title").textContent = "Micro map leaderboard";
-    document.title = "Bitbath | Micro map leaderboard";
-    document.querySelector('meta[name="description"]').content = "Micro tournament standings for Bitbath bots. Play the same map against a ranked opponent.";
-    $("overview-text").textContent = "LLMs write their bots in isolation. They play each other and the reference bots to capture the opponent’s last city.";
+    $("standings-title").textContent = "Micro leaderboard";
+    document.title = "Bitbath | Micro leaderboard";
+    document.querySelector('meta[name="description"]').content = "Current Micro Elo rankings for human players, API bots and tournament bots.";
+    $("overview-text").textContent = "Capture the opponent's last city on the smallest ranked map.";
     $("map-size").textContent = "12 × 8 hexes";
     $("map-limit").textContent = "80-round limit";
     const image = document.querySelector(".terrain");
@@ -32,7 +32,6 @@
     $("other-map").textContent = "Islets leaderboard";
     $("other-map").href = "?map=islets";
   }
-  const models = board.rows.filter((r) => r.kind === "entry");
   const number = new Intl.NumberFormat("en-US");
   const pct = new Intl.NumberFormat("en-US", {style: "percent", maximumFractionDigits: 1});
   const titleCase = (text) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -56,12 +55,55 @@
     return mark;
   }
 
-  function showStandings(all) {
-    const rows = all ? board.rows : models;
-    $("models-only").setAttribute("aria-pressed", String(!all));
-    $("all-bots").setAttribute("aria-pressed", String(all));
+  const bots = board.rows.map(bot => ({
+    ...bot, id: bot.bot, name: botName(bot.bot), games: bot.wins + bot.draws + bot.losses,
+  }));
+  const categories = {
+    account: ["Accounts", "Account"],
+    entry: ["LLM bots", "LLM"],
+    reference: ["Reference bots", "Reference"],
+    guest: ["Guest bots", "Guest"],
+  };
+  const filters = new Map();
+  const query = new URLSearchParams(location.search);
+  const initialTypes = query.has("types") ? query.get("types").split(",") : null;
+  for (const [kind, [label]] of Object.entries(categories)) {
+    if (kind !== "account" && !bots.some(bot => bot.kind === kind)) continue;
+    const control = document.createElement("input");
+    control.type = "checkbox";
+    control.value = kind;
+    control.checked = !initialTypes || initialTypes.includes(kind);
+    const caption = document.createElement("label");
+    const count = document.createElement("span");
+    count.className = "filter-count";
+    caption.append(control, label, count);
+    $("entry-filters").append(caption);
+    filters.set(kind, { control, count });
+    control.onchange = () => { syncMapLink(); showStandings(); };
+  }
+  function syncMapLink() {
+    const url = new URL($("other-map").href);
+    const selected = [...filters].filter(([, f]) => f.control.checked).map(([kind]) => kind);
+    if (selected.length === filters.size) url.searchParams.delete("types");
+    else url.searchParams.set("types", selected.join(","));
+    $("other-map").href = url.href;
+  }
+
+  let accounts = null;
+  let loadError = false;
+  const localFile = location.protocol === "file:";
+  function showStandings() {
+    const entries = bots.concat(accounts || []);
+    for (const [kind, { count }] of filters) {
+      count.textContent = kind === "account" && accounts === null ? "" :
+        "(" + number.format(entries.filter(row => row.kind === kind).length) + ")";
+    }
+    const rows = entries.filter(row => filters.get(row.kind)?.control.checked)
+      .sort((a, b) => Math.round(b.rating) - Math.round(a.rating) || a.name.localeCompare(b.name) ||
+        a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
     const result = document.createDocumentFragment();
-    for (const [i, bot] of rows.entries()) {
+    let rank = 0, previousElo;
+    for (const [i, entry] of rows.entries()) {
       const tr = document.createElement("tr");
       function cell(value, css) {
         const td = tr.insertCell();
@@ -69,22 +111,26 @@
         td.textContent = value;
         return td;
       }
-      cell(String(i + 1).padStart(2, "0"), "place");
+      const rating = Math.round(entry.rating);
+      if (rating !== previousElo) rank = i + 1;
+      previousElo = rating;
+      cell(String(rank).padStart(2, "0"), "place");
       const type = cell("", "bot-type");
-      if (bot.kind === "entry") {
-        tr.className = "llm-entry";
-        const origin = document.createElement("span");
-        origin.className = "origin-label";
-        origin.textContent = "LLM";
-        type.append(origin);
-      }
-      const name = document.createElement("span");
+      const origin = document.createElement("span");
+      origin.className = "origin-label type-" + entry.kind;
+      origin.textContent = categories[entry.kind][1];
+      type.append(origin);
+      if (entry.kind === "entry") tr.className = "llm-entry";
+      const account = entry.kind === "account";
+      const name = document.createElement(account ? "a" : "span");
       name.className = "bot-name";
-      name.append(badge(bot.bot), botName(bot.bot));
+      if (account) name.href = "player.html?id=" + encodeURIComponent(entry.id);
+      else name.append(badge(entry.id));
+      name.append(entry.name);
       cell("").append(name);
-      const elo = cell(String(Math.round(bot.rating)), "rating");
-      if (bot.interval) elo.title = "95% interval: " + bot.interval.map(Math.round).join("–");
-      const share = bot.wins / (bot.wins + bot.draws + bot.losses);
+      const elo = cell(String(rating), "rating");
+      if (entry.interval) elo.title = "95% interval: " + entry.interval.map(Math.round).join("-");
+      const share = entry.games ? entry.wins / entry.games : 0;
       const rate = document.createElement("span");
       rate.className = "rate";
       const bar = document.createElement("span");
@@ -93,21 +139,51 @@
       const fill = document.createElement("i");
       fill.style.width = (100 * share) + "%";
       bar.append(fill);
-      rate.append(bar, pct.format(share));
+      rate.append(bar, entry.games ? pct.format(share) : "—");
+      rate.title = number.format(entry.wins) + " wins in " + number.format(entry.games) + (account ? " rated games" : " tournament games");
       cell("").append(rate);
       result.append(tr);
     }
     $("standings-rows").replaceChildren(result);
+    const accountsSelected = filters.get("account").control.checked;
+    let message = "";
+    if (accountsSelected && accounts === null && localFile) message = "Account standings are available on the hosted site.";
+    else if (accountsSelected && loadError) message = accounts ? "Showing the last account standings. Retrying…" : "Account standings are unavailable. Retrying…";
+    else if (accountsSelected && accounts === null) message = "Loading account standings…";
+    else if (!rows.length) message = accountsSelected ? "No accounts have finished a rated game on this map yet." : "Select a category to show entries.";
+    $("account-standings-status").textContent = message;
+    $("account-standings-status").hidden = !message;
   }
 
-  $("season").textContent = board.season.replace(/^(?:islets|micro)-(\d+)$/, "Season $1");
-  $("match-count").textContent = number.format(board.games) + " games";
-  $("models-only").textContent = "LLM bots (" + models.length + ")";
-  $("all-bots").textContent = "All bots (" + board.rows.length + ")";
-  $("rating-note").textContent = board.anchor
-    ? "Elo ratings are anchored to " + botName(board.anchor.bot) + " at " + number.format(board.anchor.rating) + "."
-    : "Elo ratings are centered at 1,500.";
-  $("models-only").onclick = () => showStandings(false);
-  $("all-bots").onclick = () => showStandings(true);
-  showStandings(true);
+  const botScale = board.anchor ? "Tournament Elo is anchored to " + botName(board.anchor.bot) + " at " +
+    number.format(board.anchor.rating) + "." : "Tournament Elo is centered at 1,500.";
+  $("rating-note").textContent = "Accounts appear after their first rated result on this map. " + botScale;
+  syncMapLink();
+  showStandings();
+  let fetching = false, lastSnapshot;
+  async function refreshAccounts() {
+    if (fetching || document.hidden || localFile) return;
+    fetching = true;
+    try {
+      const res = await fetch("/api/leaderboard/accounts?map=" + (micro ? "micro" : "islets"), {
+        cache: "no-store", signal: AbortSignal.timeout(15000),
+      });
+      if (!res.ok) throw new Error("Account standings unavailable");
+      const data = await res.json();
+      if (!Array.isArray(data.accounts)) throw new Error("Invalid account standings");
+      const snapshot = JSON.stringify(data.accounts);
+      if (snapshot !== lastSnapshot || loadError) {
+        accounts = data.accounts.map(row => ({ ...row, kind: "account" }));
+        loadError = false;
+        lastSnapshot = snapshot;
+        showStandings();
+      }
+    } catch {
+      if (!loadError) { loadError = true; showStandings(); }
+    } finally { fetching = false; }
+  }
+  refreshAccounts();
+  setInterval(refreshAccounts, 30000);
+  window.addEventListener("pageshow", refreshAccounts);
+  document.addEventListener("visibilitychange", refreshAccounts);
 })();

@@ -14,7 +14,10 @@ test("human invitations, private turns and two-sided map ratings", async () => {
   const req=(path,token,body)=>worker.fetch(new Request("https://game.test/api/"+path,{method:body===undefined?"GET":"POST",
     headers:{"Authorization":"Bearer "+token},body:JSON.stringify(body)}),env);
   const register=async name=>(await req("account/register","",{name,email:name+"@example.test",password:"x"})).json();
+  const leaderboard=async map=>(await (await req("leaderboard/accounts?map="+map)).json()).accounts;
   const alice=await register("Alice"), bob=await register("Bob"), third=await register("Cora");
+  assert.deepEqual(await leaderboard("micro"),[]);
+  assert.equal((await req("leaderboard/accounts?map=unknown")).status,400);
   const invite=async (rated,map)=> (await req("challenges",alice.token,{recipient:bob.user.id,map,rated})).json();
   const action=(id,verb,who)=>req("challenges/"+id+"/"+verb,who.token,{});
   assert.equal((await req("challenges","")).status,401);
@@ -37,6 +40,7 @@ test("human invitations, private turns and two-sided map ratings", async () => {
     const start=await (await req(path,alice.token)).json();
     const [first,second]=start.game.seat===1?[alice,bob]:[bob,alice];
     const initial=await (await req(path,first.token)).json();
+    if (rated) assert.deepEqual(await leaderboard("micro"),[]);
     assert.ok(initial.board.units.every(u=>u[1]===1 || +initial.board.vis[new Kit.World(initial.header.setup).index([u[3],u[4]])]===1));
     assert.ok(!JSON.stringify(initial).includes("checkpoint"));
     for(const p of [first,second]){
@@ -64,6 +68,15 @@ test("human invitations, private turns and two-sided map ratings", async () => {
     assert.equal((await (await req(path,first.token)).json()).game.round,2);
     const after=await (await req(path+"/resign",second.token,{revision:3})).json();
     assert.equal(after.game.outcome,"loss");
+    const rows=await leaderboard("micro");
+    assert.equal(rows.length,2);
+    assert.ok(rows.every(row=>row.games===1));
+    if (rated) {
+      assert.deepEqual(rows,[
+        {id:first.user.id,name:first.user.name,rating:1016,games:1,wins:1},
+        {id:second.user.id,name:second.user.name,rating:984,games:1,wins:0},
+      ]);
+    }
     assert.equal((await req(path+"/resign",second.token,{revision:3})).status,409);
     const replay=(await (await req("games/"+id+"/replay")).text()).trim().split("\n").map(JSON.parse);
     assert.equal(replay.at(-1).winner,1);
@@ -80,6 +93,7 @@ test("human invitations, private turns and two-sided map ratings", async () => {
   assert.equal(board.summary.finished,2);assert.equal(board.players.length,2);
   assert.equal(board.recent.length,2);assert.equal(board.ladders.length,2);
   ({id}=await invite(true,"islets"));
+  assert.deepEqual(await leaderboard("islets"),[]);
   await action(id,"accept",bob);
   const draw=(who,revision,decision)=>req("matches/"+id+"/draw",who.token,{revision,decision});
   assert.equal((await draw(alice,0,"offer")).status,200);
@@ -89,6 +103,9 @@ test("human invitations, private turns and two-sided map ratings", async () => {
   assert.equal((await draw(bob,3,"withdraw")).status,200);
   assert.equal((await draw(alice,4,"offer")).status,200);
   assert.equal((await (await draw(bob,5,"accept")).json()).game.outcome,"draw");
+  const drawn=await leaderboard("islets");
+  assert.equal(drawn.length,2);
+  assert.ok(drawn.every(row=>row.rating===1000 && row.games===1 && row.wins===0));
   for (const p of [alice,bob]) {
     const profile=await (await req("players/"+p.user.id,p.token)).json();
     assert.deepEqual(profile.ratings.islets,{elo:1000,games:1});
@@ -138,6 +155,41 @@ function localDatabase(withGuests = false) {
     },
   };
 }
+
+test("browser and API settings share an owner-scoped public profile description", async () => {
+  const env = { DB: localDatabase(), BITBATH_KEY_SECRET: crypto.randomUUID() };
+  const request = (path, token, method = "GET", body) => worker.fetch(new Request("https://bitbath.test/api/" + path, {
+    method, headers: token ? { Authorization: "Bearer " + token } : {}, body: JSON.stringify(body),
+  }), env);
+  const register = async name => (await request("account/register", null, "POST", {
+    name, email: name + "@example.test", password: "x",
+  })).json();
+  const owner = await register("Owner"), other = await register("Other");
+  const browser = "account/settings", api = "v1/me/settings";
+  const { key } = await (await request("account/key", owner.token)).json();
+  const profile = async id => (await (await request("players/" + id)).json()).player;
+  const update = (path, token, description) => request(path, token, "PATCH", { description });
+  for (const path of [browser, api]) {
+    assert.equal((await request(path)).status, 401);
+    assert.equal((await update(path, null, "anonymous")).status, 401);
+  }
+  assert.deepEqual(await (await request(api, key)).json(), { settings: { description: "" } });
+  const maximum = "🙂".repeat(280);
+  assert.deepEqual(await (await update(api, key, maximum)).json(), { settings: { description: maximum } });
+  assert.equal((await (await request(browser, owner.token)).json()).settings.description, maximum);
+  for (const value of [maximum + "x", false, null, "a\0b"])
+    assert.equal((await update(browser, owner.token, value)).status, 400);
+  assert.equal((await request(browser, other.token, "PATCH", { id: owner.user.id, description: "overwrite" })).status, 400);
+  assert.equal((await profile(owner.user.id)).description, maximum);
+  assert.equal((await profile(other.user.id)).description, "");
+  assert.equal((await request(api, key, "POST", {})).status, 405);
+  const description = "I play Islets.\n<b>Just text.</b>";
+  assert.equal((await update(browser, owner.token, "  I play Islets.\r\n<b>Just text.</b> ")).status, 200);
+  assert.deepEqual(await profile(owner.user.id), { id: owner.user.id, name: "Owner", description });
+  assert.equal((await (await request(api, key)).json()).settings.description, description);
+  assert.equal((await update(api, key, "")).status, 200);
+  assert.equal((await profile(owner.user.id)).description, "");
+});
 
 test("retries, partial games, and replay views preserve one result per match", async () => {
   const env = { DB: localDatabase(true) };
@@ -347,8 +399,12 @@ test("personal API keys, private games, revisions and full server matches", asyn
   const events = env.DB.prepare("SELECT elo_before, elo_after FROM rating_changes WHERE map_name='Islets' ORDER BY id").all().results;
   assert.equal(events[1].elo_before, events[0].elo_after);
   assert.equal(events[2].elo_before, events[1].elo_after);
+  const publicIslets = await (await api("leaderboard/accounts")).json();
+  assert.deepEqual(publicIslets.accounts, [{ id: account.id, name: "Player", rating: events[2].elo_after, games: 3, wins: 1 }]);
+  const publicMicro = await (await api("leaderboard/accounts?map=micro")).json();
+  assert.equal(publicMicro.accounts[0].rating, micro.ratingChange.after);
   const publicPage = await (await api("players/" + account.id, "")).json();
-  assert.deepEqual(publicPage.player, { id: account.id, name: "Player" });
+  assert.deepEqual(publicPage.player, { id: account.id, name: "Player", description: "" });
   assert.equal(JSON.stringify(publicPage).includes(account.email), false);
   assert.ok(publicPage.active.games.every(g => g.round >= 2));
   const ownPage = await (await api("players/" + account.id, token)).json();

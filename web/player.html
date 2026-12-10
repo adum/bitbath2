@@ -16,6 +16,7 @@
   <div class="profile-head"><h1 id="name">Player profile</h1><a class="play-map" href="challenges.html" id="challenge-player" hidden>Challenge player</a><a class="play-map" href="play.html" id="new-match" hidden>New game</a></div>
   <p id="status" role="status">Loading profile…</p>
   <div id="details" hidden>
+    <p id="profile-description" dir="auto" hidden></p>
     <dl class="profile-stats">
       <div><dt>Record <small>W–D–L</small></dt><dd id="record"></dd><small id="record-games"></small></div>
       <div><dt>Islets Elo</dt><dd id="islets"></dd><small id="islets-games"></small></div>
@@ -25,7 +26,7 @@
     <section aria-labelledby="finished-title"><h2 id="finished-title">Recent results</h2><div id="finished"></div></section>
   </div>
   <section id="account-settings" hidden aria-labelledby="account-heading">
-    <h2 id="account-heading">Your account</h2>
+    <div class="account-heading"><h2 id="account-heading">Your account</h2><a href="settings.html" id="edit-settings">Settings</a></div>
     <p id="email"></p>
     <div class="account-key">
       <button type="button" id="reveal" aria-controls="player-key" aria-expanded="false">Reveal API key</button>

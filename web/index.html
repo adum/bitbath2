@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#101413">
-<meta name="description" content="Islets tournament standings for Bitbath bots. Play the same island map against a ranked opponent.">
-<title>Bitbath | Islets map leaderboard</title>
+<meta name="description" content="Current Islets Elo rankings for human players, API bots and tournament bots.">
+<title>Bitbath | Islets leaderboard</title>
 <link rel="icon" href="mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="home.css">
 <link rel="stylesheet" href="account.css">
@@ -31,7 +31,8 @@
   <section id="leaderboard" class="site-width" aria-labelledby="standings-title">
     <header class="overview">
       <div class="overview-copy">
-        <h1 id="standings-title">Islets map leaderboard</h1>
+        <h1 id="standings-title">Islets leaderboard</h1>
+        <p>Ratings for human players and API bots update after each rated game. Tournament bots use ratings from offline matches.</p>
         <p id="overview-text">Capture your island’s port, ferry wheat from the middle island, and take the opponent’s last city.</p>
         <ul class="specs" aria-label="Map rules">
           <li id="map-size">24 × 18 hexes</li><li>2 neutral cities</li><li id="map-limit">300-round limit</li>
@@ -41,20 +42,15 @@
       <a class="play-map" href="play.html?map=islets"><span class="play-icon" aria-hidden="true"></span><span id="play-label">Play Islets</span></a>
     </header>
     <div class="standings-controls">
-      <div class="filters" role="group" aria-label="Leaderboard entries">
-        <button type="button" id="all-bots" aria-pressed="true">All bots</button>
-        <button type="button" id="models-only" aria-pressed="false">LLM bots</button>
-      </div>
-      <div class="season-info"><span id="season"></span><span id="match-count"></span></div>
-    </div>
-    <table class="standings" aria-labelledby="standings-title">
-      <thead><tr><th scope="col">Rank</th><th scope="col" class="bot-type">Type</th><th scope="col">Bot</th><th scope="col" class="rating">Elo</th><th scope="col">Win rate</th></tr></thead>
-      <tbody id="standings-rows"></tbody>
-    </table>
-    <div class="standings-footer">
-      <p class="rating-note" id="rating-note"></p>
+      <div id="entry-filters" role="group" aria-label="Show leaderboard categories"></div>
       <a id="other-map" href="?map=micro">Micro leaderboard</a>
     </div>
+    <table class="standings" aria-labelledby="standings-title">
+      <thead><tr><th scope="col">Rank</th><th scope="col" class="bot-type">Type</th><th scope="col">Name</th><th scope="col" class="rating">Elo</th><th scope="col">Win rate</th></tr></thead>
+      <tbody id="standings-rows"></tbody>
+    </table>
+    <p id="account-standings-status" class="rating-note" role="status" hidden></p>
+    <p class="rating-note" id="rating-note"></p>
   </section>
 </main>
 <script src="standings.js"></script>

@@ -36,6 +36,13 @@
       "when": 1796796619699,
       "tag": "0004_human_challenges",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1796860940773,
+      "tag": "0005_profile_description",
+      "breakpoints": true
     }
   ]
 }

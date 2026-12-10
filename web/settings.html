@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101413"><title>Account settings | Bitbath</title>
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="home.css"><link rel="stylesheet" href="account.css"><link rel="stylesheet" href="player.css">
+</head>
+<body>
+<header class="site-header"><div class="site-width nav-inner">
+  <a class="brand" href="/" aria-label="Bitbath home"><img src="mark.svg" width="26" height="26" alt="">Bitbath</a>
+  <nav aria-label="Main navigation"><a href="/">Leaderboard</a><a href="humans.html">Humans</a><a href="challenges.html" data-challenges>Challenges</a><a href="play.html">Play</a></nav>
+  <button type="button" data-account>Log in</button>
+</div></header>
+<main class="profile site-width">
+  <section class="settings-panel" aria-labelledby="settings-heading">
+    <div class="profile-head"><h1 id="settings-heading">Account settings</h1><a id="profile-link" href="player.html" hidden>View profile</a></div>
+    <form id="settings-form" hidden>
+      <label for="description">Profile description</label>
+      <p id="description-help">Shown on your public profile. Leave blank to hide it.</p>
+      <textarea id="description" name="description" rows="4" dir="auto" aria-describedby="description-help description-count"></textarea>
+      <div class="settings-actions">
+        <button class="play-map" type="submit" id="save" disabled>Save changes</button>
+        <span id="description-count">0 / 280</span>
+      </div>
+    </form>
+    <p id="settings-status" role="status">Loading settings.</p>
+    <button id="sign-in" class="play-map" type="button" hidden>Log in</button>
+    <button id="retry" class="play-map" type="button" hidden>Try again</button>
+  </section>
+</main>
+<script src="account.js"></script><script src="settings.js"></script>
+</body></html>

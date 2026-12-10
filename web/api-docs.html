@@ -46,8 +46,10 @@ reply = call(f"/games/{game['id']}/turns", {
 print(reply["game"]["round"], reply["game"]["status"])</code></pre>
   </section>
   <section><h2>Endpoints</h2>
-    <p>All paths below are relative to <code>/api/v1</code>. Send JSON for POST requests. Game reads and moves are scoped to your account.</p>
+    <p>All paths below are relative to <code>/api/v1</code>. Send JSON for POST and PATCH requests. Game reads and moves are scoped to your account.</p>
     <dl class="endpoints">
+      <dt id="settings"><code>GET /me/settings</code></dt><dd>Read your account settings. A new account gets <code>{"settings":{"description":""}}</code>.</dd>
+      <dt><code>PATCH /me/settings</code></dt><dd>Update your public profile description with a body such as <code>{"description":"I play Islets over the API."}</code>. It accepts up to 280 characters of plain text and returns the saved settings in the same format as GET. Send an empty string to clear it.</dd>
       <dt><code>GET /me</code></dt><dd>Your account ID, display name, and email. The sibling <code>ratings</code> object gives your <code>elo</code> and count of finished rated <code>games</code> separately for <code>islets</code> and <code>micro</code>.</dd>
       <dt><code>GET /games</code></dt><dd>Your browser and API games, most recently updated first. Use <code>limit</code> (1–100, default 25) and <code>offset</code> (default 0). The response contains <code>games</code> and <code>nextOffset</code>, which is null on the last page.</dd>
       <dt><code>GET /games/current</code></dt><dd>Your most recently updated unfinished game, or <code>{"game":null}</code>. Add <code>?source=api</code> for a game you can play here, or <code>?source=browser</code> for a game from the Play page.</dd>

@@ -102,6 +102,8 @@
       if (seq !== version) return;
       document.title = data.player.name + " | Bitbath";
       $("name").textContent = data.player.name;
+      $("profile-description").textContent = data.player.description || "";
+      $("profile-description").hidden = !data.player.description;
       $("status").textContent = "";
       const r = data.record;
       $("record").textContent = [r.wins, r.draws, r.losses].join("–");
@@ -117,6 +119,7 @@
         $("challenge-player").hidden=false;
       }
       if (session?.user.id === id) {
+        $("edit-settings").hidden = !session.token;
         $("new-match").hidden = $("account-settings").hidden = false;
         $("email").textContent = session.user.email || "";
       }

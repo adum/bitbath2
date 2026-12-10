@@ -16,3 +16,18 @@
 #account-settings { border-top: 1px solid var(--line); margin-top: 20px; }
 #account-status { margin-inline-start: 12px; }
 .profile .account-key { max-width: 48rem; }
+#profile-description { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 65ch; margin: 10px 0; }
+.account-heading { display: flex; align-items: baseline; gap: 1rem; }
+.account-heading a, .settings-panel .profile-head a { color: var(--soft); font-size: .9rem; text-underline-offset: 3px; }
+.settings-panel { max-width: 38rem; }
+.settings-panel .profile-head { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+#settings-form { margin-top: 20px; }
+#settings-form label { font-weight: 600; }
+#description-help, #settings-status { margin: 5px 0 10px; color: var(--soft); font-size: .9rem; }
+#settings-status { margin-top: 12px; }
+#description { display: block; width: 100%; resize: vertical; min-height: 6rem; color: inherit; background: var(--surface); border: 1px solid #58625b; border-radius: 4px; font: inherit; padding: 8px 10px; }
+#description:focus-visible { outline: 2px solid var(--flame); outline-offset: 2px; }
+#description[aria-invalid="true"] { border-color: var(--flame); }
+.settings-actions { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-top: 10px; }
+.settings-actions button:disabled { background: var(--line); color: var(--soft); cursor: default; }
+#description-count { font: .8rem var(--mono); color: var(--soft); }

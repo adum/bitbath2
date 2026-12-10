@@ -79,6 +79,26 @@ export async function bodyOf(request) {
     return body && typeof body === "object" && !Array.isArray(body) ? body : null;
   } catch { return null; }
 }
+export async function accountSettings(db, userId, request) {
+  if (request.method === "GET") {
+    const settings = await db.prepare("SELECT description FROM accounts WHERE id = ?").bind(userId).first();
+    return json({ settings });
+  }
+  if (request.method !== "PATCH") {
+    return Response.json({ error: "Use GET or PATCH." }, {
+      status: 405, headers: { Allow: "GET, PATCH", "Cache-Control": "no-store" },
+    });
+  }
+  const body = await bodyOf(request);
+  if (typeof body?.description !== "string" || Object.keys(body).length !== 1)
+    return error("Send a JSON object with a description string.", 400);
+  const description = body.description.replace(/\r\n?/g, "\n").trim();
+  if (description.includes("\0")) return error("Descriptions cannot contain null characters.", 400);
+  if (Array.from(description).length > 280) return error("Use 280 characters or fewer.", 400);
+  const settings = await db.prepare("UPDATE accounts SET description = ? WHERE id = ? RETURNING description")
+    .bind(description, userId).first();
+  return json({ settings });
+}
 async function create(env, user, body) {
   const { map = "islets", opponent = "greedy", seed = crypto.getRandomValues(new Uint32Array(1))[0] } = body;
   if (typeof map !== "string" || !Object.hasOwn(maps, map) || typeof opponent !== "string" || !Object.hasOwn(opponents, opponent) ||
@@ -145,6 +165,7 @@ export async function playerApi(env, request, url) {
   const user = await authenticate(env, request);
   if (!user) return error("A valid player API key is required.", 401);
   const path = url.pathname.slice("/api/v1".length);
+  if (path === "/me/settings") return accountSettings(env.DB, user.id, request);
   if (path === "/challenges" || path.startsWith("/challenges/")) return challengeApi(env,user,request,url,bodyOf);
   if (path === "/me" && request.method === "GET") return json({ account: user, ratings: await personalRatings(env.DB, user.id) });
   if (path === "/games" && request.method === "GET") return list(env.DB, user.id, url.searchParams);
