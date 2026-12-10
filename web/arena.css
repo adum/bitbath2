@@ -206,6 +206,10 @@ body { margin: 0; }
   #mismatch { padding: 8px 16px; background: var(--warn-bg); border-bottom: 1px solid var(--warn-border); border-left: 4px solid var(--warn-border); }
   #matchup { color: var(--muted); }
   #recording-status { color: var(--muted); }
+  .notify-turns { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+  .notify-turns:has(input:disabled) { color: var(--muted); cursor: default; }
+  #notify-note { color: var(--muted); }
+  #notify-note:empty { display: none; }
   #recording-status:empty { display: none; }
   #redo-commands { color: var(--muted); overflow-wrap: anywhere; }
   #redo-commands:empty { display: none; }

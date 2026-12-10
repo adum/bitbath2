@@ -2139,6 +2139,53 @@
     }
   }
 
+  // Turn notifications, in a match against another person: a browser
+  // notification when the turn comes back while the page is out of sight.
+  // The choice is kept in this browser, and a match polls for its turns in
+  // the background while it is on.
+  const NOTIFY_KEY = "bitbath.notifyTurns";
+  const canNotify = () => "Notification" in window && window.isSecureContext;
+  /** Whether a turn coming back gets a notification. */
+  const notifying = () => canNotify() && Notification.permission === "granted" && /** @type {HTMLInputElement} */ ($("notify-turns")).checked;
+
+  /** Shows the checkbox for a match, ticked if it was ticked last time and still may be. */
+  function showNotifyChoice() {
+    const box = /** @type {HTMLInputElement} */ ($("notify-turns"));
+    $("notify-turns-label").hidden = false;
+    if (!canNotify()) {
+      box.checked = false;
+      box.disabled = true;
+      $("notify-note").textContent = "(this browser can't show them)";
+      return;
+    }
+    let kept = null;
+    try { kept = localStorage.getItem(NOTIFY_KEY); } catch (e) { /* a browser that keeps nothing */ }
+    box.checked = kept === "1" && Notification.permission === "granted";
+    $("notify-note").textContent = Notification.permission === "denied" ? "(blocked in this browser's settings for the site)" : "";
+  }
+
+  $("notify-turns").addEventListener("change", async () => {
+    const box = /** @type {HTMLInputElement} */ ($("notify-turns"));
+    $("notify-note").textContent = "";
+    if (box.checked) {
+      if (Notification.permission !== "granted") await Notification.requestPermission();
+      if (Notification.permission !== "granted") {
+        box.checked = false;
+        $("notify-note").textContent = Notification.permission === "denied" ? "(blocked in this browser's settings for the site)" : "";
+      } else {
+        // One now, so it's plain that they show up, and how.
+        try {
+          new Notification("Bitbath", { body: "You'll get a notification like this when it's your turn.", icon: "mark.svg" });
+        } catch (e) {
+          // Some browsers, as on Android, show them only from an installed app.
+          box.checked = false;
+          $("notify-note").textContent = "(this browser can't show them)";
+        }
+      }
+    }
+    try { localStorage.setItem(NOTIFY_KEY, box.checked ? "1" : "0"); } catch (e) { /* it lasts as long as the page */ }
+  });
+
   // A human match receives only this seat's visible position. Its full replay
   // becomes available when the game ends.
   class HumanGame extends ServerGame {
@@ -2168,12 +2215,30 @@
       this.busy = !data.game.yourTurn;
       this.problem = (data.replies || []).map(r=>r.reply.at(-1)).filter(s=>/^ERR|^PART/.test(s)).join(" ");
       V.setPos(0);
-      if (back) this.freshTurn();
+      if (back) {
+        this.freshTurn();
+        this.notifyTurn();
+      }
+    }
+    /** A notification that the turn has come back, when they're on, the page is out of sight, and the autopilot isn't playing the turn itself. */
+    notifyTurn() {
+      if (!notifying() || this.auto === "run" || (!document.hidden && document.hasFocus())) return;
+      try {
+        const note = new Notification("Your turn in Bitbath", {
+          body: "Round " + this.position.round + " against " + this.botName + ".",
+          tag: "bitbath-turn-" + this.recording.id,
+          icon: "mark.svg",
+        });
+        note.onclick = () => { window.focus(); note.close(); };
+      } catch (e) {
+        // A browser that shows them only from an installed app shows none here.
+      }
     }
     // The autopilot plans from what this seat sees, which is all the board holds.
     board() { return this.position; }
     async refresh() {
-      if (this.closed || this.sending || this.polling || document.hidden) return;
+      // Out of sight, it polls only while a notification would tell of the turn coming back.
+      if (this.closed || this.sending || this.polling || (document.hidden && !notifying())) return;
       this.polling = true;
       try {
         const data = await this.request("?since="+this.revision);
@@ -2215,7 +2280,7 @@
       clearInterval(this.timer);
       window.removeEventListener("focus",this.onFocus);
       document.removeEventListener("visibilitychange",this.onFocus);
-      $("draw-match").hidden = $("decline-draw").hidden = $("resign-match").hidden = true;
+      $("draw-match").hidden = $("decline-draw").hidden = $("resign-match").hidden = $("notify-turns-label").hidden = true;
       super.close();
     }
   }
@@ -2243,6 +2308,7 @@
     window.addEventListener("focus",game.onFocus);
     document.addEventListener("visibilitychange",game.onFocus);
     $("resign-match").hidden=false;
+    showNotifyChoice();
     $("resign-match").onclick=()=>{
       if (confirm("Resign this game against "+game.botName+"?"+(data.game.rated?" This counts as a rated loss.":"")))
         game.submit([],false,"resign");
