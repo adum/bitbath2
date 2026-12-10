@@ -201,6 +201,13 @@
   const TURN_MS = 700;
 
   /**
+   * The least time the opponent's turn takes, in ms, from the human ending
+   * theirs, so that its banner is seen even when the bot answers at once
+   * and none of its moves are in sight: see Game.announce().
+   */
+  const HANDOVER_MS = 650;
+
+  /**
    * With supply on, a unit is marked as short of rations when what it
    * carries wouldn't last this many turns of marching and fighting.
    */
@@ -318,6 +325,7 @@
       /** What an order of its was refused for this turn, as Pilot.subject names it. It leaves those alone. @type {Set<string>} */ this.balked = new Set();
       /** How many of this turn's orders it gave. */ this.piloted = 0;
       /** The order of the plan pointed at in the card's list: the map shows it alone. @type {any} */ this.planHover = null;
+      /** The turn the banner last announced, as its number and player: see announce(). */ this.announced = "";
     }
 
     // Turns.
@@ -374,6 +382,7 @@
     }
 
     async botTurn(resuming = false) {
+      const started = performance.now();
       this.busy = true;
       this.sel = null;
       this.problem = "";
@@ -386,6 +395,8 @@
       }
       const lines = resuming ? v.engine.turnMessage(this.turn.time_ms, this.turn.bank_ms) : this.begin(3 - this.human, this.bot.clock);
       const turn = this.turn;
+      // The side panel and the banner say it's the opponent's turn now.
+      this.update();
       let over = false;
       /** @type {any} */ let failure = null;
       const play = this.bot.turn(lines, (/** @type {string} */ line) => {
@@ -423,6 +434,12 @@
       if (ms) await sleep(ms + 40);
       if (this.closed) return;
       if (ended || failure) return this.finish(failure);
+      // The turn changes hands where the human can see it, unless the autopilot is playing every turn.
+      const rest = HANDOVER_MS - (performance.now() - started);
+      if (this.auto !== "run" && rest > 0) {
+        await sleep(rest);
+        if (this.closed) return;
+      }
       // An attack shows where the attacker stood (SPEC §6.3); a move shows
       // only where the human watched all of it.
       this.seen = v.marks.filter((/** @type {any} */ m) => m.ok && ((m.op === "A" && m.hexes.length === 2) || (m.op === "M" && V.shown(m, this.human))));
@@ -1677,6 +1694,34 @@
       ctx.restore();
     }
 
+    /**
+     * Shows whose turn it is, over the board for a moment, each time the
+     * turn changes hands, and lights up the status line as the turn comes
+     * back to the human. While the autopilot plays every turn it stays
+     * quiet: the turns go by too fast for it.
+     */
+    announce() {
+      const turns = v.replay ? v.replay.turns : [];
+      const last = turns[turns.length - 1];
+      const key = !last || this.over || this.closed ? "" : turns.length + ":" + last.player;
+      if (key === this.announced) return;
+      this.announced = key;
+      if (!key || this.auto === "run") return;
+      const mine = last.player === this.human;
+      const banner = $("turn-banner");
+      /** @type {HTMLElement} */ (banner.querySelector("b")).textContent = mine ? "Your turn" : this.botName + "'s turn";
+      /** @type {HTMLElement} */ (banner.querySelector("span")).textContent = "Round " + (last.round || v.state.round) + " of " + this.world.c.round_limit;
+      banner.className = "show p" + last.player + (mine ? " mine" : "");
+      clearTimeout(bannerTimer);
+      bannerTimer = setTimeout(() => banner.classList.remove("show"), mine ? 1400 : 1000);
+      if (mine) {
+        const status = $("play-status");
+        status.classList.remove("flash");
+        void status.offsetWidth;
+        status.classList.add("flash");
+      }
+    }
+
     // The controls on the side panel.
 
     render() {
@@ -1687,6 +1732,7 @@
       else if (this.piloting) status = this.auto ? "The autopilot is playing your turn…" : "The autopilot is giving the orders…";
       else if (mine) status = "Your turn · round " + v.state.round + " of " + this.world.c.round_limit;
       $("play-status").textContent = status;
+      this.announce();
       // The autopilot's section. Its heading row carries what matters now,
       // open or not: Accept and a dismiss for a suggestion, Pause while it
       // plays. The speed shows when the section is open, and the buttons
@@ -1936,6 +1982,9 @@
 
   /** What is typed in the wagon's amount field, kept while the side panel is redrawn. */
   let carryAmount = "";
+
+  /** Takes the turn banner down: see Game.announce(). @type {any} */
+  let bannerTimer = 0;
 
   /** Shows, on the help line under the board, the keys the strategic rules add. @param {boolean} on */
   function supplyHelp(on) {

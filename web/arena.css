@@ -286,7 +286,13 @@ body { margin: 0; }
     font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace; padding: 0 4px;
     border: 1px solid var(--border); border-radius: 4px; background: var(--bg);
   }
-  #play-status { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #play-status { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 4px; margin: 0 -4px; padding: 0 4px; }
+  /* The status line lights up as the turn comes back to you. */
+  #play-status.flash { animation: status-flash 1.6s ease-out; }
+  @keyframes status-flash {
+    0%, 25% { background: color-mix(in srgb, var(--accent) 28%, transparent); }
+    100% { background: transparent; }
+  }
   #play-note { color: var(--muted); font-size: 13px; height: 1.4em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #play-note.warn { color: var(--p1); }
   #play-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
@@ -377,6 +383,24 @@ body { margin: 0; }
     background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 16px rgba(0, 0, 0, .25);
   }
   #menu button { text-align: left; white-space: nowrap; }
+  /* Whose turn it is, over the top of the board for a moment as the turn
+     changes hands (play.js). Yours has your color and stays a little longer. */
+  #turn-banner {
+    position: absolute; z-index: 4; left: 50%; top: 16%; display: grid; justify-items: center; gap: 1px;
+    padding: 8px 26px 9px; border-radius: 14px; border: 2px solid var(--border); pointer-events: none;
+    background: color-mix(in srgb, var(--panel) 94%, transparent); box-shadow: 0 8px 28px rgba(0, 0, 0, .28);
+    opacity: 0; transform: translate(-50%, -10px) scale(.96); transition: opacity .22s ease-out, transform .22s ease-out;
+  }
+  #turn-banner.show { opacity: 1; transform: translate(-50%, 0) scale(1); }
+  #turn-banner b { font-size: 24px; line-height: 1.2; white-space: nowrap; }
+  #turn-banner span { font-size: 13px; color: var(--muted); white-space: nowrap; }
+  #turn-banner.p1 { border-color: var(--p1); }
+  #turn-banner.p2 { border-color: var(--p2); }
+  #turn-banner.mine.p1 b { color: var(--p1); }
+  #turn-banner.mine.p2 b { color: var(--p2); }
+  @media (prefers-reduced-motion: reduce) {
+    #turn-banner, #turn-banner.show { transform: translate(-50%, 0); transition: opacity .2s; }
+  }
   /* What an attack on the enemy under the pointer would do. It sits beside
      the fight, and the pointer goes through it. */
   #forecast {
