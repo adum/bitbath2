@@ -241,6 +241,8 @@ def main():
     p.add_argument("--site", help="the site (default: the one used last, or the hosted site)")
     p.add_argument("--season", help="the Islets season to play them in (default: the one web/islets-standings.js shows)")
     p.add_argument("--every", type=int, default=10, metavar="SECONDS", help="how often to look for uploads (default: 10)")
+    p.add_argument("--new-token", action="store_true",
+                   help="ask for the runner token again, and keep the new one in place of the old")
     p.add_argument("--once", action="store_true", help="look once, play what there is, and stop")
     p.add_argument("--jobs", type=int, default=8, help="games to play at once (default: 8)")
     p.set_defaults(run=cmd_uploads)

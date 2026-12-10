@@ -60,8 +60,9 @@ def settings(args):
         saved = {}
     site = (args.site or os.environ.get("BITBATH_SITE") or saved.get("site") or SITE).rstrip("/")
     token = os.environ.get("BITBATH_RUNNER_TOKEN") or (saved.get("token") if saved.get("site") == site else None)
-    if not token:
-        print(f"The runner token is the BITBATH_RUNNER_TOKEN secret that {site} is deployed with.")
+    if not token or getattr(args, "new_token", False):
+        print(f"The runner token is the BITBATH_RUNNER_TOKEN secret that {site} is deployed with: "
+              "the same string in both places.")
         token = getpass.getpass("Runner token: ").strip()
         if not token:
             raise BenchmarkError("the runner needs the site's runner token")
@@ -91,6 +92,18 @@ class Site:
                 body = response.read()
         except urllib.error.HTTPError as error:
             detail = error.read().decode(errors="replace")[:300]
+            worker = self.url.split("//")[-1].split(".")[0]
+            if error.code == 503 and "BITBATH_RUNNER_TOKEN" in detail:
+                raise BenchmarkError(
+                    f"{self.url} has no runner token yet. Give its Worker a secret named BITBATH_RUNNER_TOKEN, set to "
+                    f"the token this runner keeps in {SETTINGS}: in the Cloudflare dashboard, Workers & Pages > "
+                    f"{worker} > Settings > Variables and Secrets. This keeps trying, and starts once the site has it"
+                ) from None
+            if error.code == 401 and path.startswith("/api/runner/"):
+                raise BenchmarkError(
+                    f"{self.url}'s BITBATH_RUNNER_TOKEN isn't the token this runner has. Run it with --new-token "
+                    "to give it the site's"
+                ) from None
             raise BenchmarkError(f"{self.url}{path} answered {error.code}: {detail}") from None
         except urllib.error.URLError as error:
             raise BenchmarkError(f"couldn't reach {self.url}: {error.reason}") from None
