@@ -11,9 +11,12 @@ machine that holds the arena, and every ten seconds (--every):
    A version that fails the check is marked failed, with the check's output.
 2. Plays every uploaded version that hasn't played yet, with all the uploads
    rated before it, as `arena --guest` does: against the whole season's field
-   and each other. The season's other guests are left as they are.
+   and each other, on the season's first five seeds (--seeds), both ways
+   round. The season's other guests are left as they are. While the games
+   are played, it says every five minutes how many are done and how the new
+   versions are doing, and the My bots page shows the count.
 3. Posts the guests' table (arena/<season>/guests/ratings.json) back, which
-   rates the uploads on the site.
+   rates the uploads on the site, and says where each new version stands.
 4. Publishes the games the site's bot pages show, with their replays: the
    season's own, and the uploads'. It sends only those the site doesn't have,
    when it starts and after each arena run.
@@ -130,15 +133,121 @@ def current_season():
     return found.group(1)
 
 
-def benchmark(*args, log=None):
+def benchmark(*args):
     """A benchmark.py command, as (its exit code, its output)."""
     command = [sys.executable, "-u", str(ROOT / "benchmark.py"), *args]
-    if log is None:
-        done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
-        return done.returncode, ANSI.sub("", done.stdout + done.stderr)
-    with open(log, "w", encoding="utf-8") as out:
-        code = subprocess.run(command, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT).returncode
-    return code, ANSI.sub("", Path(log).read_text(encoding="utf-8", errors="replace"))
+    done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return done.returncode, ANSI.sub("", done.stdout + done.stderr)
+
+
+def arena(args, log, follow):
+    """Runs `benchmark.py arena` with these arguments. Its output goes to the
+    log as it comes, and each line of it to `follow`. Returns its exit code
+    and its last line."""
+    command = [sys.executable, "-u", str(ROOT / "benchmark.py"), "arena", *args]
+    last = ""
+    with open(log, "w", encoding="utf-8") as out, subprocess.Popen(
+            command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+            errors="replace", env={**os.environ, "PYTHONIOENCODING": "utf-8"}) as process:
+        try:
+            for line in process.stdout:
+                out.write(line)
+                out.flush()
+                line = ANSI.sub("", line).strip()
+                if line:
+                    last = line
+                    try:
+                        follow(line)
+                    except Exception as error:  # what it says is only news, and the games go on without it
+                        say(f"couldn't follow the arena's output any further: {error!r}")
+                        follow = lambda line: None
+        except BaseException:
+            # Ctrl+C reaches the arena as well, which takes a moment to stop its container.
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+            raise
+    return process.returncode, last
+
+
+# How often, in seconds, the runner says how an arena run's games are going.
+PROGRESS_EVERY = 300
+# The lines of the arena's output that it follows: the heading of a
+# tournament, and each game as it ends.
+HEADING = re.compile(r"(\d+) bots, (\d+) maps: (\d+) games, (\d+) already played")
+GAME = re.compile(r"\[\s*(\d+)/(\d+)\] \S+ seed \d+: (\S+) (beat|and) (\S+)")
+
+
+def minutes(seconds):
+    """A stretch of time as a person reads it: 1 min, 40 min, or 1 h 25 min."""
+    whole = max(1, round(seconds / 60))
+    return f"{whole} min" if whole < 60 else f"{whole // 60} h" + (f" {whole % 60} min" if whole % 60 else "")
+
+
+class Progress:
+    """Follows an arena run's output, and says how it's going: when it checks
+    the bots, how many games the guests have to play, every few minutes how
+    many are done, and when they all are. It counts the wins, losses and
+    draws of `new`, the guests that are playing for the first time, and
+    gives `tell` each count to put on the site."""
+
+    def __init__(self, new, jobs, tell=lambda text: None):
+        self.new = {name: [0, 0, 0] for name in new}
+        self.jobs, self.tell = jobs, tell
+        self.checking = self.guests = False
+        self.total = None
+        self.started = self.said = 0.0
+
+    def __call__(self, line):
+        if line.startswith("Checking "):
+            if not self.checking:
+                self.checking = True
+                say("checking the bots in the arena's container")
+        elif line.endswith("fails its check and sits this tournament out"):
+            say(f"{line.split()[0]} fails its check in the arena, and sits this run out")
+        elif line.startswith("Now the guests:"):
+            self.guests = True
+        elif self.guests and self.total is None and (found := HEADING.match(line)):
+            _, _, games, played = map(int, found.groups())
+            self.total = games - played
+            self.started = self.said = time.monotonic()
+            say(f"playing {self.total} games, {self.jobs} at a time" if self.total else "no games left to play")
+        elif self.total and (found := GAME.match(line)):
+            done, (first, verb, second) = int(found[1]), found.groups()[2:]
+            for name, column in ((first, 0), (second, 1)) if verb == "beat" else ((first, 2), (second, 2)):
+                if name in self.new:
+                    self.new[name][column] += 1
+            now = time.monotonic()
+            if done >= self.total:
+                say(f"played all {self.total} games in {minutes(now - self.started)}" + self.record())
+            elif now - self.said >= PROGRESS_EVERY:
+                self.said = now
+                count = (f"{done} of {self.total} games played, "
+                         f"about {minutes((now - self.started) / done * (self.total - done))} to go")
+                say(count + self.record())
+                self.tell(count)
+
+    def record(self):
+        return "".join(f". {name}: {won} won, {lost} lost" + (f", {drawn} drawn" if drawn else "")
+                       for name, (won, lost, drawn) in self.new.items())
+
+
+def standings(season, rows, uploads, new):
+    """Where each new upload stands, as its page on the site ranks it: among
+    the season's own bots and the uploads."""
+    path = SEASONS / season / "ratings.json"
+    field = json.loads(path.read_text(encoding="utf-8"))["ratings"] if path.is_file() else []
+    guests = {u["guest"] for u in uploads}
+    ratings = [r["rating"] for r in field] + [r["rating"] for r in rows if r["bot"] in guests]
+    for upload in new:
+        row = next(r for r in rows if r["bot"] == upload["guest"])
+        rank = 1 + sum(round(rating) > round(row["rating"]) for rating in ratings)
+        interval = (f" (95% interval {round(row['interval'][0])}..{round(row['interval'][1])})"
+                    if row.get("interval") else "")
+        drawn = f", {row['draws']} drawn" if row["draws"] else ""
+        yield (f"{upload['guest']}: Elo {round(row['rating'])}{interval}, #{rank} of {len(ratings)} bots, "
+               f"from {row['games']} games: {row['wins']} won, {row['losses']} lost{drawn}")
 
 
 def docker_ready():
@@ -229,27 +338,48 @@ def add(site, upload):
     return True
 
 
-def play(site, season, uploads, jobs):
+def play(site, season, uploads, jobs, seeds):
     """Plays the uploads in the arena as guests, and posts the guests' table."""
     names = [u["guest"] for u in uploads]
     log = WORK / f"arena-{datetime.now():%Y%m%d-%H%M%S}.log"
     new = [u for u in uploads if u["status"] == "playing"]
     for upload in new:
         site.mark(upload, "playing", f"Playing its games in {season}, against the field and the other uploads.")
-    say(f"playing {', '.join(u['guest'] for u in new)} in {season}, with {len(names)} uploads in all; output in {log}")
-    code, output = benchmark("arena", "--track", TRACK, "--season", season, "--allow-other-kits", "--keep-seasons",
-                             "--jobs", str(jobs), *[a for name in names for a in ("--guest", name)], log=log)
+    say(f"starting an arena run in {season} for {', '.join(u['guest'] for u in new)}, with {len(names)} uploads in all, "
+        f"on the first {seeds} seeds; its output goes to {log}")
+
+    def tell(count):
+        for upload in new:
+            try:
+                site.mark(upload, "playing", f"Playing its games in {season}: {count}.")
+            except Exception:
+                pass  # the count is only news, and the next one comes in a few minutes
+
+    code, last = arena(["--track", TRACK, "--season", season, "--allow-other-kits", "--keep-seasons",
+                        "--jobs", str(jobs), "--guest-seeds", str(seeds),
+                        *[a for name in names for a in ("--guest", name)]],
+                       log, Progress([u["guest"] for u in new], jobs, tell))
     table = SEASONS / season / "guests" / "ratings.json"
     if code or not table.is_file():
-        lines = [line for line in output.strip().splitlines() if line.strip()]
-        say(f"the arena stopped with exit code {code}: {lines[-1] if lines else 'no output'}")
+        say(f"the arena stopped with exit code {code}: {last or 'no output'}")
         for upload in new:
             site.mark(upload, "playing", "The arena run stopped before its games were done. The runner tries again.")
         return False
     rows = json.loads(table.read_text(encoding="utf-8"))["ratings"]
+    # A version that passed its check as a guest and fails it in the arena sits the run out,
+    # and would only sit out the next one too.
+    rated = {r["bot"] for r in rows}
+    record = table.parent / "guests.json"
+    failed = json.loads(record.read_text(encoding="utf-8")).get("failed_checks", {}) if record.is_file() else {}
+    for upload in [u for u in new if u["guest"] not in rated]:
+        why = failed.get(upload["guest"], "")
+        site.mark(upload, "failed", f"It failed its check in the arena, so it played no games.\n\n{why}".strip())
+        say(f"{upload['guest']}: failed its check in the arena, and is marked failed")
     keep = ("bot", "rating", "interval", "games", "wins", "draws", "losses")
     updated = site.call("/api/runner/ratings", {"season": season, "rows": [{k: r[k] for k in keep} for r in rows]})
     say(f"posted the guests' table: {updated['updated']} uploads rated")
+    for line in standings(season, rows, uploads, [u for u in new if u["guest"] in rated]):
+        say(line)
     publish(site, season)
     return True
 
@@ -328,7 +458,7 @@ def warn(text):
         said = text
 
 
-def cycle(site, season, jobs):
+def cycle(site, season, jobs, seeds):
     global retry_at, said
     # Most of the time there's nothing to do, and finding that out is one request.
     pending = site.uploads("waiting", "building", "playing")
@@ -353,7 +483,7 @@ def cycle(site, season, jobs):
     if time.time() < retry_at:
         warn(f"the last arena run stopped early: trying again at {datetime.fromtimestamp(retry_at):%H:%M}")
         return
-    if not play(site, season, everyone, jobs):
+    if not play(site, season, everyone, jobs, seeds):
         retry_at = time.time() + ARENA_RETRY
 
 
@@ -374,6 +504,8 @@ def lock():
 
 
 def run(args):
+    if args.seeds < 1:
+        raise BenchmarkError("--seeds: give at least 1")
     site = Site(*settings(args))
     season = args.season or current_season()
     held = lock()
@@ -382,7 +514,7 @@ def run(args):
         publish(site, season)
         while True:
             try:
-                cycle(site, season, args.jobs)
+                cycle(site, season, args.jobs, args.seeds)
             except BenchmarkError as error:
                 warn(f"error: {error}")
                 if args.once:

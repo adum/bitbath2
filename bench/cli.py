@@ -201,6 +201,9 @@ def main():
                    help="also play this guest from guests/ against the whole field; repeatable. Its games and "
                         "the ratings with it go to the season's guests/ directory, and the season's own "
                         "games and ratings stay as they are")
+    p.add_argument("--guest-seeds", type=int, metavar="N",
+                   help="play the guests on only the first N seeds of each map size, where the season's own bots "
+                        "play all of them; a run with a higher N plays the guests' missing games (default: all)")
     p.add_argument("--jobs", type=int, help="games to play at once (default: half the CPUs)")
     p.add_argument("--hours", type=float, default=12, help="longest one map size may take (default: 12)")
     p.add_argument("--cpus", type=float, default=16, help="CPUs for the container (default: 16)")
@@ -245,6 +248,9 @@ def main():
                    help="ask for the runner token again, and keep the new one in place of the old")
     p.add_argument("--once", action="store_true", help="look once, play what there is, and stop")
     p.add_argument("--jobs", type=int, default=8, help="games to play at once (default: 8)")
+    p.add_argument("--seeds", type=int, default=5, metavar="N",
+                   help="seeds an upload plays the field on, both ways round: the season's first N. A higher N "
+                        "than before also plays the uploads already rated on the seeds they're missing (default: 5)")
     p.set_defaults(run=cmd_uploads)
 
     args = parser.parse_args()

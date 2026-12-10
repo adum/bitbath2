@@ -267,7 +267,7 @@ def show(uploads):
 
 def wait(site, key, upload):
     """Follows one upload until it is rated or has failed."""
-    last = None
+    shown = None
     print("Following it. Ctrl+C stops following; the upload stays where it is.")
     while True:
         status, answer = call(site, "/api/uploads", token=key)
@@ -276,8 +276,10 @@ def wait(site, key, upload):
         mine = next((u for u in answer["uploads"] if u["id"] == upload["id"]), None)
         if not mine:
             raise Problem("The upload is gone.")
-        if mine["status"] != last:
-            last = mine["status"]
+        # While it plays, the message says every few minutes how many of its games are done.
+        last = mine["status"]
+        if (last, mine.get("message")) != shown:
+            shown = (last, mine.get("message"))
             print(f"  {time.strftime('%H:%M')} {mine['name']} v{mine['version']} is {WORDS.get(last, last)}"
                   + (f": {mine['message']}" if mine.get("message") and last != "failed" else ""))
         if last == "rated":

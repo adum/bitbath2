@@ -146,15 +146,27 @@ def download(container, source, destination):
         extract_archive(path.read_bytes(), destination, limit=MAX_RESULTS_BYTES)
 
 
-def tournament(container, results, out, playing, settings, jobs, hours):
+def first_seeds(listed, count):
+    """The first `count` seeds of a list such as 1001-1020 or 3,7,9, as a list
+    the runner reads."""
+    seeds = []
+    for part in str(listed).split(","):
+        low, _, high = part.strip().partition("-")
+        seeds += [seed for seed in range(int(low), int(high or low) + 1) if seed not in seeds]
+    return ",".join(str(seed) for seed in seeds[:count])
+
+
+def tournament(container, results, out, playing, settings, jobs, hours, seeds=None):
     """Plays the games between the bots in `playing` that the container's
     `out` directory doesn't have yet, and rates every game there. The logs
-    and the ratings' table go to `results`."""
+    and the ratings' table go to `results`. With `seeds`, it plays only that
+    many of each map size's seeds, the first ones."""
     entrants = [arg for name in playing for arg in ("--bot", f"{name}={HOME}/entries/{name}")]
     anchor = ["--anchor", settings["anchor"]] if settings["anchor"].split("=")[0] in playing else []
     for number, maps in enumerate(settings["maps"], start=1):
+        listed = str(maps["seeds"]) if seeds is None else first_seeds(maps["seeds"], seeds)
         command = [BITBATH, "tournament", *entrants, "--config", f"{HOME}/configs/{Path(maps['config']).name}",
-                   "--seeds", str(maps["seeds"]), "--out", out, "--jobs", str(jobs),
+                   "--seeds", listed, "--out", out, "--jobs", str(jobs),
                    "--bootstrap", "0", *anchor]
         stream(container, command, results / f"tournament-{number}.log", timeout=hours * 3600)
     stream(container, [BITBATH, "rate", f"{out}/games.jsonl", *anchor, "--json", f"{out}/ratings.json"],
@@ -233,6 +245,8 @@ def arena(args):
     """Plays the tournament, or the games of it that the season doesn't have yet."""
     track = tracks.load(args.track)
     settings = {key: track[key] for key in SETTINGS}
+    if args.guest_seeds is not None and args.guest_seeds < 1:
+        raise BenchmarkError("--guest-seeds: give at least 1")
     jobs = args.jobs or max(1, int(args.cpus) // 2)
     docker = Docker(args.image or tracks.image(track["name"]), cpus=args.cpus, memory=args.memory)
     image = docker.preflight(track["name"])
@@ -349,9 +363,12 @@ def arena(args):
             # the season's bots and the other guests, and rates all of it.
             print(f"\nNow the guests: {', '.join(visiting)}. Their games and the ratings with them go to "
                   f"{guest_results}. The season's own stay as they are.", flush=True)
+            if args.guest_seeds is not None:
+                print(f"They play on the first {args.guest_seeds} seeds of each map size.", flush=True)
             docker.put(container, archive_of({"games.jsonl": games_with_guests(season, state)}), GUEST_OUT)
             try:
-                tournament(container, guest_results, GUEST_OUT, playing + visiting, settings, jobs, args.hours)
+                tournament(container, guest_results, GUEST_OUT, playing + visiting, settings, jobs, args.hours,
+                           seeds=args.guest_seeds)
             finally:
                 download(container, GUEST_OUT, guest_results)
     refresh_leaderboard(ROOT)

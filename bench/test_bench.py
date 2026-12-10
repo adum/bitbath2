@@ -412,6 +412,7 @@ class FakeArena:
 
     def __init__(self):
         self.files, self.tournaments, self.failing, self.refreshed, self.minutes = {}, [], set(), 0, 0
+        self.seeds = []
 
     def now(self):
         """The time, which is a minute later each time it is asked."""
@@ -457,6 +458,7 @@ class FakeArena:
                 results[replay] = b"replay"
             results["games.jsonl"] = "".join(json.dumps(game) + "\n" for game in games).encode()
             self.tournaments.append((out, names, len(new)))
+            self.seeds.append(options("--seeds")[0])
         else:
             (directory, name), (target,) = command[2].rsplit("/", 1), options("--json")
             games = [json.loads(line) for line in self.files[directory][name].decode().splitlines()]
@@ -483,7 +485,7 @@ class GuestsInTheArena(unittest.TestCase):
         """One arena run in the season s1 under `home`, with naval and
         forager as the track's reference bots. Returns what it printed."""
         args = dict(track="islets", season="s1", entry=[], name=[], guest=[], keep_seasons=True, no_references=False,
-                    allow_other_kits=False, jobs=1, hours=1, cpus=2, memory="1g", image=None)
+                    allow_other_kits=False, jobs=1, hours=1, cpus=2, memory="1g", image=None, guest_seeds=None)
         references = lambda settings, commit: {
             name: {"kind": "reference", "source": f"bots/{name}_bot.py",
                    "archive": archive_of({"bot.toml": f'run = "{name}"\n'.encode()})} for name in ("naval", "forager")}
@@ -494,6 +496,18 @@ class GuestsInTheArena(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()) as said:
             arena.arena(argparse.Namespace(**{**args, **options}))
         return said.getvalue()
+
+    def test_guests_can_play_fewer_seeds_than_the_season(self):
+        world = FakeArena()
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            self.add(home, "visitor")
+            said = self.play(world, home, guest=["visitor"], guest_seeds=3)
+        # The season's own bots play every seed of the track, and the guests the first three.
+        self.assertEqual(world.seeds, ["1001-1020", "1001,1002,1003"])
+        self.assertIn("They play on the first 3 seeds of each map size.", said)
+        self.assertEqual(arena.first_seeds("7, 2-3,3", 2), "7,2")
+        self.assertEqual(arena.first_seeds("1-2", 5), "1,2")
 
     def add(self, home, name, **options):
         folder = home / "elsewhere" / name
@@ -1125,6 +1139,67 @@ class Publishing(unittest.TestCase):
             site = self.Site(have=[], rated=[])
             uploads.publish(site, "islets-9")
         self.assertEqual([len(batch["games"]) for batch in site.sent], [1, 1])
+
+
+class ArenaProgress(unittest.TestCase):
+    """The runner follows an arena run's output and says how it's going, and
+    where each new upload stands once it's rated (bench/uploads.py)."""
+
+    def test_says_how_the_guests_games_are_going(self):
+        clock, said, told = [0.0], [], []
+        progress = uploads.Progress(["up-v1"], 8, told.append)
+        heading = [
+            "Checking naval", "Checking up-v1", "Checking up-v2", "up-v2 fails its check and sits this tournament out",
+            "18 bots, 20 maps: 6120 games, 6119 already played. Results in /workspace/arena/out",
+            "[1/1] islets seed 1003: naval beat up-v1 by elimination in round 9",
+            "Now the guests: up-v1. Their games and the ratings with them go to C:\\arena\\guests.",
+            "They play on the first 5 seeds of each map size.",
+            "19 bots, 5 maps: 1710 games, 1520 already played. Results in /workspace/arena/guests",
+        ]
+
+        def game(n):
+            if n == 7:
+                return f"[{n:>3}/190] islets seed 1001: up-v1 and armada drew in round 300"
+            if n % 3 == 0:
+                return f"[{n:>3}/190] islets seed 1002: trident beat up-v1 by elimination in round 50"
+            return f"[{n:>3}/190] islets seed 1003: up-v1 beat naval by capture in round 40"
+
+        with mock.patch.object(uploads.time, "monotonic", lambda: clock[0]), \
+                mock.patch.object(uploads, "say", said.append):
+            for line in heading:
+                progress(line)
+            for n in range(1, 191):
+                clock[0] = n * 10.0
+                progress(game(n))
+        self.assertEqual(said[:4], ["checking the bots in the arena's container",
+                                    "up-v2 fails its check in the arena, and sits this run out",
+                                    "playing 190 games, 8 at a time",
+                                    "30 of 190 games played, about 27 min to go. up-v1: 19 won, 10 lost, 1 drawn"])
+        # Every five minutes, and once when they're done.
+        self.assertEqual(len(said), 3 + 6 + 1)
+        self.assertEqual(said[-1], "played all 190 games in 32 min. up-v1: 126 won, 63 lost, 1 drawn")
+        self.assertEqual(told[0], "30 of 190 games played, about 27 min to go")
+        self.assertEqual(len(told), 6)
+
+    def test_ranks_a_new_upload_as_its_page_does(self):
+        rows = [{"bot": "up-v1", "rating": 1650.4, "interval": [1590.2, 1711.0], "games": 190, "wins": 120,
+                 "draws": 1, "losses": 69},
+                {"bot": "up-v0", "rating": 1700, "interval": None, "games": 190, "wins": 150, "draws": 0,
+                 "losses": 40},
+                {"bot": "mcts-local", "rating": 1900, "interval": None, "games": 900, "wins": 800, "draws": 0,
+                 "losses": 100},
+                {"bot": "naval", "rating": 1000, "interval": None, "games": 900, "wins": 100, "draws": 0,
+                 "losses": 800}]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(uploads, "SEASONS", Path(tmp)):
+            (Path(tmp) / "islets-9").mkdir()
+            (Path(tmp) / "islets-9" / "ratings.json").write_text(json.dumps({"ratings": [
+                {"bot": "trident", "rating": 1726}, {"bot": "armada", "rating": 1600}, {"bot": "naval", "rating": 1000}]}))
+            ups = [{"guest": "up-v0"}, {"guest": "up-v1"}]
+            lines = list(uploads.standings("islets-9", rows, ups, ups[1:]))
+        # Behind trident and the other upload, and ahead of armada and naval; not counting a guest that
+        # isn't an upload.
+        self.assertEqual(lines, ["up-v1: Elo 1650 (95% interval 1590..1711), #3 of 5 bots, "
+                                 "from 190 games: 120 won, 69 lost, 1 drawn"])
 
 
 if __name__ == "__main__":
