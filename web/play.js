@@ -461,7 +461,11 @@
       // attacks go on floating into the human's turn, and the units that
       // starved as it began are seen to go.
       V.animateTo(v.steps, V.STEP_MS);
-      // The autopilot starts each turn afresh, and plays it if it is running.
+      this.freshTurn();
+    }
+
+    /** The autopilot starts a turn of the human's afresh, and plays it if it is running. */
+    freshTurn() {
       this.plan = null;
       this.balked.clear();
       this.piloted = 0;
@@ -811,10 +815,24 @@
     // The autopilot (autopilot.js): it suggests a turn's orders for the human
     // to accept, plays one turn, or plays every turn until it is paused.
 
+    /** The state the human gives orders in: this game's engine holds both sides, and a view of it shows only what the human sees. */
+    board() {
+      return v.engine.seek(v.steps);
+    }
+
     /** The orders the autopilot would give for the rest of this turn, from what the human sees. @returns {any[]} */
     foresee() {
-      const view = Kit.View.fromState(this.world, v.engine.seek(v.steps), this.human);
+      const view = Kit.View.fromState(this.world, this.board(), this.human);
       return Pilot.plan(this.world, view, this.balked).steps;
+    }
+
+    /**
+     * Gives one of the autopilot's orders, and returns its reply lines, or
+     * null if it didn't get through.
+     * @param {string} line @returns {Promise<string[] | null>}
+     */
+    async give(line) {
+      return this.send(line);
     }
 
     /** Shows the orders the autopilot would give for the rest of this turn, or takes them off the map again. */
@@ -860,7 +878,7 @@
      * chosen. It stops after an order that didn't do what was foreseen, or
      * that showed an enemy: the rest was planned without knowing.
      * @param {any[]} steps @param {boolean} auto whether pausing the autopilot stops it: it is playing the turn, not giving orders the human accepted
-     * @returns {Promise<string>} "done" if every order was given, "changed" or "paused" if it stopped for that, "over" if the game ended or was closed
+     * @returns {Promise<string>} "done" if every order was given, "changed" or "paused" if it stopped for that, "failed" if an order didn't reach the server, "over" if the game ended or was closed
      */
     async pilot(steps, auto) {
       const speed = pilotSpeed();
@@ -873,13 +891,24 @@
       let how = "done";
       while (this.plan.length) {
         const step = this.plan.shift();
-        const reply = this.send(step.line);
+        const reply = await this.give(step.line);
+        if (this.closed) {
+          how = "over";
+          break;
+        }
+        // The server didn't take the order: the autopilot stops, and the problem stays on show.
+        if (!reply) {
+          this.auto = "";
+          how = "failed";
+          break;
+        }
         const last = reply[reply.length - 1] || "";
         this.piloted++;
         // An order that was refused isn't given again this turn.
         if (last.startsWith("ERR")) this.balked.add(Pilot.subject(step.line));
-        // Only taking the last city of a player ends the game mid-turn.
-        const ended = last === "OK captured" && !!v.engine.seek(v.steps).outcome;
+        // Only taking the last city of a player ends the game mid-turn. A
+        // server ends its games itself, and the game is over by now.
+        const ended = !this.over && last === "OK captured" && !!v.engine.seek(v.steps).outcome;
         if (speed.order || ended) {
           BitbathSounds.play(soundOf(step.op, last.split(/\s+/)));
           V.animateTo(v.steps, V.STEP_MS, true);
@@ -923,7 +952,7 @@
         const steps = this.foresee();
         if (!steps.length) break;
         const how = await this.pilot(steps, true);
-        if (how === "over") return;
+        if (how === "over" || how === "failed") return;
         if (how === "done" || how === "paused") break;
       }
       if (!this.auto || !this.myTurn()) return;
@@ -2046,7 +2075,8 @@
   // accepted, so a browser and an API client can alternate on the same board.
   class ServerGame extends Game {
     async submit(orders, endTurn) {
-      if (!this.myTurn()) return;
+      // The autopilot's orders come this way too, while it gives them.
+      if (this.busy || this.over || this.closed) return;
       this.busy = true;
       this.update();
       try {
@@ -2074,6 +2104,8 @@
         } else {
           this.busy = false;
           V.setPos(v.steps);
+          // The reply to the end of a turn brings the opponent's turn with it.
+          if (endTurn) this.freshTurn();
         }
         return data.replies;
       } catch (error) {
@@ -2082,8 +2114,21 @@
         this.update();
       }
     }
-    order(line) { closeMenu(); return this.submit([line], false); }
-    endTurn() { return this.submit([], true); }
+    order(line) {
+      if (!this.myTurn()) return;
+      closeMenu();
+      this.plan = null;
+      return this.submit([line], false);
+    }
+    endTurn() {
+      if (!this.myTurn()) return;
+      this.plan = null;
+      return this.submit([], true);
+    }
+    async give(line) {
+      const replies = await this.submit([line], false);
+      return replies?.[0]?.reply || null;
+    }
     async advance(unit, plan) {
       const dirs = this.reach.get(this.world.index(plan.from));
       if (dirs === undefined) return;
@@ -2115,13 +2160,18 @@
         location.replace("play.html?position=latest&replay="+encodeURIComponent(data.game.replayUrl));
         return;
       }
+      // The turn has come back to this seat.
+      const back = data.game.yourTurn && this.position?.player !== this.human;
       this.revision = data.game.revision;
       this.drawOffer = data.game.drawOffer;
       this.position = data.board;
       this.busy = !data.game.yourTurn;
       this.problem = (data.replies || []).map(r=>r.reply.at(-1)).filter(s=>/^ERR|^PART/.test(s)).join(" ");
       V.setPos(0);
+      if (back) this.freshTurn();
     }
+    // The autopilot plans from what this seat sees, which is all the board holds.
+    board() { return this.position; }
     async refresh() {
       if (this.closed || this.sending || this.polling || document.hidden) return;
       this.polling = true;
@@ -2137,7 +2187,8 @@
       } finally { this.polling=false; }
     }
     async submit(orders, endTurn, action="turns", decision) {
-      if (this.closed || this.sending || (action === "turns" && !this.myTurn())) return;
+      // The autopilot's orders come this way too, while it gives them.
+      if (this.closed || this.sending || (action === "turns" && (this.busy || this.over))) return;
       this.sending = this.busy = true;
       this.update();
       try {
@@ -2154,14 +2205,12 @@
     }
     render() {
       super.render();
-      if ($("pilot")) $("pilot").hidden = true;
       $("draw-match").hidden = false;
       $("decline-draw").hidden = !this.drawOffer || this.drawOffer === this.human;
       $("draw-match").textContent = !this.drawOffer ? "Offer draw" : this.drawOffer === this.human ? "Withdraw draw offer" : "Accept draw";
       $("draw-match").disabled = $("decline-draw").disabled = $("resign-match").disabled = !!this.sending;
-      if (!this.myTurn()) $("play-status").textContent = this.sending ? "Saving…" : "Waiting for "+this.botName+" · round "+this.position.round;
+      if (!this.myTurn() && !this.piloting) $("play-status").textContent = this.sending ? "Saving…" : "Waiting for "+this.botName+" · round "+this.position.round;
     }
-    suggest() {} // Local simulations are unavailable on a fog-limited board.
     close() {
       clearInterval(this.timer);
       window.removeEventListener("focus",this.onFocus);
