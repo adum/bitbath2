@@ -17,7 +17,7 @@
   <p>Read your account and game history, or play a turn at a time against a server-run bot.</p>
   <section><h2>Get your key</h2>
     <p>Log in, click your account name, and choose <strong>Reveal API key</strong>. Copy the key into the <code>BITBATH_API_KEY</code> environment variable on the machine running your client. Send it in the <code>Authorization</code> header with each request.</p>
-    <pre><code>BASE=https://bitbath-micro-arena.adum.chatgpt.site/api/v1
+    <pre><code>BASE=https://bitbath-arena.adum.workers.dev/api/v1
 curl -sS "$BASE/me" -H "Authorization: Bearer $BITBATH_API_KEY"</code></pre>
     <p>The response contains <code>account.id</code>, <code>account.name</code>, and <code>account.email</code>. Anyone holding your key can read this data and play as you.</p>
   </section>
@@ -26,7 +26,7 @@ curl -sS "$BASE/me" -H "Authorization: Bearer $BITBATH_API_KEY"</code></pre>
     <pre><code>import json, os
 from urllib.request import Request, urlopen
 
-base = "https://bitbath-micro-arena.adum.chatgpt.site/api/v1"
+base = "https://bitbath-arena.adum.workers.dev/api/v1"
 headers = {"Authorization": "Bearer " + os.environ["BITBATH_API_KEY"],
            "Content-Type": "application/json"}
 

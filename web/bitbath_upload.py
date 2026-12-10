@@ -38,7 +38,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-SITE = "https://bitbath-micro-arena.adum.chatgpt.site"
+SITE = "https://bitbath-arena.adum.workers.dev"
 CONFIG = Path.home() / ".bitbath" / "upload.json"
 MAX_ZIP = 768 * 1024
 SKIP_DIRS = {".git", "__pycache__", "target", "node_modules", ".venv", "venv", ".mypy_cache", ".pytest_cache",
