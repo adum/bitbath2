@@ -67,6 +67,27 @@
       else if(players.length===1)select.value=players[0].id;
     } catch(e){if(v===version)$("form-status").textContent=e.message;}
   }
+  // A profile's "Challenge player" and a rematch link name the opponent, so
+  // the form challenges just that player, first on the page, with no search.
+  async function choose(id) {
+    const v=version;
+    try {
+      if(id===session.user.id)return false;
+      const res=await fetch("/api/players/"+encodeURIComponent(id),{cache:"no-store"});
+      if(!res.ok)return false;
+      const {player}=await res.json();
+      if(v!==version)return true;
+      $("recipient").replaceChildren(new Option(player.name,player.id));$("recipient").value=player.id;
+      const link=el("a",player.name);link.href=PlayerAccount.profileUrl(player.id);
+      $("challenge-title").replaceChildren("Challenge ",link);
+      $("player-field").hidden=true;$("challenge-other").hidden=false;
+      $("lobby").prepend($("challenge-section"));
+      return true;
+    } catch { return false; }
+  }
+  function pickAnyone() {
+    $("player-field").hidden=false;$("challenge-other").hidden=true;$("challenge-title").textContent="Challenge a player";
+  }
   $("search").oninput=()=>{clearTimeout(timer);timer=setTimeout(()=>players(),180);};
   $("challenge-form").onsubmit=async event=>{
     event.preventDefault(); const button=event.submitter,v=version;
@@ -83,7 +104,7 @@
     $("lobby").hidden=!active;$("sign-in").hidden=!!active || PlayerAccount.local;
     $("notice").textContent=active?"":PlayerAccount.local?"Human challenges are available on the hosted site.":"Log in to see your games and invitations.";
     $("form-status").textContent="";
-    if(active){refresh();players(selected);}
+    if(active){refresh();if(selected)choose(selected).then(chosen=>{if(!chosen){pickAnyone();players(selected);}});else players();}
   }
   $("sign-in").onclick=()=>PlayerAccount.requireUser().catch(()=>{});
   PlayerAccount.ready.then(()=>{load();window.addEventListener("bitbath-account",load);});

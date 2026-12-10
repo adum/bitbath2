@@ -17,9 +17,10 @@
   <div id="lobby" hidden>
     <section><h2>Games in progress</h2><div id="matches"></div></section>
     <section><h2>Invitations</h2><div id="invites"></div></section>
-    <section><h2>Challenge a player</h2>
+    <section id="challenge-section"><h2 id="challenge-title">Challenge a player</h2>
+      <p class="muted" id="challenge-other" hidden><a href="challenges.html">Challenge someone else</a></p>
       <form id="challenge-form">
-        <div class="player-field"><label>Find a player<input id="search" type="search" placeholder="Search by name" maxlength="48"></label>
+        <div class="player-field" id="player-field"><label>Find a player<input id="search" type="search" placeholder="Search by name" maxlength="48"></label>
           <label>Opponent<select id="recipient" required></select></label></div>
         <div class="challenge-options"><label>Map<select id="map"><option value="islets">Islets</option><option value="micro">Micro</option></select></label>
           <label>Match type<select id="mode"><option value="rated">Rated</option><option value="unrated">Unrated</option></select></label>
