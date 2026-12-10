@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101413"><title>Your games | Bitbath</title>
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="home.css"><link rel="stylesheet" href="account.css"><link rel="stylesheet" href="player.css"><link rel="stylesheet" href="challenges.css">
+</head>
+<body><header class="site-header"><div class="site-width nav-inner">
+  <a class="brand" href="/" aria-label="Bitbath home"><img src="mark.svg" width="26" height="26" alt="">Bitbath</a>
+  <nav aria-label="Main navigation"><a href="/">Leaderboard</a><a href="humans.html">Humans</a><a href="challenges.html" data-challenges>Challenges</a><a href="mybots.html">My bots</a><a href="games.html" aria-current="page">Play</a></nav>
+  <button type="button" data-account>Log in</button>
+</div></header>
+<main class="profile site-width lobby">
+  <div class="profile-head"><h1>Your games</h1>
+    <div class="games-actions"><a class="play-map secondary" href="challenges.html" id="challenge">Challenge a player</a><a class="play-map" href="play.html">New game</a></div></div>
+  <p id="notice" role="status"></p>
+  <button id="sign-in" type="button" hidden>Log in to see your games</button>
+  <div id="lists" hidden>
+    <section id="people-section" hidden><h2>Against people</h2><div id="people"></div></section>
+    <section id="bots-section" hidden><h2>Against bots</h2><div id="bots"></div></section>
+  </div>
+</main><script src="account.js"></script><script src="games.js"></script></body></html>

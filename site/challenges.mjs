@@ -117,14 +117,35 @@ async function accept(env, user, id) {
   return game ? json({gameId:id}) : gone();
 }
 
+/**
+ * A player's games in progress, for the page they open from Play: the games
+ * against people, with the ones waiting for this player's turn first, then
+ * the unfinished games against bots, the most recently played first.
+ */
+export async function currentGames(db, accountId) {
+  const {results} = await db.prepare(`SELECT id,opponent,opponent_id AS opponentId,map_name AS map,round,
+    updated_at AS updatedAt,opponent_elo IS NOT NULL AS rated,multiplayer,
+    CASE WHEN multiplayer THEN active_seat=human_seat END AS yourTurn FROM `+participants+`
+    WHERE account_id=? AND outcome IS NULL ORDER BY multiplayer DESC,yourTurn DESC,updated_at DESC,id LIMIT 100`).bind(accountId).all();
+  return json({games:results.map(g => ({...g,rated:!!g.rated,multiplayer:!!g.multiplayer,
+    yourTurn:g.multiplayer ? !!g.yourTurn : null}))});
+}
+
 export async function challengeApi(env,user,request,url,bodyOf) {
   const db = env.DB, parts = url.pathname.replace(/^\/api\/(v1\/)?challenges\/?/,"").split("/");
   const [id,action] = parts;
   if (parts.length > 2) return error("Unknown challenge endpoint.",404);
+  // The numbers in the menus: invitations waiting for this player's answer,
+  // the games against people in progress, which both players see alike, how
+  // many of those wait for this player's turn, and the unfinished games against bots.
   if (request.method === "GET" && id === "count" && !action) {
-    const count = await db.prepare(`SELECT (SELECT COUNT(*) FROM challenges WHERE recipient=?) +
-      (SELECT COUNT(*) FROM games WHERE outcome IS NULL AND ((account_id=? AND active_seat=1)
-      OR (second_account_id=? AND active_seat=2))) AS awaiting`).bind(user.id,user.id,user.id).first();
+    const count = await db.prepare(`SELECT (SELECT COUNT(*) FROM challenges WHERE recipient=?) AS awaiting,
+      (SELECT COUNT(*) FROM games WHERE outcome IS NULL AND second_account_id IS NOT NULL
+        AND (account_id=? OR second_account_id=?)) AS playing,
+      (SELECT COUNT(*) FROM games WHERE outcome IS NULL AND second_account_id IS NOT NULL
+        AND ((account_id=? AND active_seat=1) OR (second_account_id=? AND active_seat=2))) AS yourTurn,
+      (SELECT COUNT(*) FROM games WHERE outcome IS NULL AND second_account_id IS NULL AND account_id=?) AS unfinished`)
+      .bind(user.id,user.id,user.id,user.id,user.id,user.id).first();
     return json(count);
   }
   if (request.method === "GET" && id === "players" && !action) {

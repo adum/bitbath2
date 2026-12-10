@@ -34,6 +34,10 @@ test("human invitations, private turns and two-sided map ratings", async () => {
   for(const rated of [true,false]){
     ({id}=await invite(rated,"micro"));
     assert.equal((await req("challenges",alice.token,{recipient:bob.user.id,map:"micro",rated})).status,409);
+    // An invitation counts only for the player who has to answer it.
+    const count=async who=>(await req("challenges/count",who.token)).json();
+    assert.deepEqual(await count(bob),{awaiting:1,playing:0,yourTurn:0,unfinished:0});
+    assert.deepEqual(await count(alice),{awaiting:0,playing:0,yourTurn:0,unfinished:0});
     const accepted=await Promise.all([action(id,"accept",bob),action(id,"accept",bob)]);
     assert.ok(accepted.every(r=>r.status===200));
     const path="matches/"+id, turn=(who,revision,orders=[],endTurn=true)=>req(path+"/turns",who.token,{revision,orders,endTurn});
@@ -48,6 +52,10 @@ test("human invitations, private turns and two-sided map ratings", async () => {
       assert.equal(profile.active.games[0].id,id);
       assert.equal(profile.active.games[0].yourTurn,p===first?1:0);
       assert.equal((await (await req("challenges",p.token)).json()).games[0].id,id);
+      // Accepted, it counts as a game in progress for both players alike.
+      assert.deepEqual(await count(p),{awaiting:0,playing:1,yourTurn:p===first?1:0,unfinished:0});
+      const {games}=await (await req("account/games",p.token)).json();
+      assert.deepEqual(games.map(g=>[g.id,g.multiplayer,g.yourTurn,g.opponentId]),[[id,true,p===first,(p===first?second:first).user.id]]);
       assert.equal((await req("games/"+id+"/resume",p.token,{})).status,404);
       const {key}=await (await req("account/key",p.token)).json();
       assert.equal((await (await req("v1/games/"+id,key)).json()).game.seat,p===first?1:2);
@@ -229,6 +237,11 @@ test("retries, partial games, and replay views preserve one result per match", a
   assert.equal((await save(id, [end])).status, 409);
   assert.equal((await save(id, [start("Alice"), turn])).status, 204);
   assert.equal((await save(id, [partial])).status, 204);
+  const signed = path => worker.fetch(new Request(url + path, { headers: { Authorization: "Bearer " + token } }), env);
+  const current = async () => (await (await signed("account/games")).json()).games;
+  assert.equal((await get("account/games")).status, 401);
+  assert.deepEqual((await current()).map(g => [g.id, g.opponent, g.multiplayer, g.yourTurn]), [[id, "Smart", false, null]]);
+  assert.deepEqual(await (await signed("challenges/count")).json(), { awaiting: 0, playing: 0, yourTurn: 0, unfinished: 1 });
   assert.equal((await save(id, [start("Imposter"), end], other.token)).status, 403);
   assert.equal((await save(id, [turn], other.token)).status, 403);
   assert.equal((await save(guest, [start("Imposter")], other.token)).status, 204);
@@ -253,6 +266,7 @@ test("retries, partial games, and replay views preserve one result per match", a
   assert.equal(visible.seat, 2);
   assert.equal(visible.outcome, null);
   for (let retry = 0; retry < 2; retry++) assert.equal((await save(id, [end])).status, 204);
+  assert.deepEqual(await current(), []);
   const replay = (await (await get("games/" + id + "/replay")).text()).trim().split("\n").map(JSON.parse);
   assert.deepEqual(replay.map(r => r.type), ["header", "init", "turn", "turn", "result"]);
   assert.deepEqual(replay[2].orders, ["M 3 4"]);

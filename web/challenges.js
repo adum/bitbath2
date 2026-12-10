@@ -38,17 +38,14 @@
     try {
       const {invitations,games}=await api("");
       if(v!==version || seq!==pollSeq)return;
-      $("matches").replaceChildren(...games.map(g=>{
-        const link=el("a",g.yourTurn?"Play turn":"View game",g.yourTurn?"your-turn":"");link.href=url(g.id);
-        return row(el("strong",g.opponent),[g.map,g.rated?"Rated":"Unrated","Round "+g.round,g.yourTurn?"Your turn":"Opponent’s turn"].join(" · "),[link]);
-      }));
+      // Once accepted, a challenge is a game, and the games are under Play.
+      $("games-note").hidden=!games.length;
       $("invites").replaceChildren(...invitations.map(c=>{
         const incoming=c.recipient===session.user.id, player=el("a",(incoming?"From ":"To ")+(incoming?c.senderName:c.recipientName));
         player.href=PlayerAccount.profileUrl(incoming?c.sender:c.recipient);
         return row(player,[c.map==="micro"?"Micro":"Islets",c.rated?"Rated":"Unrated",date.format(c.created_at)].join(" · "),
           incoming?[action(c,"Accept"),action(c,"Decline")]:[action(c,"Cancel")]);
       }));
-      if(!games.length)$("matches").append(el("p","No human games in progress.","muted"));
       if(!invitations.length)$("invites").append(el("p","No pending invitations.","muted"));
     } catch(e){if(v===version)$("notice").textContent=e.message;}
   }

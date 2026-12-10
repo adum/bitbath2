@@ -135,22 +135,39 @@ const PlayerAccount = (() => {
   });
   const ready = probe.then(playLocally).then(refresh).catch(() => null);
   const links = [...document.querySelectorAll('nav a[href="challenges.html"],header a[data-challenges]')];
+  // Play goes to the player's games in progress while there are any, and to a new game otherwise.
+  const playLinks = [...document.querySelectorAll('nav a[href="play.html"],nav a[href="games.html"]')];
+  const gameLinks = [...document.querySelectorAll("[data-games]")];
+  /**
+   * The menus' numbers: Challenges counts the invitations waiting for this
+   * player's answer, and Play the games against people in progress, which
+   * both players see alike.
+   */
+  function counts({awaiting = 0, playing = 0, yourTurn = 0, unfinished = 0} = {}) {
+    for (const link of links) link.textContent = awaiting ? "Challenges ("+awaiting+")" : "Challenges";
+    const about = playing ? "Games in progress against people: "+playing+(yourTurn ? ", your turn in "+yourTurn : "") : "";
+    for (const [link, word] of [...playLinks.map(l => [l, "Play"]), ...gameLinks.map(l => [l, "Your games"])]) {
+      link.textContent = playing ? word+" ("+playing+")" : word;
+      if (about) link.title = about; else link.removeAttribute("title");
+    }
+    for (const link of playLinks) link.href = playing || unfinished ? "games.html" : "play.html";
+  }
   async function notices() {
-    for (const link of document.querySelectorAll("[data-challenges]")) link.hidden = local;
-    if (!links.length || document.hidden) return;
+    for (const link of document.querySelectorAll("[data-challenges],[data-games]")) link.hidden = local;
+    if (!links.length && !playLinks.length && !gameLinks.length || document.hidden) return;
     const active = session;
-    if (!active) { for (const link of links) link.textContent="Challenges"; return; }
+    if (!active) return counts();
     try {
       const r = await fetch("/api/challenges/count",{headers:{Authorization:"Bearer "+active.token},cache:"no-store"});
       if (!r.ok) return;
-      const {awaiting} = await r.json();
-      if (session === active) for (const link of links) link.textContent = awaiting ? "Challenges ("+awaiting+")" : "Challenges";
+      const numbers = await r.json();
+      if (session === active) counts(numbers);
     } catch {}
   }
   ready.then(notices);
   window.addEventListener("bitbath-account",notices);
   window.addEventListener("focus",notices);
-  if (links.length) setInterval(notices,30000);
+  if (links.length || playLinks.length || gameLinks.length) setInterval(notices,30000);
   return {
     requireUser, invalidate, ready, refresh, profileUrl,
     /** Whether the page plays without an account. False until `ready` has found out. */

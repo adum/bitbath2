@@ -2818,7 +2818,7 @@
   $("redo-button").addEventListener("click", redo);
 
   // Starting a game drops the one being played, so the dialog says so.
-  const abandonNote = el("div", "You can resume this game from your profile.", "wide");
+  const abandonNote = el("div", "You can resume this game later from Your games.", "wide");
   abandonNote.id = "new-game-abandon";
   abandonNote.setAttribute("role", "status");
   $("start").before(abandonNote);
@@ -2881,7 +2881,7 @@
     $("seed").value = "";
     pickedSeed = Math.floor(Math.random() * 1e6);
     $("seed").placeholder = String(pickedSeed);
-    abandonNote.textContent = PlayerAccount.local ? "Starting a new game ends the one you are playing. It can't be resumed." : "You can resume this game from your profile.";
+    abandonNote.textContent = PlayerAccount.local ? "Starting a new game ends the one you are playing. It can't be resumed." : "You can resume this game later from Your games.";
     abandonNote.hidden = !(current && !current.over && !current.closed);
     $("new-game").showModal();
     drawPreviews();

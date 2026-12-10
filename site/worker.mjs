@@ -1,6 +1,6 @@
 // Site-played games only. Tournament standings ship separately with the homepage.
 import { playerApi, playAccountTurn, revealApiKey, bodyOf, accountSettings } from "./player-api.mjs";
-import { challengeApi, humanGame, participants } from "./challenges.mjs";
+import { challengeApi, currentGames, humanGame, participants } from "./challenges.mjs";
 import ranked from "../web/ranked-maps.js";
 import { personalRatings, rankedStandings, ratedAccounts, settleRating } from "./ratings.mjs";
 import { uploadsApi } from "./uploads.mjs";
@@ -43,6 +43,10 @@ async function account(db, action, request) {
   if (action === "me" && request.method === "GET") {
     const user = await currentUser(db, request);
     return user ? json({ user, ratings: await personalRatings(db, user.id) }) : unauthorized();
+  }
+  if (action === "games" && request.method === "GET") {
+    const user = await currentUser(db, request);
+    return user ? await currentGames(db, user.id) : unauthorized();
   }
   if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
   if (action === "logout") {

@@ -13,5 +13,8 @@
 .challenge-actions a,.challenge-actions button { white-space:nowrap }
 .challenge-row .your-turn { color:#ff986e }
 .lobby button { cursor:pointer }
+.games-actions { display:flex; gap:.6rem; flex-wrap:wrap }
+.games-actions .secondary { background:transparent; color:var(--paper); box-shadow:inset 0 0 0 1px #48554b }
+.games-actions .secondary:hover { background:#1d2622 }
 @media(max-width:540px){.nav-inner{flex-wrap:wrap;height:auto}.nav-inner nav{order:3;width:100%;justify-content:space-between}.challenge-row{align-items:flex-start}}
 
