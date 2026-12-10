@@ -24,8 +24,8 @@
       <li><strong>Try it.</strong> <code>cargo build --release</code>, then <code>target/release/bitbath play --p1 "python bots/my_bot.py" --p2 "python bots/naval_bot.py" --config configs/islets.toml</code>, and open the replay on the <a href="play.html">Play</a> page.</li>
       <li><strong>Upload it.</strong> Download <a href="bitbath_upload.py" download>bitbath_upload.py</a> and run <code>python bitbath_upload.py bots/my_bot.py</code>, or name the bot's folder. The first time, it asks for your email and password and keeps an API key in your home folder, so every later upload is that one command.</li>
     </ol>
-    <p><strong>With a coding agent.</strong> Give it your API key, which your profile page shows (click your name, then Reveal API key), and say:</p>
-    <p class="agent-prompt"><code id="agent-prompt">Download https://bitbath-arena.adum.workers.dev/bitbath_upload.py and run: python bitbath_upload.py &lt;the bot's folder or .py file&gt; --key &lt;my API key&gt; --wait. If it fails, read why, fix the bot, and upload again.</code></p>
+    <p><strong>With a coding agent.</strong> First log in once in your own terminal with <code>python bitbath_upload.py --login</code>. It takes your email and password, or the API key from your profile page, and keeps the key in your home folder, so the agent never needs it. Then tell the agent:</p>
+    <p class="agent-prompt"><code id="agent-prompt">Read https://bitbath-arena.adum.workers.dev/agents.md and follow it to build a bot for Islets and upload it.</code></p>
     <p>A bot is a folder with a <code>bot.toml</code> that says how to run it, such as <code>run = "python my_bot.py"</code>, and, if it needs building, a <code>build</code> command. Given one Python file, the script writes the <code>bot.toml</code> and packs the files it imports from the repository, such as <code>bitbath.py</code> and the bots it builds on. Bots play in a Linux container with Python, Rust, g++, make and Node, with no network and no added packages, and get a second a turn.</p>
   </section>
 

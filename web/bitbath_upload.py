@@ -10,13 +10,15 @@ site, or makes you one, and keeps an API key in ~/.bitbath/upload.json, so
 every later upload is that one command. Each upload under a name is that
 bot's next version.
 
-Where nobody can type a password, as when a coding agent or a script runs
-it, give the account's API key instead, which the site's profile page shows:
+To let a coding agent upload, log in once yourself, in your own terminal:
 
-    python bitbath_upload.py bots/my_bot.py --key bb1_... --wait
+    python bitbath_upload.py --login
 
-or set BITBATH_API_KEY. --wait follows the upload until it is rated or has
-failed, and prints why it failed.
+and point the agent at the site's /agents.md, which tells it the rest. It
+then uploads with no key in its conversation. --login takes your email and
+password, or the API key your profile page on the site shows. A script can
+also give the key with --key or BITBATH_API_KEY. --wait follows an upload
+until it is rated or has failed, and prints why it failed.
 
 What it sends:
 - A folder: its files, without .git, build output and caches. Its bot.toml
@@ -114,8 +116,15 @@ def log_in(site):
         except EOFError:
             raise unattended from None
 
-    print(f"Log in to {site}. If you don't have an account yet, give the email and password you want.")
-    email = ask("Email: ")
+    print(f"Log in to {site} with your email and password, or paste the API key that your profile page there shows. "
+          "If you don't have an account yet, give the email and password you want.")
+    email = ask("Email or API key: ")
+    if email.startswith("bb1_"):
+        status, me = call(site, "/api/v1/me", token=email)
+        if status != 200:
+            raise Problem(f"{site} doesn't take that API key: copy it again from your profile page there.")
+        print(f"Logged in as {me['account']['name']}. Your API key is kept in {CONFIG}.")
+        return email, me["account"]["name"]
     password = getpass.getpass("Password: ")
     status, answer = call(site, "/api/account/login", data={"email": email, "password": password})
     if status == 401:
@@ -291,7 +300,9 @@ def main():
     parser.add_argument("--site", help=f"the site's address (default: the last one used, or {SITE})")
     parser.add_argument("--wait", action="store_true", help="follow the upload until it is rated or fails")
     parser.add_argument("--list", action="store_true", help="list your uploads and how they did, and upload nothing")
-    parser.add_argument("--login", action="store_true", help="log in again, as another account")
+    parser.add_argument("--login", action="store_true",
+                        help="log in, or log in again as another account, with an email and password or an API key, "
+                             "and keep the key for later uploads")
     parser.add_argument("--key", help="the account's API key, which its profile page on the site shows, to run with no "
                                       "prompts, as a coding agent does (default: BITBATH_API_KEY, or the key kept from "
                                       "logging in)")

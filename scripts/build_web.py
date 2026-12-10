@@ -47,7 +47,7 @@ def main():
                      "reference-bots.zip", "reference-worker.js", "reference-opponent.js", "astra.js", "astra.wasm",
                      "pieces.js", "sounds.js", "viewer.js", "play.js",
                      "account.js", "account.css", "player.html", "player.css", "player.js", "settings.html", "settings.js",
-                     "mybots.html", "mybots.css", "mybots.js", "bitbath_upload.py",
+                     "mybots.html", "mybots.css", "mybots.js", "bitbath_upload.py", "agents.md",
                      "challenges.html", "challenges.css", "challenges.js",
                      "recording.js", "scoreboard.js", "scoreboard-position.js"):
             shutil.copyfile(os.path.join(ROOT, "web", name), os.path.join(destination, name))
