@@ -6,7 +6,7 @@
   "d1_databases": [{
     "binding": "DB",
     "database_name": "bitbath-games",
-    "database_id": "00000000-0000-4000-8000-000000000000",
+    "database_id": "d7a1ddf9-d818-4d42-88e9-d0064881f081",
     "migrations_dir": "drizzle"
   }]
 }
