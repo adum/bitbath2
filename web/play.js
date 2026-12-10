@@ -441,7 +441,7 @@
         if (this.closed) return;
       }
       // An attack shows where the attacker stood (SPEC §6.3); a move shows
-      // only where the human watched all of it.
+      // only where the human watched all of the unit's way, and still sees it.
       this.seen = v.marks.filter((/** @type {any} */ m) => m.ok && ((m.op === "A" && m.hexes.length === 2) || (m.op === "M" && V.shown(m, this.human))));
       this.humanTurn();
     }

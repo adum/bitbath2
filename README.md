@@ -60,6 +60,7 @@ You see the game through your own fog of war:
 - **Click one of your cities** to build there, or press a unit's letter, such as **I** for infantry. A gold **+** marks each city that can still build this turn.
 - **N** or **Tab** selects the next unit with something left to do, **Esc** deselects, and **E** or **Enter** ends your turn.
 - **Rest the pointer** on a hex for a card beside it: the ground, the city or site, and each unit there with its hit points and what it carries. Replays show it too.
+- **The opponent's turn** plays out only as far as a bot would learn of it ([SPEC §6.3](SPEC.md)): an enemy unit that left your sight fades out where you saw it, one that came into sight fades in where it stopped, and one that only passed through doesn't show. Only a unit you could see all the way slides along its path, and attacks on your units show where the attacker stood. Replays seen from one side play out the same way.
 
 **Settings**, at the top right, picks how units are drawn: a symbol for each kind (a sword for infantry, pikes, a horse's head, a bow, an eye for the scout), or its letter. It also has the volume of the sound effects: short, quiet sounds for moves, fights, captures, builds, and the turn changing hands, in a game you play. At 0 they are off. Both choices are kept in the browser.
 

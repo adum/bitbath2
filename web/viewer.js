@@ -138,10 +138,10 @@
     ctx.closePath();
   }
 
-  /** @param {number} q @param {number} r @param {number} player */
-  function visibleTo(q, r, player) {
+  /** Whether a player sees a hex, in the state shown or in another. @param {number} q @param {number} r @param {number} player @param {any} [state] */
+  function visibleTo(q, r, player, state = v.state) {
     const col = q + Math.floor(r / 2);
-    return (Number(v.state.vis[r * v.info.width + col]) & player) !== 0;
+    return (Number(state.vis[r * v.info.width + col]) & player) !== 0;
   }
 
   // Drawing.
@@ -541,17 +541,19 @@
     // While units slide during playback, the moving ones are drawn on their
     // own. Units just destroyed keep their place, and their stack its
     // layout, until their end has played out.
+    // So do the other side's units fading out of a player's sight, where
+    // they were seen (see animateTo).
     const now = performance.now();
     /** How far through its end each of them is: below 0, it hasn't been hit yet. @type {Map<any[], number>} */
     const falling = new Map(v.deaths.map((d) => [d.u, (now - d.t0) / DEATH_MS]));
-    const still = (a ? v.state.units.filter((/** @type {any[]} */ u) => !a.paths.has(u[0])) : v.state.units).concat(v.deaths.map((d) => d.u));
+    const still = (a ? v.state.units.filter((/** @type {any[]} */ u) => !a.paths.has(u[0])).concat(a.gone) : v.state.units).concat(v.deaths.map((d) => d.u));
     v.unitPos = new Map();
     const picked = v.play && !v.play.over && v.play.sel ? v.play.sel.unit : null;
     /** @type {Map<string, any[]>} */
     const byHex = new Map();
     for (const u of still) {
       // Units aboard a transport show as a count on it (see drawUnit).
-      if (hidden(u) || u[12]) continue;
+      if ((hidden(u) && !(a && a.fade.get(u) === "out")) || u[12]) continue;
       const key = u[3] + "," + u[4];
       if (!byHex.has(key)) byHex.set(key, []);
       /** @type {any[]} */ (byHex.get(key)).push(u);
@@ -562,8 +564,10 @@
       const place = (/** @type {any[]} */ u, /** @type {number} */ j) => {
         const off = n <= 4 ? STACK[n][j] : [0.38 * Math.cos((2 * Math.PI * j) / n), 0.38 * Math.sin((2 * Math.PI * j) / n)];
         const t = falling.get(u);
+        opacity = fadeOf(a, u);
         if (t !== undefined && t >= 0) drawDeath(ctx, u, x + off[0] * s, y + off[1] * s, stackRadius(n), t);
         else drawUnit(ctx, u, x + off[0] * s, y + off[1] * s, stackRadius(n), n === 1);
+        opacity = 1;
       };
       // The unit picked in a game is drawn last, in its usual place, so its
       // neighbors in the stack don't cover it or its health bar.
@@ -572,7 +576,13 @@
       if (top >= 0) place(list[top], top);
       // The health bars of a stack go over all its units, so none is covered,
       // and so do the marks of the ones dug in.
-      if (n > 1) for (const u of list) drawHealth(ctx, u), drawFort(ctx, u), drawCargo(ctx, u);
+      if (n > 1) {
+        for (const u of list) {
+          opacity = fadeOf(a, u);
+          drawHealth(ctx, u), drawFort(ctx, u), drawCargo(ctx, u);
+        }
+        opacity = 1;
+      }
     }
     if (!a) return;
     for (const u of v.state.units) {
@@ -595,6 +605,22 @@
     return !!t && t.flags.split(",").includes(flag);
   }
 
+  /**
+   * How opaque the units being drawn are. It is below 1 only for the other
+   * side's units fading out of a player's sight, or into it, as a turn plays
+   * out (see animateTo).
+   */
+  let opacity = 1;
+
+  /**
+   * How opaque a unit is drawn, `a` being the playback under way or null.
+   * @param {any} a @param {any[]} u
+   */
+  function fadeOf(a, u) {
+    const f = a && a.fade.get(u);
+    return f === "in" ? a.p : f === "out" ? 1 - a.p : 1;
+  }
+
   /** @param {CanvasRenderingContext2D} ctx @param {any[]} u @param {number} x @param {number} y @param {number} rad @param {boolean} [bar] whether to draw its health bar too */
   function drawUnit(ctx, u, x, y, rad, bar = true) {
     const [, owner, code, , , , mp, flags] = u;
@@ -607,6 +633,7 @@
     const done = mine && (flags & 1) !== 0;
     const fill = done ? 0.3 : mine && mp === 0 ? 0.55 : 1;
     const ink = done ? 0.55 : 1;
+    ctx.globalAlpha = opacity;
     ctx.beginPath();
     // Ships are rounded squares, and land units discs.
     if (hasFlag(code, "naval")) ctx.roundRect(x - rad, y - rad, 2 * rad, 2 * rad, rad * 0.45);
@@ -616,10 +643,10 @@
       ctx.fillStyle = "#16181c";
       ctx.fill();
     }
-    ctx.globalAlpha = fill;
+    ctx.globalAlpha = fill * opacity;
     ctx.fillStyle = playerColor(owner);
     ctx.fill();
-    ctx.globalAlpha = ink;
+    ctx.globalAlpha = ink * opacity;
     ctx.lineWidth = Math.max(1, rad * 0.14);
     ctx.strokeStyle = v.dark ? "rgba(255,255,255,.7)" : "rgba(0,0,0,.55)";
     if (flags & 4) ctx.setLineDash([2, 2]);
@@ -642,7 +669,8 @@
       BitbathPieces.draw(ctx, code, type ? type.name : "", x, y, rad);
     }
     // A transport shows how many units are aboard on its upper left corner.
-    const aboard = hasFlag(code, "transport") ? v.state.units.filter((/** @type {any[]} */ w) => w[12] === u[0]).length : 0;
+    // One fading out of sight shows how many were aboard when it was seen.
+    const aboard = hasFlag(code, "transport") ? v.anim?.riders.get(u[0]) ?? v.state.units.filter((/** @type {any[]} */ w) => w[12] === u[0]).length : 0;
     if (aboard) {
       const br = Math.max(4, rad * 0.45);
       const bx = x - rad * 0.8;
@@ -704,7 +732,7 @@
       ctx.stroke();
     };
     // Dimmed with the rest of a unit whose turn is over.
-    ctx.globalAlpha = u[1] === v.state.player && u[7] & 1 ? 0.55 : 1;
+    ctx.globalAlpha = (u[1] === v.state.player && u[7] & 1 ? 0.55 : 1) * opacity;
     // The track is a little wider than what fills it, which gives the colors a dark edge on pale ground.
     stretch(0, 1, "rgba(0,0,0,.5)", width + Math.max(1, rad * 0.06));
     if (wheat) stretch(0, wheat / most, WHEAT, width);
@@ -762,7 +790,7 @@
     const step = side * 1.3;
     const square = hasFlag(u[2], "naval");
     // Dimmed with the rest of a unit whose turn is over.
-    ctx.globalAlpha = u[1] === v.state.player && u[7] & 1 ? 0.55 : 1;
+    ctx.globalAlpha = (u[1] === v.state.player && u[7] & 1 ? 0.55 : 1) * opacity;
     ctx.fillStyle = "#fff";
     ctx.strokeStyle = "rgba(0,0,0,.8)";
     ctx.lineWidth = Math.max(1, side * 0.22);
@@ -795,7 +823,7 @@
     const h = Math.max(2, rad * 0.26);
     const frac = Math.max(0, Math.min(1, u[5] / (type ? type.max_hp : 100)));
     // Dimmed with the rest of a unit whose turn is over.
-    ctx.globalAlpha = u[1] === v.state.player && u[7] & 1 ? 0.55 : 1;
+    ctx.globalAlpha = (u[1] === v.state.player && u[7] & 1 ? 0.55 : 1) * opacity;
     ctx.fillStyle = "rgba(0,0,0,.55)";
     ctx.fillRect(x - w / 2, y + rad * 0.95, w, h);
     ctx.fillStyle = frac > 0.6 ? "#3fb950" : frac > 0.3 ? "#e3b341" : "#f85149";
@@ -1006,11 +1034,18 @@
 
   /**
    * Whether a mark belongs in a player's view: the opponent's only where
-   * that player sees all of it.
+   * that player sees all of it. A move shows only if the player saw all of
+   * the unit's moves this turn and still sees it, since a bot is told no
+   * more of its way than where it is now (SPEC §6.3).
    * @param {any} m @param {number} persp
    */
   function shown(m, persp) {
-    return !persp || persp === v.state.player || m.hexes.every((/** @type {number[]} */ h) => visibleTo(h[0], h[1], persp));
+    if (!persp || persp === v.state.player) return true;
+    const sees = (/** @type {number[]} */ h) => visibleTo(h[0], h[1], persp);
+    if (!m.hexes.every(sees)) return false;
+    if (m.op !== "M") return true;
+    const u = v.state.units.find((/** @type {any[]} */ w) => w[0] === m.id);
+    return !!u && sees([u[3], u[4]]) && v.marks.every((/** @type {any} */ o) => o.op !== "M" || o.id !== m.id || !o.ok || o.hexes.every(sees));
   }
 
   /**
@@ -2120,7 +2155,14 @@
    * Moves to position `k`, with the units that move on the way sliding along
    * their paths for `ms` milliseconds. Units killed on the way stay until the
    * slide ends.
-   * In one player's view, only what that player sees of it is worth a slide.
+   * In one player's view, the other side's units show only as that player's
+   * turn messages tell of them (SPEC §6.3): where they were in sight, and
+   * where they are in sight now, but not how they got there. Only a unit the
+   * player saw all the way slides. Any other fades out where it was seen,
+   * and fades in where it is seen now, and one only seen in passing doesn't
+   * show at all. Of the ones that are gone, only those that attacks
+   * destroyed fall, as a LOG HIT line tells of them: a bot can't tell one
+   * that starved from one that went out of sight.
    * @param {number} k @param {number} ms @param {boolean} [movesOnly] slide only if a unit moved
    * @returns {number} how long the slide takes: 0 if there is nothing to slide
    */
@@ -2135,16 +2177,61 @@
       const path = paths.get(m.id);
       paths.set(m.id, path ? path.concat(m.hexes.slice(1)) : m.hexes);
     }
+    /** Where each unit's moves took it, which for one destroyed is where it fell. */
+    const ends = new Map([...paths].map(([id, path]) => [id, path[path.length - 1]]));
     const alive = new Set(v.state.units.map((/** @type {any[]} */ u) => u[0]));
     let ghosts = old ? old.units.filter((/** @type {any[]} */ u) => !alive.has(u[0])) : [];
+    /** The other side's units fading into the player's sight, and out of it: see drawUnits(). @type {Map<any[], string>} */
+    const fade = new Map();
+    /** The ones fading out, as they were seen. @type {any[][]} */
+    const gone = [];
+    /** How many units were aboard each transport fading out, by the id it fades under. @type {Map<number, number>} */
+    const riders = new Map();
     const persp = viewOf();
-    if (persp) {
+    if (persp && k > from) {
       const sees = (/** @type {number[]} */ h) => visibleTo(h[0], h[1], persp);
-      const owner = new Map(v.state.units.concat(ghosts).map((/** @type {any[]} */ u) => [u[0], u[1]]));
-      for (const [id, path] of paths) if (owner.get(id) !== persp && !path.some(sees)) paths.delete(id);
-      ghosts = ghosts.filter((/** @type {any[]} */ u) => u[1] === persp || sees([u[3], u[4]]));
+      const theirs = (/** @type {any[]} */ u) => u[1] !== persp;
+      /** Their units that were in sight, and those in sight now, by id. A unit aboard is where its transport is. */
+      const then = new Map(old ? old.units.filter((/** @type {any[]} */ u) => theirs(u) && visibleTo(u[3], u[4], persp, old)).map((/** @type {any[]} */ u) => [u[0], u]) : []);
+      const now = new Map(v.state.units.filter((/** @type {any[]} */ u) => theirs(u) && sees([u[3], u[4]])).map((/** @type {any[]} */ u) => [u[0], u]));
+      /** The units that attacks destroyed. */
+      const struck = new Set();
+      for (const m of v.marks) {
+        if (m.step < from || m.op !== "A" || !m.ok || m.hexes.length !== 2) continue;
+        if (m.kill) struck.add(m.target);
+        if (m.lost) struck.add(m.id);
+      }
+      const fell = (/** @type {any[]} */ u) => struck.has(u[0]) || struck.has(u[12]);
+      const goes = (/** @type {any[]} */ u) => {
+        // A unit aboard shows in its transport's count.
+        if (u[12]) return;
+        // It fades under an id of its own, apart from the unit as it is now.
+        const was = u.slice();
+        was[0] = -u[0];
+        fade.set(was, "out");
+        gone.push(was);
+        if (hasFlag(u[2], "transport")) riders.set(was[0], old.units.filter((/** @type {any[]} */ w) => w[12] === u[0]).length);
+      };
+      for (const u of v.state.units) {
+        if (!theirs(u)) continue;
+        const was = then.get(u[0]);
+        const is = now.get(u[0]);
+        const path = paths.get(u[0]);
+        if (path && was && is && path.every(sees)) continue;
+        paths.delete(u[0]);
+        // Seen where it was before, it may as well not have moved.
+        if (was && is && was[3] === is[3] && was[4] === is[4]) continue;
+        if (was) goes(was);
+        if (is && !is[12]) fade.set(is, "in");
+      }
+      for (const u of ghosts) {
+        if (!theirs(u)) continue;
+        paths.delete(u[0]);
+        if (!fell(u) && then.has(u[0])) goes(u);
+      }
+      ghosts = ghosts.filter((/** @type {any[]} */ u) => !theirs(u) || fell(u));
     }
-    const slides = ms >= 40 && paths.size > 0;
+    const slides = ms >= 40 && (paths.size > 0 || fade.size > 0);
     if (ms >= 40 && k > from) {
       // The numbers wait for units on the move to get most of the way there.
       // A unit an attack destroyed goes as that attack's numbers show, and
@@ -2154,9 +2241,9 @@
       const first = performance.now() + delay;
       for (const ghost of ghosts) {
         // It goes where it died, which is where it had moved to.
-        const path = paths.get(ghost[0]);
+        const end = ends.get(ghost[0]);
         const u = ghost.slice();
-        if (path) [u[3], u[4]] = path[path.length - 1];
+        if (end) [u[3], u[4]] = end;
         v.deaths.push({ u, t0: falls.get(u[0]) ?? falls.get(u[12]) ?? first });
       }
       runEffects();
@@ -2165,7 +2252,7 @@
     // Every unit moves at the same speed, so the longest path sets the time.
     let len = 1;
     for (const path of paths.values()) len = Math.max(len, path.length - 1);
-    const anim = { from, paths, len, p: 0 };
+    const anim = { from, paths, len, p: 0, fade, gone, riders };
     const t0 = performance.now();
     v.anim = anim;
     const frame = (/** @type {number} */ now) => {
