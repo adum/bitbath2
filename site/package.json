@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test worker.test.mjs",
+    "test": "node --test worker.test.mjs uploads.test.mjs",
     "db:generate": "drizzle-kit generate",
     "dev": "wrangler dev --local"
   },

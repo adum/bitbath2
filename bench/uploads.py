@@ -1,0 +1,288 @@
+"""Uploads: bots that players upload to the site, played here as Islets guests.
+
+Players upload a bot on the site's My bots page, or with web/bitbath_upload.py
+(site/uploads.mjs keeps each version). `python benchmark.py uploads` runs on the
+machine that holds the arena, and every few minutes:
+
+1. Fetches each new version and adds it as a guest, `<name>-v<version>`, as
+   `guest add --as-is` does: built and played against itself in the track's
+   image, with no network. A Python file that imports one of the repository's
+   (kits/python/bitbath.py, a bot it builds on) and doesn't bring it gets it.
+   A version that fails the check is marked failed, with the check's output.
+2. Plays every uploaded version that hasn't played yet, with all the uploads
+   rated before it, as `arena --guest` does: against the whole season's field
+   and each other. The season's other guests are left as they are.
+3. Posts the guests' table (arena/<season>/guests/ratings.json) back, which
+   rates the uploads on the site.
+
+It asks for the runner token once, the BITBATH_RUNNER_TOKEN secret the site is
+deployed with, and keeps it in ~/.bitbath/runner.json.
+"""
+
+import ast
+import getpass
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import zipfile
+from datetime import datetime
+from pathlib import Path
+
+from .sandbox import ROOT, BenchmarkError
+
+SITE = "https://bitbath-micro-arena.adum.chatgpt.site"
+HOME = Path.home() / ".bitbath"
+SETTINGS = HOME / "runner.json"
+WORK = HOME / "uploads"
+TRACK = "islets"
+SEASONS = ROOT / "arena"
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# Where a Python file's imports are looked for, in the repository.
+LIBRARIES = [ROOT / "kits" / "python", ROOT / "bots"]
+
+
+def say(text):
+    print(f"[{datetime.now():%H:%M:%S}] {text}", flush=True)
+
+
+def settings(args):
+    """The site's address and the runner token, from the command line, the
+    environment, or ~/.bitbath/runner.json, where they are kept once asked for."""
+    try:
+        saved = json.loads(SETTINGS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    site = (args.site or os.environ.get("BITBATH_SITE") or saved.get("site") or SITE).rstrip("/")
+    token = os.environ.get("BITBATH_RUNNER_TOKEN") or (saved.get("token") if saved.get("site") == site else None)
+    if not token:
+        print(f"The runner token is the BITBATH_RUNNER_TOKEN secret that {site} is deployed with.")
+        token = getpass.getpass("Runner token: ").strip()
+        if not token:
+            raise BenchmarkError("the runner needs the site's runner token")
+    if saved != {"site": site, "token": token}:
+        HOME.mkdir(parents=True, exist_ok=True)
+        SETTINGS.write_text(json.dumps({"site": site, "token": token}, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.chmod(SETTINGS, 0o600)
+        except OSError:
+            pass
+    return site, token
+
+
+class Site:
+    def __init__(self, url, token):
+        self.url, self.token = url, token
+
+    def call(self, path, data=None, raw=False):
+        request = urllib.request.Request(self.url + path, data=None if data is None else json.dumps(data).encode(),
+                                         method="GET" if data is None else "POST")
+        request.add_header("Authorization", "Bearer " + self.token)
+        request.add_header("User-Agent", "bitbath-runner/1")
+        if data is not None:
+            request.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                body = response.read()
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode(errors="replace")[:300]
+            raise BenchmarkError(f"{self.url}{path} answered {error.code}: {detail}") from None
+        except urllib.error.URLError as error:
+            raise BenchmarkError(f"couldn't reach {self.url}: {error.reason}") from None
+        return body if raw else json.loads(body)
+
+    def uploads(self, *statuses):
+        return self.call("/api/runner/uploads?status=" + ",".join(statuses))["uploads"]
+
+    def mark(self, upload, status, message=""):
+        self.call(f"/api/runner/uploads/{upload['id']}", {"status": status, "message": message})
+
+
+def current_season():
+    """The Islets season the homepage shows, from web/islets-standings.js."""
+    text = (ROOT / "web" / "islets-standings.js").read_text(encoding="utf-8")
+    found = re.search(r'"season":\s*"([^"]+)"', text)
+    if not found:
+        raise BenchmarkError("web/islets-standings.js names no season: give --season")
+    return found.group(1)
+
+
+def benchmark(*args, log=None):
+    """A benchmark.py command, as (its exit code, its output)."""
+    command = [sys.executable, "-u", str(ROOT / "benchmark.py"), *args]
+    if log is None:
+        done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        return done.returncode, ANSI.sub("", done.stdout + done.stderr)
+    with open(log, "w", encoding="utf-8") as out:
+        code = subprocess.run(command, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT).returncode
+    return code, ANSI.sub("", Path(log).read_text(encoding="utf-8", errors="replace"))
+
+
+def docker_ready():
+    try:
+        return subprocess.run(["docker", "info"], capture_output=True, timeout=60).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def imports(path):
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+    except SyntaxError:
+        return set()
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names |= {alias.name.split(".")[0] for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            names.add(node.module.split(".")[0])
+    return names
+
+
+def complete(folder):
+    """Copies into a bot's folder the repository's Python files that the
+    files at its top import, directly or not, and it doesn't bring. Returns
+    their names."""
+    added, todo = [], sorted(folder.glob("*.py"))
+    while todo:
+        for module in sorted(imports(todo.pop())):
+            name = module + ".py"
+            if (folder / name).exists():
+                continue
+            found = next((place / name for place in LIBRARIES if (place / name).is_file()), None)
+            if found:
+                shutil.copyfile(found, folder / name)
+                added.append(name)
+                todo.append(folder / name)
+    return added
+
+
+def unpack(upload, data):
+    """The upload's files in a folder of their own, and that folder. A zip
+    that holds one folder, as zipping a folder makes, is taken from inside it."""
+    folder = WORK / upload["guest"]
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    zipped = WORK / (upload["guest"] + ".zip")
+    zipped.write_bytes(data)
+    try:
+        with zipfile.ZipFile(zipped) as archive:
+            archive.extractall(folder)
+    except zipfile.BadZipFile:
+        raise BenchmarkError("the upload isn't a zip that can be opened") from None
+    inside = [p for p in folder.iterdir() if p.name != "__MACOSX"]
+    if len(inside) == 1 and inside[0].is_dir() and not (folder / "bot.toml").exists():
+        return inside[0]
+    return folder
+
+
+def add(site, upload):
+    """Makes an upload a guest. Returns whether it is one."""
+    guest = upload["guest"]
+    if (ROOT / "guests" / guest / "guest.json").is_file():
+        return True
+    say(f"{guest}: building and checking {upload['owner']}'s upload")
+    site.mark(upload, "building", "Being built and played against itself in the arena's image, with no network.")
+    try:
+        folder = unpack(upload, site.call(f"/api/runner/uploads/{upload['id']}/archive", raw=True))
+        added = complete(folder)
+    except BenchmarkError as error:
+        site.mark(upload, "failed", str(error))
+        return False
+    args = ["guest", "add", guest, str(folder), "--track", TRACK, "--as-is", "--by", upload["owner"],
+            "--how", f"Uploaded to the site's My bots page by {upload['owner']}, as {upload['name']} v{upload['version']}."]
+    if upload.get("run"):
+        args += ["--run", upload["run"]] + (["--build", upload["build"]] if upload.get("build") else [])
+    code, output = benchmark(*args)
+    if code:
+        # --no-check is for whoever adds a guest by hand, not for the uploader.
+        lines = [line for line in output.strip().splitlines() if line.strip() and "--no-check" not in line]
+        say(f"{guest}: failed: {lines[-1] if lines else 'no output'}")
+        site.mark(upload, "failed", "\n".join(lines[-40:]) or f"guest add stopped with exit code {code}")
+        return False
+    note = f", with {', '.join(added)} from the repository" if added else ""
+    site.mark(upload, "playing", f"Built and checked{note}. Its games against the field are next.")
+    say(f"{guest}: checked{note}")
+    return True
+
+
+def play(site, season, uploads, jobs):
+    """Plays the uploads in the arena as guests, and posts the guests' table."""
+    names = [u["guest"] for u in uploads]
+    log = WORK / f"arena-{datetime.now():%Y%m%d-%H%M%S}.log"
+    new = [u for u in uploads if u["status"] == "playing"]
+    for upload in new:
+        site.mark(upload, "playing", f"Playing its games in {season}, against the field and the other uploads.")
+    say(f"playing {', '.join(u['guest'] for u in new)} in {season}, with {len(names)} uploads in all; output in {log}")
+    code, output = benchmark("arena", "--track", TRACK, "--season", season, "--allow-other-kits", "--keep-seasons",
+                             "--jobs", str(jobs), *[a for name in names for a in ("--guest", name)], log=log)
+    table = SEASONS / season / "guests" / "ratings.json"
+    if code or not table.is_file():
+        lines = [line for line in output.strip().splitlines() if line.strip()]
+        say(f"the arena stopped with exit code {code}: {lines[-1] if lines else 'no output'}")
+        for upload in new:
+            site.mark(upload, "playing", "The arena run stopped before its games were done. The runner tries again.")
+        return False
+    rows = json.loads(table.read_text(encoding="utf-8"))["ratings"]
+    keep = ("bot", "rating", "interval", "games", "wins", "draws", "losses")
+    updated = site.call("/api/runner/ratings", {"season": season, "rows": [{k: r[k] for k in keep} for r in rows]})
+    say(f"posted the guests' table: {updated['updated']} uploads rated")
+    return True
+
+
+def cycle(site, season, jobs):
+    if not docker_ready():
+        say("Docker isn't running, so nothing can be built or played. Waiting.")
+        return
+    for upload in site.uploads("waiting", "building"):
+        add(site, upload)
+    fresh = site.uploads("playing")
+    if not fresh:
+        return
+    everyone = [u for u in site.uploads("playing", "rated") if (ROOT / "guests" / u["guest"] / "guest.json").is_file()]
+    missing = {u["guest"] for u in fresh} - {u["guest"] for u in everyone}
+    for guest in sorted(missing):
+        say(f"{guest} is marked to play but isn't a guest here: it was added on another machine")
+    if any(u["status"] == "playing" for u in everyone):
+        play(site, season, everyone, jobs)
+
+
+def lock():
+    """Holds a lock while it runs, so that two runners don't play one season at once."""
+    WORK.mkdir(parents=True, exist_ok=True)
+    handle = open(WORK / "runner.lock", "a+")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise BenchmarkError(f"another runner is running: {WORK / 'runner.lock'} is locked") from None
+    return handle
+
+
+def run(args):
+    site = Site(*settings(args))
+    season = args.season or current_season()
+    held = lock()
+    say(f"runner for {site.url}, playing uploads in season {season}" + ("" if args.once else f", every {args.every} s"))
+    try:
+        while True:
+            try:
+                cycle(site, season, args.jobs)
+            except BenchmarkError as error:
+                say(f"error: {error}")
+                if args.once:
+                    raise
+            if args.once:
+                return
+            time.sleep(args.every)
+    finally:
+        held.close()

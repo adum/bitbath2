@@ -88,6 +88,11 @@ def cmd_guest(args):
     {"add": guests.add, "list": guests.listing}[args.action](args)
 
 
+def cmd_uploads(args):
+    from .uploads import run
+    run(args)
+
+
 def main():
     parser = argparse.ArgumentParser(description="The Bitbath bot-building benchmark.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -230,6 +235,15 @@ def main():
     a.set_defaults(run=cmd_guest)
     a = actions.add_parser("list", help="list the guests, with where each came from")
     a.set_defaults(run=cmd_guest)
+
+    p = commands.add_parser("uploads", help="play the bots players upload to the site: add each new version as an "
+                                            "Islets guest, play it against the season's field, and post the ratings")
+    p.add_argument("--site", help="the site (default: the one used last, or the hosted site)")
+    p.add_argument("--season", help="the Islets season to play them in (default: the one web/islets-standings.js shows)")
+    p.add_argument("--every", type=int, default=300, metavar="SECONDS", help="how often to look for uploads (default: 300)")
+    p.add_argument("--once", action="store_true", help="look once, play what there is, and stop")
+    p.add_argument("--jobs", type=int, default=8, help="games to play at once (default: 8)")
+    p.set_defaults(run=cmd_uploads)
 
     args = parser.parse_args()
     try:

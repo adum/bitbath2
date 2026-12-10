@@ -67,8 +67,11 @@
   const filters = new Map();
   const query = new URLSearchParams(location.search);
   const initialTypes = query.has("types") ? query.get("types").split(",") : null;
+  // Accounts, and on Islets the bots players upload, come from the site, so
+  // their filters are there before the rows arrive.
+  const fetched = kind => kind === "account" || (kind === "guest" && !micro);
   for (const [kind, [label]] of Object.entries(categories)) {
-    if (kind !== "account" && !bots.some(bot => bot.kind === kind)) continue;
+    if (!fetched(kind) && !bots.some(bot => bot.kind === kind)) continue;
     const control = document.createElement("input");
     control.type = "checkbox";
     control.value = kind;
@@ -90,10 +93,11 @@
   }
 
   let accounts = null;
+  let uploads = [];
   let loadError = false;
   const localFile = location.protocol === "file:";
   function showStandings() {
-    const entries = bots.concat(accounts || []);
+    const entries = bots.concat(accounts || [], uploads);
     for (const [kind, { count }] of filters) {
       count.textContent = kind === "account" && accounts === null ? "" :
         "(" + number.format(entries.filter(row => row.kind === kind).length) + ")";
@@ -128,6 +132,14 @@
       else name.append(badge(entry.id));
       name.append(entry.name);
       cell("").append(name);
+      if (entry.owner) {
+        const owner = document.createElement("a");
+        owner.className = "bot-owner";
+        owner.href = "player.html?id=" + encodeURIComponent(entry.ownerId);
+        owner.textContent = "by " + entry.owner;
+        name.append(owner);
+        name.title = "Uploaded by " + entry.owner + " on My bots, and rated as a guest in the arena";
+      }
       const elo = cell(String(rating), "rating");
       if (entry.interval) elo.title = "95% interval: " + entry.interval.map(Math.round).join("-");
       const share = entry.games ? entry.wins / entry.games : 0;
@@ -157,7 +169,8 @@
 
   const botScale = board.anchor ? "Tournament Elo is anchored to " + botName(board.anchor.bot) + " at " +
     number.format(board.anchor.rating) + "." : "Tournament Elo is centered at 1,500.";
-  $("rating-note").textContent = "Accounts appear after their first rated result on this map. " + botScale;
+  $("rating-note").textContent = "Accounts appear after their first rated result on this map. " + botScale +
+    (micro ? "" : " Bots that players upload on My bots are rated against the tournament bots as guests, in a table of their own.");
   syncMapLink();
   showStandings();
   let fetching = false, lastSnapshot;
@@ -171,8 +184,12 @@
       if (!res.ok) throw new Error("Account standings unavailable");
       const data = await res.json();
       if (!Array.isArray(data.accounts)) throw new Error("Invalid account standings");
-      const snapshot = JSON.stringify(data.accounts);
+      // Uploaded bots play Islets only. Without them, the accounts still show.
+      const guests = micro ? [] : await fetch("/api/uploads/standings", { cache: "no-store", signal: AbortSignal.timeout(15000) })
+        .then(r => r.ok ? r.json() : { bots: [] }).then(d => Array.isArray(d.bots) ? d.bots : [], () => []);
+      const snapshot = JSON.stringify([data.accounts, guests]);
       if (snapshot !== lastSnapshot || loadError) {
+        uploads = guests.map(row => ({ ...row, kind: "guest", id: row.bot, name: row.name + " v" + row.version }));
         accounts = data.accounts.map(row => ({ ...row, kind: "account" }));
         loadError = false;
         lastSnapshot = snapshot;

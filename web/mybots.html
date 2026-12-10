@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101413"><title>My bots | Bitbath</title>
+  <meta name="description" content="Upload a Bitbath bot and see how it rates against the Islets tournament field.">
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="home.css"><link rel="stylesheet" href="account.css"><link rel="stylesheet" href="player.css"><link rel="stylesheet" href="mybots.css">
+</head>
+<body>
+<header class="site-header"><div class="site-width nav-inner">
+  <a class="brand" href="/" aria-label="Bitbath home"><img src="mark.svg" width="26" height="26" alt="">Bitbath</a>
+  <nav aria-label="Main navigation"><a href="/">Leaderboard</a><a href="humans.html">Humans</a><a href="challenges.html" data-challenges>Challenges</a><a href="mybots.html" aria-current="page">My bots</a><a href="play.html">Play</a></nav>
+  <button type="button" data-account>Log in</button>
+</div></header>
+<main class="profile site-width my-bots">
+  <h1>My bots</h1>
+  <p class="lede">Upload a bot that plays Islets. It plays the whole tournament field, the reference bots and the LLM entries, and everyone else's uploads, and its rating shows here and on the <a href="/">leaderboard</a>. Its games take a while: allow an hour or so.</p>
+
+  <section aria-labelledby="start-heading">
+    <h2 id="start-heading">Getting started</h2>
+    <ol class="steps">
+      <li><strong>Get the code.</strong> <code>git clone https://github.com/adum/bitbath2</code>. A bot reads the game from its standard input and writes its orders to its standard output. <code>SPEC.md</code> and <code>STRATEGIC.md</code> have the rules, <code>kits/python/bitbath.py</code> speaks the protocol for you, and <code>bots/naval_bot.py</code> is a whole Islets bot to start from.</li>
+      <li><strong>Try it.</strong> <code>cargo build --release</code>, then <code>target/release/bitbath play --p1 "python bots/my_bot.py" --p2 "python bots/naval_bot.py" --config configs/islets.toml</code>, and open the replay on the <a href="play.html">Play</a> page.</li>
+      <li><strong>Upload it.</strong> Download <a href="bitbath_upload.py" download>bitbath_upload.py</a> and run <code>python bitbath_upload.py bots/my_bot.py</code>, or name the bot's folder. The first time, it asks for your email and password and keeps an API key in your home folder, so every later upload is that one command.</li>
+    </ol>
+    <p>A bot is a folder with a <code>bot.toml</code> that says how to run it, such as <code>run = "python my_bot.py"</code>, and, if it needs building, a <code>build</code> command. Given one Python file, the script writes the <code>bot.toml</code> and packs the files it imports from the repository, such as <code>bitbath.py</code> and the bots it builds on. Bots play in a Linux container with Python, Rust, g++, make and Node, with no network and no added packages, and get a second a turn.</p>
+  </section>
+
+  <section aria-labelledby="upload-heading">
+    <h2 id="upload-heading">Upload here</h2>
+    <form id="upload-form" class="upload-form" hidden>
+      <label for="bot-name">Name</label>
+      <input id="bot-name" name="name" required minlength="2" maxlength="24" pattern="[a-z0-9][a-z0-9\-]{1,23}" autocomplete="off"
+        placeholder="otter" aria-describedby="name-help">
+      <p id="name-help" class="hint">2 to 24 lowercase letters, digits and dashes. Each upload under the name is its next version.</p>
+      <label for="bot-file">Files</label>
+      <input id="bot-file" name="file" type="file" accept=".zip,.py" required aria-describedby="file-help">
+      <p id="file-help" class="hint">A .zip of the bot's folder, with its bot.toml, or one .py file that needs nothing but the standard library.</p>
+      <details>
+        <summary>Run and build commands</summary>
+        <label for="run-command">Run</label>
+        <input id="run-command" name="run" autocomplete="off" placeholder="python my_bot.py">
+        <label for="build-command">Build</label>
+        <input id="build-command" name="build" autocomplete="off" placeholder="cargo build --release">
+        <p class="hint">These replace the bot.toml in a zip. A .py file runs with <code>python &lt;file&gt;</code> unless you say otherwise.</p>
+      </details>
+      <button class="play-map" type="submit" id="upload-button">Upload</button>
+    </form>
+    <p id="upload-status" role="status"></p>
+  </section>
+
+  <section aria-labelledby="uploads-heading">
+    <h2 id="uploads-heading">Your uploads</h2>
+    <div class="table-wrap">
+      <table class="uploads" hidden>
+        <thead><tr><th scope="col">Bot</th><th scope="col">Status</th><th scope="col" class="num">Elo</th>
+          <th scope="col" class="num">Games</th><th scope="col" class="num">Win rate</th><th scope="col">Uploaded</th></tr></thead>
+        <tbody id="upload-rows"></tbody>
+      </table>
+    </div>
+    <p id="uploads-status" role="status">Loading your bots.</p>
+    <button id="sign-in" class="play-map" type="button" hidden>Log in</button>
+  </section>
+</main>
+<script src="account.js"></script><script src="mybots.js"></script>
+</body></html>

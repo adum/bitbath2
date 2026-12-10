@@ -1,0 +1,37 @@
+/* The My bots page (mybots.html), on top of home.css, account.css and player.css. */
+.my-bots { max-width: 60rem; }
+.my-bots .lede, .my-bots section > p { max-width: 70ch; line-height: 1.5; }
+.my-bots .lede { color: var(--soft); margin: 8px 0 4px; }
+.my-bots a { color: inherit; text-underline-offset: 3px; }
+.my-bots code { font: .86em var(--mono); background: var(--surface); border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; overflow-wrap: anywhere; }
+.steps { padding-inline-start: 1.3rem; max-width: 70ch; line-height: 1.55; }
+.steps li { margin-bottom: 8px; }
+
+.upload-form { display: grid; gap: 4px; max-width: 30rem; }
+.upload-form label { font-weight: 600; margin-top: 8px; }
+.upload-form input:not([type="file"]) { color: inherit; background: var(--surface); border: 1px solid #58625b; border-radius: 4px; font: inherit; padding: 7px 10px; }
+.upload-form input:focus-visible, .upload-form summary:focus-visible { outline: 2px solid var(--flame); outline-offset: 2px; }
+.upload-form .hint { margin: 0 0 4px; color: var(--soft); font-size: .86rem; }
+.upload-form details { margin: 8px 0 4px; }
+.upload-form details label { display: block; }
+.upload-form details input { width: 100%; box-sizing: border-box; }
+.upload-form summary { cursor: pointer; color: var(--soft); }
+/* home.css places .play-map in the homepage's grid on narrow screens. */
+.upload-form button { justify-self: start; margin-top: 10px; grid-area: auto; }
+.upload-form button:disabled { background: var(--line); color: var(--soft); cursor: default; }
+#upload-status, #uploads-status { color: var(--soft); font-size: .92rem; }
+
+.table-wrap { overflow-x: auto; }
+table.uploads { border-collapse: collapse; width: 100%; min-width: 560px; font-size: .92rem; }
+table.uploads th { text-align: left; font-weight: 600; color: var(--soft); font-size: .8rem; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--line); }
+table.uploads td { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.uploads .num { text-align: right; font-variant-numeric: tabular-nums; font-family: var(--mono); }
+.upload-name { font-weight: 600; white-space: nowrap; }
+.upload-status { font: 600 .72rem/1.2 var(--mono); padding: 1px 5px; border: 1px solid var(--line); border-radius: 3px; white-space: nowrap; }
+.status-rated { border-color: #486d61; color: #a8dfc8; }
+.status-failed { border-color: #946e52; color: #ffc997; }
+.status-building, .status-playing { color: var(--paper); }
+.upload-message { color: var(--soft); font-size: .82rem; margin-top: 4px; }
+table.uploads details { margin-top: 4px; }
+table.uploads summary { cursor: pointer; color: var(--soft); font-size: .82rem; }
+table.uploads pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow: auto; font: .78rem/1.4 var(--mono); background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 8px; margin: 6px 0 0; }

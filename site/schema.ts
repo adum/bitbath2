@@ -1,4 +1,4 @@
-import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const accounts = sqliteTable("accounts", {
   id: text("id").primaryKey(),
@@ -70,3 +70,32 @@ export const ratingChanges = sqliteTable("rating_changes", {
   after: integer("elo_after").notNull(),
 }, (c) => [index("rating_changes_account_map").on(c.accountId, c.mapName, c.id),
   uniqueIndex("rating_changes_game_player").on(c.gameId, c.accountId)]);
+
+// Bots players upload, one row per version (site/uploads.mjs). The runner
+// plays each as an Islets guest named `<name>-v<version>` and posts back its
+// rating in the guests' table. The zip is kept in the row, in base64.
+export const uploads = sqliteTable("uploads", {
+  id: text("id").primaryKey(),
+  accountId: text("account_id").notNull().references(() => accounts.id),
+  name: text("name").notNull(),
+  version: integer("version").notNull(),
+  guest: text("guest").notNull(),
+  archive: text("archive").notNull(),
+  sha256: text("sha256").notNull(),
+  size: integer("size").notNull(),
+  runCommand: text("run_command"),
+  buildCommand: text("build_command"),
+  status: text("status").notNull().default("waiting"),
+  message: text("message").notNull().default(""),
+  uploadedAt: integer("uploaded_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+  rating: real("rating"),
+  ratingLow: real("rating_low"),
+  ratingHigh: real("rating_high"),
+  games: integer("games"),
+  wins: integer("wins"),
+  draws: integer("draws"),
+  losses: integer("losses"),
+  ratedAt: integer("rated_at"),
+}, (u) => [uniqueIndex("uploads_name_version").on(u.name, u.version), uniqueIndex("uploads_guest").on(u.guest),
+  index("uploads_account").on(u.accountId, u.uploadedAt), index("uploads_status").on(u.status, u.uploadedAt)]);
