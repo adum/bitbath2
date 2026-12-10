@@ -2,7 +2,7 @@
 
 Players upload a bot on the site's My bots page, or with web/bitbath_upload.py
 (site/uploads.mjs keeps each version). `python benchmark.py uploads` runs on the
-machine that holds the arena, and every few minutes:
+machine that holds the arena, and every ten seconds (--every):
 
 1. Fetches each new version and adds it as a guest, `<name>-v<version>`, as
    `guest add --as-is` does: built and played against itself in the track's
@@ -235,21 +235,48 @@ def play(site, season, uploads, jobs):
     return True
 
 
+# The runner looks every few seconds, so a warning that holds is said once,
+# until something else is said.
+said = None
+# After an arena run that stops early, it waits this long to try again.
+ARENA_RETRY = 600
+retry_at = 0.0
+
+
+def warn(text):
+    global said
+    if text != said:
+        say(text)
+        said = text
+
+
 def cycle(site, season, jobs):
-    if not docker_ready():
-        say("Docker isn't running, so nothing can be built or played. Waiting.")
+    global retry_at, said
+    # Most of the time there's nothing to do, and finding that out is one request.
+    pending = site.uploads("waiting", "building", "playing")
+    if not pending:
+        said = None
         return
-    for upload in site.uploads("waiting", "building"):
-        add(site, upload)
+    if not docker_ready():
+        warn("Docker isn't running, so uploads can't be built or played. Waiting for it.")
+        return
+    for upload in pending:
+        if upload["status"] in ("waiting", "building"):
+            add(site, upload)
     fresh = site.uploads("playing")
     if not fresh:
         return
     everyone = [u for u in site.uploads("playing", "rated") if (ROOT / "guests" / u["guest"] / "guest.json").is_file()]
     missing = {u["guest"] for u in fresh} - {u["guest"] for u in everyone}
-    for guest in sorted(missing):
-        say(f"{guest} is marked to play but isn't a guest here: it was added on another machine")
-    if any(u["status"] == "playing" for u in everyone):
-        play(site, season, everyone, jobs)
+    if missing:
+        warn(f"{', '.join(sorted(missing))}: marked to play, but not a guest here, as if added on another machine")
+    if not any(u["status"] == "playing" for u in everyone):
+        return
+    if time.time() < retry_at:
+        warn(f"the last arena run stopped early: trying again at {datetime.fromtimestamp(retry_at):%H:%M}")
+        return
+    if not play(site, season, everyone, jobs):
+        retry_at = time.time() + ARENA_RETRY
 
 
 def lock():
@@ -278,7 +305,7 @@ def run(args):
             try:
                 cycle(site, season, args.jobs)
             except BenchmarkError as error:
-                say(f"error: {error}")
+                warn(f"error: {error}")
                 if args.once:
                     raise
             if args.once:
