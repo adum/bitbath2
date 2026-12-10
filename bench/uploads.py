@@ -36,7 +36,7 @@ from pathlib import Path
 
 from .sandbox import ROOT, BenchmarkError
 
-SITE = "https://bitbath-micro-arena.adum.chatgpt.site"
+SITE = "https://bitbath-arena.adum.workers.dev"
 HOME = Path.home() / ".bitbath"
 SETTINGS = HOME / "runner.json"
 WORK = HOME / "uploads"
