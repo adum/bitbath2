@@ -4,6 +4,7 @@
 // plays it against the Islets season's whole field and the other uploads,
 // and posts the ratings back. Nothing here runs a bot.
 import standings from "../web/islets-standings.js";
+import { addGames, publishedGames } from "./arena.mjs";
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const error = (message, status) => json({ error: message }, status);
@@ -194,6 +195,8 @@ export async function uploadsApi(env, request, url, currentUser) {
     if (what === "uploads" && uuid.test(id ?? "") && part === "archive" && method === "GET") return archive(env, id);
     if (what === "uploads" && uuid.test(id ?? "") && !part && method === "POST") return setStatus(env, id, request);
     if (what === "ratings" && !id && method === "POST") return rate(env, request);
+    if (what === "games" && !id && method === "GET") return publishedGames(env, url);
+    if (what === "games" && !id && method === "POST") return addGames(env, await body(request, 8 << 20));
   }
   return error("Unknown endpoint.", 404);
 }

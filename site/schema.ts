@@ -40,7 +40,7 @@ export const games = sqliteTable("games", {
   secondAccountId: text("second_account_id").references(() => accounts.id),
   activeSeat: integer("active_seat"),
 }, (g) => [index("games_recent").on(g.updatedAt), index("games_account_recent").on(g.accountId, g.updatedAt, g.id),
-  index("games_second_recent").on(g.secondAccountId, g.updatedAt)]);
+  index("games_second_recent").on(g.secondAccountId, g.updatedAt), index("games_opponent_recent").on(g.opponent, g.updatedAt)]);
 
 // Only pending invitations live here. Acceptance creates a game with the same id.
 export const challenges = sqliteTable("challenges", {
@@ -99,3 +99,21 @@ export const uploads = sqliteTable("uploads", {
   ratedAt: integer("rated_at"),
 }, (u) => [uniqueIndex("uploads_name_version").on(u.name, u.version), uniqueIndex("uploads_guest").on(u.guest),
   index("uploads_account").on(u.accountId, u.uploadedAt), index("uploads_status").on(u.status, u.uploadedAt)]);
+
+// Tournament games, for the bot pages (site/arena.mjs). The arena runs on a
+// PC, and its runner (bench/uploads.py) publishes each Islets season's games
+// and those of the uploads it plays. `winner` is 1 or 2, or 0 for a draw. The
+// replay is kept gzipped, in base64.
+export const arenaGames = sqliteTable("arena_games", {
+  season: text("season").notNull(),
+  name: text("name").notNull(),
+  p1: text("p1").notNull(),
+  p2: text("p2").notNull(),
+  seed: integer("seed").notNull(),
+  winner: integer("winner").notNull(),
+  round: integer("round").notNull(),
+  reason: text("reason").notNull(),
+  replay: text("replay").notNull(),
+  publishedAt: integer("published_at").notNull(),
+}, (g) => [primaryKey({ columns: [g.season, g.name] }), index("arena_games_p1").on(g.season, g.p1),
+  index("arena_games_p2").on(g.season, g.p2)]);

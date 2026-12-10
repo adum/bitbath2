@@ -4,6 +4,7 @@ import { challengeApi, humanGame, participants } from "./challenges.mjs";
 import ranked from "../web/ranked-maps.js";
 import { personalRatings, rankedStandings, ratedAccounts, settleRating } from "./ratings.mjs";
 import { uploadsApi } from "./uploads.mjs";
+import { arenaApi } from "./arena.mjs";
 const finalSeq = 1000000;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const json = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
@@ -260,6 +261,7 @@ export default {
     try {
       if (path === "/api/uploads" || path.startsWith("/api/uploads/") || path.startsWith("/api/runner/"))
         return await uploadsApi(env, request, url, currentUser);
+      if (path.startsWith("/api/arena/")) return await arenaApi(env, request, url);
       if (path.startsWith("/api/v1/")) return await playerApi(env, request, url);
       if (path === "/api/account/settings") {
         const user = await currentUser(env.DB, request);

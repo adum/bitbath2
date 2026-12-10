@@ -14,13 +14,18 @@ machine that holds the arena, and every ten seconds (--every):
    and each other. The season's other guests are left as they are.
 3. Posts the guests' table (arena/<season>/guests/ratings.json) back, which
    rates the uploads on the site.
+4. Publishes the games the site's bot pages show, with their replays: the
+   season's own, and the uploads'. It sends only those the site doesn't have,
+   when it starts and after each arena run.
 
 It asks for the runner token once, the BITBATH_RUNNER_TOKEN secret the site is
 deployed with, and keeps it in ~/.bitbath/runner.json.
 """
 
 import ast
+import base64
 import getpass
+import gzip
 import json
 import os
 import re
@@ -245,7 +250,67 @@ def play(site, season, uploads, jobs):
     keep = ("bot", "rating", "interval", "games", "wins", "draws", "losses")
     updated = site.call("/api/runner/ratings", {"season": season, "rows": [{k: r[k] for k in keep} for r in rows]})
     say(f"posted the guests' table: {updated['updated']} uploads rated")
+    publish(site, season)
     return True
+
+
+# What the site takes in one request: a few hundred KB keeps each one quick for the Worker.
+PUBLISH_GAMES = 50
+PUBLISH_BYTES = 400_000
+MAX_REPLAY = 1_500_000
+
+
+def publish(site, season):
+    """Sends the site the season's games it doesn't have yet, for its bot pages:
+    the field's own (arena/<season>/games.jsonl), and the uploads' among the
+    guests' (arena/<season>/guests/games.jsonl), each replay gzipped."""
+    root = SEASONS / season
+    try:
+        have = set(site.call("/api/runner/games?season=" + season)["names"])
+        uploads = {u["guest"] for u in site.uploads("playing", "rated")}
+    except BenchmarkError as error:
+        warn(f"couldn't publish the games of {season}: {error}")
+        return
+    games = {}
+    for folder, wanted in ((root, lambda g: True), (root / "guests", lambda g: g["p1"] in uploads or g["p2"] in uploads)):
+        log = folder / "games.jsonl"
+        if not log.is_file():
+            continue
+        for line in log.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            game = json.loads(line)
+            name = Path(game["replay"]).parent.name
+            if name not in have and wanted(game):
+                games[name] = (folder, game)
+    if not games:
+        return
+    say(f"publishing {len(games)} games of {season} for the bot pages")
+    batch, size, sent = [], 0, 0
+    try:
+        for name, (folder, game) in sorted(games.items()):
+            path = folder / game["replay"]
+            if not path.is_file():
+                continue
+            replay = base64.b64encode(gzip.compress(path.read_bytes(), 6)).decode()
+            if len(replay) > MAX_REPLAY:
+                say(f"{name}: its replay is too big to publish")
+                continue
+            if batch and (len(batch) >= PUBLISH_GAMES or size + len(replay) > PUBLISH_BYTES):
+                site.call("/api/runner/games", {"season": season, "games": batch})
+                sent += len(batch)
+                batch, size = [], 0
+            batch.append({"name": name, "p1": game["p1"], "p2": game["p2"], "seed": game["seed"],
+                          "winner": game.get("winner") or 0, "round": game["round"], "reason": game["reason"],
+                          "replay": replay})
+            size += len(replay)
+        if batch:
+            site.call("/api/runner/games", {"season": season, "games": batch})
+            sent += len(batch)
+    except BenchmarkError as error:
+        warn(f"published {sent} games of {season}, then: {error}. The rest go next time")
+        return
+    say(f"published {sent} games of {season}")
 
 
 # The runner looks every few seconds, so a warning that holds is said once,
@@ -314,6 +379,7 @@ def run(args):
     held = lock()
     say(f"runner for {site.url}, playing uploads in season {season}" + ("" if args.once else f", every {args.every} s"))
     try:
+        publish(site, season)
         while True:
             try:
                 cycle(site, season, args.jobs)

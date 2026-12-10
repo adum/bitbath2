@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101413"><title>Bot | Bitbath</title>
+  <meta name="description" content="A Bitbath bot's rating, record, results against each other bot, and its tournament games with replays.">
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="home.css"><link rel="stylesheet" href="account.css"><link rel="stylesheet" href="player.css"><link rel="stylesheet" href="bot.css">
+</head>
+<body>
+<header class="site-header"><div class="site-width nav-inner">
+  <a class="brand" href="/" aria-label="Bitbath home"><img src="mark.svg" width="26" height="26" alt="">Bitbath</a>
+  <nav aria-label="Main navigation"><a href="/">Leaderboard</a><a href="humans.html">Humans</a><a href="challenges.html" data-challenges>Challenges</a><a href="mybots.html">My bots</a><a href="play.html">Play</a></nav>
+  <button type="button" data-account>Log in</button>
+</div></header>
+<main class="profile bot-page site-width">
+  <a class="back" id="back" href="/">← Leaderboard</a>
+  <div class="profile-head"><h1 id="name">Bot</h1><a class="play-map" id="play-bot" hidden>Play against it</a></div>
+  <p id="origin"></p>
+  <p id="about" hidden></p>
+  <p id="status" role="status">Loading…</p>
+  <div id="details" hidden>
+    <dl class="profile-stats">
+      <div><dt id="rating-label">Elo</dt><dd id="rating"></dd><small id="interval"></small></div>
+      <div><dt>Rank</dt><dd id="rank"></dd><small id="rank-of"></small></div>
+      <div><dt>Record <small>W–D–L</small></dt><dd id="record"></dd><small id="win-rate"></small></div>
+    </dl>
+    <section id="matchups-section" aria-labelledby="matchups-title" hidden>
+      <h2 id="matchups-title">Against each bot</h2>
+      <div id="matchups"></div>
+      <p class="note" id="matchups-note" hidden>Games against uploaded bots don't count toward the season's ratings.</p>
+    </section>
+    <section aria-labelledby="games-title">
+      <h2 id="games-title">Tournament games</h2>
+      <p class="note" id="games-note"></p>
+      <div class="game-filters" id="game-filters" hidden>
+        <label>Opponent <select id="opponent-filter"><option value="">All</option></select></label>
+        <label>Result <select id="result-filter"><option value="">All</option><option value="win">Wins</option><option value="loss">Losses</option><option value="draw">Draws</option></select></label>
+        <span id="games-count" role="status"></span>
+      </div>
+      <div id="games"></div>
+    </section>
+    <section id="people-section" aria-labelledby="people-title" hidden>
+      <h2 id="people-title">Against people</h2>
+      <p class="note" id="people-note"></p>
+      <div id="people"></div>
+    </section>
+  </div>
+</main>
+<script src="standings.js"></script><script src="islets-standings.js"></script><script src="bot-index.js"></script><script src="bot-names.js"></script>
+<script src="account.js"></script><script src="recording.js"></script><script src="bot.js"></script>
+</body></html>

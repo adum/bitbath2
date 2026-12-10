@@ -50,7 +50,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 #entry-filters input { margin: 0 2px 0 0; accent-color: var(--flame); }
 .filter-count { color: var(--soft); font-variant-numeric: tabular-nums; }
 #account-standings-status { padding-block: 6px; }
-.standings a.bot-name { text-underline-offset: 3px; overflow-wrap: anywhere; }
+.standings a.bot-name, .standings .bot-name a { text-underline-offset: 3px; overflow-wrap: anywhere; }
 .bot-owner { color: var(--soft); font: 400 .78rem/1.2 var(--sans); text-underline-offset: 3px; }
 .origin-label.type-account { border-color: #946e52; color: #ffc997; }
 .origin-label:is(.type-reference,.type-guest) { border-color: transparent; color: var(--soft); }

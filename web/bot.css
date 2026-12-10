@@ -1,0 +1,20 @@
+.bot-page .back { display: inline-block; margin-bottom: 10px; color: var(--soft); font-size: .88rem; text-underline-offset: 3px; }
+.bot-page h1 { display: flex; align-items: center; gap: 10px; }
+.bot-page h1 .bot-mark { flex: 0 0 28px; height: 28px; }
+.bot-page h1 .bot-mark svg { width: 19px; height: 19px; }
+#origin { margin: 6px 0 0; color: var(--soft); font-size: .9rem; }
+#origin a, .bot-page .human-table a { text-underline-offset: 3px; }
+#about { max-width: 65ch; margin: 10px 0 0; }
+.bot-page .note { margin: 0 0 8px; color: var(--soft); font-size: .9rem; }
+.bot-page #matchups-note { margin-top: 6px; }
+.game-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin: 0 0 8px; color: var(--soft); font-size: .88rem; }
+.game-filters select { margin-inline-start: 4px; color: inherit; background: var(--surface); border: 1px solid #58625b; border-radius: 4px; font: inherit; padding: 3px 6px; }
+.game-filters select:focus-visible { outline: 2px solid var(--flame); outline-offset: 2px; }
+.bot-page .human-table .loss { color: #f0a58e; }
+.bot-page .human-table .draw { color: var(--soft); }
+.bot-page .human-table td small { display: block; color: var(--soft); }
+.bot-page .matchups { min-width: 420px; }
+.bot-page .matchups :is(th, td):nth-child(2) { text-align: right; }
+.bot-page .arena-games :is(th, td):is(:nth-child(3), :nth-child(4), :nth-child(6)) { text-align: left; }
+.bot-page button.link { padding: 0; color: inherit; background: none; border: 0; font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.bot-page button.link:hover { color: #fff; }

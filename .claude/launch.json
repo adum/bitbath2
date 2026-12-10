@@ -8,6 +8,12 @@
       "port": 8765
     },
     {
+      "name": "site",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["site/node_modules/wrangler/bin/wrangler.js", "dev", "--config", "site/wrangler.json", "--local", "--port", "8799"],
+      "port": 8799
+    },
+    {
       "name": "serve",
       "runtimeExecutable": "target/release/bitbath",
       "runtimeArgs": ["serve", "--port", "8770"],

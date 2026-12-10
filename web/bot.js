@@ -1,0 +1,294 @@
+/* global ISLETS_STANDINGS, MICRO_STANDINGS, BitbathBotIndex, BitbathBots */
+"use strict";
+// A bot's page: where it stands on a map's leaderboard, how it does against
+// each other bot, its tournament games with their replays (site/arena.mjs),
+// and the games people played against it on the Play page.
+(() => {
+  const $ = id => document.getElementById(id);
+  const query = new URLSearchParams(location.search);
+  const id = query.get("id") || "";
+  const micro = query.get("map") === "micro";
+  const map = micro ? "micro" : "islets";
+  const board = micro ? MICRO_STANDINGS : ISLETS_STANDINGS;
+  const mapName = micro ? "Micro" : "Islets";
+  const number = new Intl.NumberFormat("en-US");
+  const pct = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 });
+  const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+  const PAGE = 40;
+  const KINDS = { entry: "LLM bot", reference: "Reference bot", guest: "Uploaded bot" };
+  const LANGUAGES = { python: "Python", rust: "Rust", "c++": "C++", javascript: "JavaScript", go: "Go" };
+  // How a game ended (SPEC §6.4), as the bot won or lost it.
+  const ENDINGS = {
+    elimination: ["Took every city", "Lost every city"],
+    cities: ["More cities at the limit", "Fewer cities at the limit"],
+    army: ["Bigger army at the limit", "Smaller army at the limit"],
+    draw: ["Even at the limit", "Even at the limit"],
+    crash: ["Opponent crashed", "Crashed"], memory: ["Opponent ran out of memory", "Ran out of memory"],
+    hang: ["Opponent too slow", "Too slow"], init: ["Opponent never ready", "Never ready"],
+  };
+  const RESULTS = { win: "Win", loss: "Loss", draw: "Draw" };
+
+  function el(tag, text, className) {
+    const node = document.createElement(tag);
+    if (text != null) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  }
+  /** A link to another bot's page, under the name the leaderboard gives it. */
+  function botLink(other, bots) {
+    const link = el("a", bots.get(other)?.name ?? BitbathBots.name(other));
+    link.href = BitbathBots.page(other, map);
+    return link;
+  }
+  const record = b => [b.wins, b.draws, b.losses].map(n => number.format(n)).join("–");
+  const winRate = b => {
+    const games = b.wins + b.draws + b.losses;
+    return games ? pct.format(b.wins / games) + " of " + number.format(games) + " games won" : "No games";
+  };
+  /** A table with these headings, in the page's scrolling wrapper. */
+  function table(headings, className) {
+    const wrap = el("div", null, "table-scroll");
+    const t = el("table", null, "human-table " + className);
+    const head = t.createTHead().insertRow();
+    for (const h of headings) head.append(el("th", h));
+    wrap.append(t);
+    return { wrap, body: t.createTBody() };
+  }
+
+  /** The season's bots on this map's leaderboard, and on Islets the uploads rated with them. */
+  async function leaderboard() {
+    const field = board.rows.map(r => ({ id: r.bot, name: BitbathBots.name(r.bot), kind: r.kind, rating: r.rating,
+      interval: r.interval, wins: r.wins, draws: r.draws, losses: r.losses }));
+    let uploads = [];
+    if (!micro) {
+      try {
+        const response = await fetch("/api/uploads/standings", { cache: "no-store" });
+        if (response.ok) uploads = (await response.json()).bots.map(u => ({ id: u.bot, name: u.name + " v" + u.version,
+          kind: "guest", owner: u.owner, ownerId: u.ownerId, version: u.version, rating: u.rating, interval: u.interval,
+          wins: u.wins, draws: u.draws, losses: u.losses }));
+      } catch { /* The season's own bots still show. */ }
+    }
+    return new Map([...field, ...uploads].map(b => [b.id, b]));
+  }
+
+  async function games(indexed) {
+    const params = new URLSearchParams({ season: board.season });
+    if (indexed?.play_page) params.set("name", indexed.name);
+    const response = await fetch("/api/arena/bots/" + encodeURIComponent(id) + "?" + params, { cache: "no-store" });
+    if (!response.ok) throw new Error("Couldn't load its games.");
+    return response.json();
+  }
+
+  function header(bot, indexed, bots) {
+    const title = bot?.name ?? indexed?.name ?? BitbathBots.name(id);
+    document.title = title + " | Bitbath";
+    $("name").replaceChildren(BitbathBots.badge(id), title);
+    $("back").href = micro ? "/?map=micro" : "/";
+    const origin = $("origin");
+    const kind = bot?.kind ?? indexed?.kind;
+    if (kind) origin.append(KINDS[kind] ?? kind);
+    if (bot?.owner) {
+      const owner = el("a", bot.owner);
+      owner.href = "player.html?id=" + encodeURIComponent(bot.ownerId);
+      origin.append(" by ", owner, ", version " + bot.version);
+    }
+    const language = indexed?.language;
+    if (language) origin.append(" · " + (LANGUAGES[language] ?? language));
+    if (indexed?.about) {
+      $("about").textContent = indexed.about;
+      $("about").hidden = false;
+    }
+    if (indexed?.play_page && indexed.maps?.includes(map)) {
+      $("play-bot").href = "play.html?" + new URLSearchParams({ bot: id, map });
+      $("play-bot").hidden = false;
+    }
+    if (!bot) return;
+    $("rating-label").textContent = mapName + " Elo";
+    $("rating").textContent = number.format(Math.round(bot.rating));
+    if (board.anchor?.bot === id && bot.kind !== "guest") $("interval").textContent = "Fixed: the scale's anchor";
+    else if (bot.interval) $("interval").textContent = "95%: " + bot.interval.map(Math.round).join("–");
+    const all = [...bots.values()];
+    const above = all.filter(b => Math.round(b.rating) > Math.round(bot.rating)).length;
+    $("rank").textContent = "#" + (above + 1);
+    $("rank-of").textContent = "of " + all.length + " bots";
+    $("record").textContent = record(bot);
+    $("win-rate").textContent = winRate(bot);
+  }
+
+  /** Each opponent's record against this bot, strongest first. */
+  function matchups(list, bots, choose) {
+    const by = new Map();
+    for (const g of list) {
+      const m = by.get(g.opponent) ?? { id: g.opponent, wins: 0, draws: 0, losses: 0 };
+      m[{ win: "wins", loss: "losses", draw: "draws" }[g.result]]++;
+      by.set(g.opponent, m);
+    }
+    const rating = other => bots.get(other)?.rating ?? -Infinity;
+    const rows = [...by.values()].sort((a, b) => rating(b.id) - rating(a.id) || a.id.localeCompare(b.id));
+    const { wrap, body } = table(["Opponent", "Elo", "W–D–L", "Won", "Games"], "matchups");
+    for (const m of rows) {
+      const row = body.insertRow();
+      const name = row.insertCell();
+      name.append(botLink(m.id, bots));
+      if (bots.get(m.id)?.kind === "guest") name.append(el("small", "uploaded"));
+      const other = bots.get(m.id);
+      row.insertCell().textContent = other ? number.format(Math.round(other.rating)) : "—";
+      row.insertCell().textContent = record(m);
+      const games = m.wins + m.draws + m.losses;
+      row.insertCell().textContent = pct.format(m.wins / games);
+      const show = el("button", number.format(games), "link");
+      show.type = "button";
+      show.title = "Show these games";
+      show.onclick = () => { choose(m.id); $("games-title").scrollIntoView({ behavior: "smooth", block: "start" }); };
+      row.insertCell().append(show);
+    }
+    $("matchups").replaceChildren(wrap);
+    $("matchups-note").hidden = !rows.some(m => bots.get(m.id)?.kind === "guest") || bots.get(id)?.kind === "guest";
+    $("matchups-section").hidden = !rows.length;
+  }
+
+  /** The games list, with its filters and a page at a time. */
+  function gameList(list, bots, season) {
+    const opponents = [...new Set(list.map(g => g.opponent))]
+      .sort((a, b) => (bots.get(b)?.rating ?? -Infinity) - (bots.get(a)?.rating ?? -Infinity) || a.localeCompare(b));
+    const order = new Map(opponents.map((other, i) => [other, i]));
+    list = [...list].sort((a, b) => order.get(a.opponent) - order.get(b.opponent) || a.seed - b.seed || a.side - b.side);
+    for (const other of opponents) {
+      const option = el("option", bots.get(other)?.name ?? BitbathBots.name(other));
+      option.value = other;
+      $("opponent-filter").append(option);
+    }
+    let shown = PAGE;
+    function show() {
+      const opponent = $("opponent-filter").value, result = $("result-filter").value;
+      const chosen = list.filter(g => (!opponent || g.opponent === opponent) && (!result || g.result === result));
+      $("games-count").textContent = number.format(chosen.length) + " game" + (chosen.length === 1 ? "" : "s");
+      const { wrap, body } = table(["Map", "Opponent", "Side", "Result", "Rounds", "How it ended", ""], "arena-games");
+      for (const g of chosen.slice(0, shown)) {
+        const row = body.insertRow();
+        const seed = row.insertCell();
+        seed.textContent = String(g.seed);
+        seed.title = mapName + " map for seed " + g.seed;
+        row.insertCell().append(botLink(g.opponent, bots));
+        const side = row.insertCell();
+        side.textContent = "P" + g.side;
+        side.title = g.side === 1 ? "Moved first" : "Moved second";
+        const result = row.insertCell();
+        result.textContent = RESULTS[g.result];
+        result.className = g.result;
+        row.insertCell().textContent = String(g.round);
+        row.insertCell().textContent = ENDINGS[g.reason]?.[g.result === "loss" ? 1 : 0] ?? g.reason;
+        const replay = el("a", "Replay");
+        replay.href = "play.html?replay=" + encodeURIComponent("/api/arena/replays/" + encodeURIComponent(season) + "/" + encodeURIComponent(g.name));
+        row.insertCell().append(replay);
+      }
+      if (!chosen.length) {
+        const cell = body.insertRow().insertCell();
+        cell.colSpan = 7;
+        cell.className = "empty-row";
+        cell.textContent = "No games match.";
+      }
+      const parts = [wrap];
+      if (chosen.length > shown) {
+        const more = el("button", "Show more", "more");
+        more.type = "button";
+        more.onclick = () => { shown += PAGE * 5; show(); };
+        parts.push(more);
+      }
+      $("games").replaceChildren(...parts);
+    }
+    $("opponent-filter").onchange = $("result-filter").onchange = () => { shown = PAGE; show(); };
+    $("game-filters").hidden = false;
+    show();
+    return other => { $("opponent-filter").value = other; $("result-filter").value = ""; shown = PAGE; show(); };
+  }
+
+  /** The games people finished against it on the Play page, as the bot saw them. */
+  function people(list, playable) {
+    $("people-section").hidden = !list.length && !playable;
+    if (!list.length) {
+      $("people-note").textContent = "No one has finished a game against it on the Play page yet.";
+      return;
+    }
+    $("people-note").textContent = "The latest games people finished against it on the Play page.";
+    const { wrap, body } = table(["Player", "Map", "Rounds", "Finished", "Result"], "people-games");
+    const flip = { win: "loss", loss: "win", draw: "draw" };
+    for (const g of list) {
+      const row = body.insertRow();
+      const player = el("a", g.player);
+      player.href = "player.html?id=" + encodeURIComponent(g.playerId);
+      row.insertCell().append(player);
+      const where = row.insertCell();
+      where.append(g.map, el("small", g.rated ? "Rated" : "Unrated"));
+      row.insertCell().textContent = String(Math.max(1, g.round));
+      row.insertCell().textContent = date.format(g.updatedAt);
+      const result = flip[g.outcome];
+      const replay = el("a", (RESULTS[result] ?? "Over") + " · Replay");
+      replay.href = "play.html?position=latest&replay=" + encodeURIComponent("/api/games/" + g.id + "/replay");
+      const cell = row.insertCell();
+      cell.className = result ?? "";
+      cell.append(replay);
+    }
+    $("people").replaceChildren(wrap);
+  }
+
+  async function load() {
+    if (!id) {
+      $("status").textContent = "No bot is named in the address.";
+      return;
+    }
+    const indexed = (typeof BitbathBotIndex === "undefined" ? [] : BitbathBotIndex.bots).find(b => b.id === id);
+    const request = games(indexed);
+    request.catch(() => {});
+    const bots = await leaderboard();
+    const bot = bots.get(id);
+    const elsewhere = (micro ? ISLETS_STANDINGS : MICRO_STANDINGS).rows.some(r => r.bot === id);
+    if (!bot && !indexed && !elsewhere) {
+      document.title = "Bot not found | Bitbath";
+      $("name").textContent = "Bot not found";
+      $("back").href = micro ? "/?map=micro" : "/";
+      $("status").textContent = "No bot called “" + id + "” is on the " + mapName + " leaderboard.";
+      return;
+    }
+    header(bot, indexed, bots);
+    if (!bot) {
+      $("status").textContent = "This bot isn't on the " + mapName + " leaderboard" +
+        (elsewhere ? ", but it is on the " + (micro ? "Islets" : "Micro") + " one." : ".");
+      if (elsewhere) {
+        const there = el("a", " See it there.");
+        there.href = BitbathBots.page(id, micro ? "islets" : "micro");
+        $("status").append(there);
+      }
+      if (!indexed) return;
+    } else {
+      $("status").hidden = true;
+    }
+    $("details").hidden = false;
+    for (const part of $("details").querySelectorAll(".profile-stats")) part.hidden = !bot;
+    let data;
+    try {
+      data = await request;
+    } catch (error) {
+      $("games-note").textContent = error.message + " Reload the page to try again.";
+      return;
+    }
+    const list = data.games.map(g => {
+      const side = g.p1 === id ? 1 : 2;
+      return { ...g, side, opponent: side === 1 ? g.p2 : g.p1,
+        result: g.winner === 0 ? "draw" : g.winner === side ? "win" : "loss" };
+    });
+    if (list.length) {
+      $("games-note").textContent = "Season " + data.season + ". Every game is a replay you can step through.";
+      matchups(list, bots, gameList(list, bots, data.season));
+    } else if (!bot) {
+      $("games-title").parentElement.hidden = true;
+    } else {
+      $("games-note").textContent = micro
+        ? "The Micro season's games weren't kept, so only its standing is here."
+        : "None of its games in " + data.season + " are on the site yet. The arena's runner sends them.";
+    }
+    people(data.people, Boolean(bot && indexed?.play_page));
+  }
+
+  load().catch(() => { $("status").textContent = "Couldn't load this bot. Try again."; });
+})();

@@ -3,7 +3,9 @@
     python -m unittest bench.test_bench
 """
 
+import base64
 import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -20,7 +22,7 @@ from unittest import mock
 import argparse
 import types
 
-from bench import arena, bwrap, cli, gpu, guests, kit, sandbox, signin, tracks
+from bench import arena, bwrap, cli, gpu, guests, kit, sandbox, signin, tracks, uploads
 from bench.arena import chosen_names, clear_seasons, other_seasons, reference_files, sealed_entries
 from bench.harnesses import (AGY_ACCOUNT_HOSTS, GOOGLE_TOKENS, Harness, activity, error_message, failure_kind,
                              load_keys, usage_records)
@@ -1066,6 +1068,63 @@ class History(unittest.TestCase):
         self.assertFalse(idle([work, quick, quick, dict(quick, contents_sha256="h2")], "h0"))
         self.assertFalse(idle([work, quick, quick, dict(quick, seconds=600)], "h0"))
         self.assertFalse(idle([work, quick, quick, dict(quick, stop="timeout")], "h0"))
+
+
+class Publishing(unittest.TestCase):
+    """The runner sends the site the games its bot pages show (bench/uploads.py: publish)."""
+
+    class Site:
+        def __init__(self, have, rated):
+            self.have, self.rated, self.sent = have, rated, []
+
+        def call(self, path, data=None):
+            if data is None:
+                self.asked = path
+                return {"names": self.have}
+            self.sent.append(data)
+            return {"added": len(data["games"])}
+
+        def uploads(self, *statuses):
+            return [{"guest": name} for name in self.rated]
+
+    def season(self, root):
+        def game(folder, p1, p2, seed, winner):
+            name = f"islets-seed{seed}-{p1}-vs-{p2}"
+            replay = folder / "games" / name / "replay.bbr"
+            replay.parent.mkdir(parents=True)
+            replay.write_bytes(f"replay of {name}\n".encode())
+            return json.dumps({"p1": p1, "p2": p2, "seed": seed, "winner": winner, "round": 30, "reason": "elimination",
+                               "replay": f"games/{name}/replay.bbr", "army": [], "cities": [], "config": "x"})
+        field, guests_dir = root / "islets-9", root / "islets-9" / "guests"
+        guests_dir.mkdir(parents=True)
+        (field / "games.jsonl").write_text("\n".join([game(field, "naval", "supply", 1001, 1),
+                                                      game(field, "supply", "naval", 1001, None)]) + "\n")
+        (guests_dir / "games.jsonl").write_text("\n".join([game(guests_dir, "otter-v1", "naval", 1001, 2),
+                                                           game(guests_dir, "mcts-local", "naval", 1001, 1)]) + "\n")
+
+    def test_sends_the_field_and_the_uploads_games_the_site_lacks(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(uploads, "SEASONS", Path(tmp)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.season(Path(tmp))
+            site = self.Site(have=["islets-seed1001-naval-vs-supply"], rated=["otter-v1"])
+            uploads.publish(site, "islets-9")
+        self.assertEqual(site.asked, "/api/runner/games?season=islets-9")
+        sent = [g for batch in site.sent for g in batch["games"]]
+        self.assertEqual(sorted(g["name"] for g in sent),
+                         ["islets-seed1001-otter-v1-vs-naval", "islets-seed1001-supply-vs-naval"])
+        self.assertTrue(all(batch["season"] == "islets-9" for batch in site.sent))
+        draw = next(g for g in sent if g["p1"] == "supply")
+        self.assertEqual((draw["winner"], draw["seed"], draw["round"], draw["reason"]), (0, 1001, 30, "elimination"))
+        self.assertEqual(gzip.decompress(base64.b64decode(draw["replay"])),
+                         b"replay of islets-seed1001-supply-vs-naval\n")
+
+    def test_sends_batches_the_worker_takes(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(uploads, "SEASONS", Path(tmp)), \
+                mock.patch.object(uploads, "PUBLISH_GAMES", 1), contextlib.redirect_stdout(io.StringIO()):
+            self.season(Path(tmp))
+            site = self.Site(have=[], rated=[])
+            uploads.publish(site, "islets-9")
+        self.assertEqual([len(batch["games"]) for batch in site.sent], [1, 1])
 
 
 if __name__ == "__main__":
