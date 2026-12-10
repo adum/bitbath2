@@ -5,6 +5,7 @@
 .my-bots a { color: inherit; text-underline-offset: 3px; }
 .my-bots code { font: .86em var(--mono); background: var(--surface); border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; overflow-wrap: anywhere; }
 .steps { padding-inline-start: 1.3rem; max-width: 70ch; line-height: 1.55; }
+.agent-prompt code { display: block; padding: 8px 10px; line-height: 1.5; user-select: all; }
 .steps li { margin-bottom: 8px; }
 
 .upload-form { display: grid; gap: 4px; max-width: 30rem; }

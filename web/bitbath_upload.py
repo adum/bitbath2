@@ -10,6 +10,14 @@ site, or makes you one, and keeps an API key in ~/.bitbath/upload.json, so
 every later upload is that one command. Each upload under a name is that
 bot's next version.
 
+Where nobody can type a password, as when a coding agent or a script runs
+it, give the account's API key instead, which the site's profile page shows:
+
+    python bitbath_upload.py bots/my_bot.py --key bb1_... --wait
+
+or set BITBATH_API_KEY. --wait follows the upload until it is rated or has
+failed, and prints why it failed.
+
 What it sends:
 - A folder: its files, without .git, build output and caches. Its bot.toml
   says how to run the bot (run = "python my_bot.py") and, if it needs one,
@@ -94,14 +102,26 @@ def call(site, path, token=None, data=None, method=None):
 def log_in(site):
     """Signs in with an email and password, or makes an account, and returns
     the account's API key and name."""
+    unattended = Problem("Not logged in, and there's no terminal to type a password in. Give --key with the "
+                         "account's API key, which its profile page on the site shows, or set BITBATH_API_KEY.")
+    if not sys.stdin.isatty():
+        raise unattended
+
+    def ask(prompt):
+        # Windows counts the null device as a terminal, so a run with no input gets this far.
+        try:
+            return input(prompt).strip()
+        except EOFError:
+            raise unattended from None
+
     print(f"Log in to {site}. If you don't have an account yet, give the email and password you want.")
-    email = input("Email: ").strip()
+    email = ask("Email: ")
     password = getpass.getpass("Password: ")
     status, answer = call(site, "/api/account/login", data={"email": email, "password": password})
     if status == 401:
-        if input("No account has that email and password. Make one? [y/N] ").strip().lower() not in ("y", "yes"):
+        if ask("No account has that email and password. Make one? [y/N] ").lower() not in ("y", "yes"):
             raise Problem("Not logged in.")
-        name = input("Your name, as the site shows it: ").strip()
+        name = ask("Your name, as the site shows it: ")
         status, answer = call(site, "/api/account/register", data={"name": name, "email": email, "password": password})
     if status not in (200, 201):
         raise Problem(answer.get("error") or f"The site answered {status}.")
@@ -272,18 +292,30 @@ def main():
     parser.add_argument("--wait", action="store_true", help="follow the upload until it is rated or fails")
     parser.add_argument("--list", action="store_true", help="list your uploads and how they did, and upload nothing")
     parser.add_argument("--login", action="store_true", help="log in again, as another account")
+    parser.add_argument("--key", help="the account's API key, which its profile page on the site shows, to run with no "
+                                      "prompts, as a coding agent does (default: BITBATH_API_KEY, or the key kept from "
+                                      "logging in)")
     args = parser.parse_args()
     config = load_config()
     site = (args.site or config.get("site") or SITE).rstrip("/")
     if not site.startswith(("https://", "http://")):
         site = "https://" + site
     config["site"] = site
-    key = credentials(config, site, again=args.login)
+    given = (args.key or os.environ.get("BITBATH_API_KEY") or "").strip()
+    if given and not given.startswith("bb1_"):
+        raise Problem("An API key starts with bb1_: copy it from your profile page on the site.")
+    key = given or credentials(config, site, again=args.login)
+
+    def again():
+        """A key after the site turned this one down: a given key is wrong, and a kept one is logged in afresh."""
+        if given:
+            raise Problem(f"{site} doesn't take that API key: copy it again from your profile page there.")
+        return credentials(config, site, again=True)
 
     if args.list or not args.bot:
         status, answer = call(site, "/api/uploads", token=key)
         if status == 401:
-            key = credentials(config, site, again=True)
+            key = again()
             status, answer = call(site, "/api/uploads", token=key)
         if status != 200:
             raise Problem(answer.get("error") or f"The site answered {status}.")
@@ -305,7 +337,7 @@ def main():
     body = {"name": name, "archive": base64.b64encode(data).decode(), "run": run, "build": args.build}
     status, answer = call(site, "/api/uploads", token=key, data=body)
     if status == 401:
-        key = credentials(config, site, again=True)
+        key = again()
         status, answer = call(site, "/api/uploads", token=key, data=body)
     if status != 201:
         raise Problem(answer.get("error") or f"The site answered {status}.")

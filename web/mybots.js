@@ -16,6 +16,9 @@
     failed: "Failed",
   };
   let version = 0, timer = null;
+  // The agent's instructions name this site, wherever the page is served from.
+  if (location.protocol.startsWith("http"))
+    $("agent-prompt").textContent = $("agent-prompt").textContent.replace(/https:\/\/[^/\s]+\//, location.origin + "/");
 
   // A zip that stores its files as they are, for a bot sent as one .py file.
   function crc32(bytes) {
