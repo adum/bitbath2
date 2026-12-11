@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fixed inspector mockup · Bitbath</title>
+<link rel="icon" href="../web/mark.svg">
+<style>
+  :root { color-scheme:light dark; }
+  body { margin:0; background:light-dark(#eff2f5,#13171b); font:14px/1.4 system-ui,sans-serif; }
+  main { max-width:1200px; margin:auto; padding:clamp(12px,4vw,56px) 16px; }
+  main > header { display:flex; flex-wrap:wrap; gap:4px 15px; align-items:baseline; justify-content:space-between; margin-bottom:12px; }
+  h1 { font-size:17px; font-weight:600; margin:0; }
+  main > header span { color:light-dark(#52616f,#b8c2cf); }
+  #bbfixed { --stage:620px; }
+  @media (max-width:520px) { main { padding:10px 4px; } main > header { padding-inline:6px; } }
+</style>
+<script src="../web/pieces.js"></script>
+</head>
+<body>
+<main>
+  <header><h1>Fixed inspector</h1><span>Interactive mockup · Islets, round 21</span></header>
+<div id="bbfixed">
+  <div class="screen">
+    <div class="mast">
+      <span class="brand"><img src="../web/mark.svg" alt="" width="22" height="22">Bitbath</span>
+      <button data-do="match" class="plain" aria-label="Islets match details">Islets ⌄</button>
+      <button data-do="score" class="plain matchup"><span>Cities</span><b class="red">You</b><strong>2 – 2</strong><b class="blue">Trident</b></button>
+      <button data-do="score" class="plain stocks"><span><b>5</b> units</span><span><b>604</b> bread</span><span><b>1,184</b> army</span></button>
+      <button data-do="help" class="plain help" aria-label="Controls and shortcuts">?</button>
+    </div>
+    <div class="map" role="group" aria-label="Islets. Select a red unit or a city."></div>
+    <div class="rail">
+      <div class="turn block">
+        <div class="between"><strong>Your turn</strong><span class="muted">Round 21 / 300</span></div>
+        <div class="commands"><button data-do="next">Next unit <kbd>N</kbd></button><button class="action" data-do="end">End turn <kbd>E</kbd></button></div>
+      </div>
+      <div class="focus block" aria-live="polite"></div>
+      <div class="pilot block">
+        <div class="between"><b>Autopilot</b><button class="plain subtle" data-do="settings" aria-label="Autopilot settings"><span class="speed">Normal</span>⚙</button></div>
+        <div class="commands"><button data-do="suggest">Suggest <kbd>H</kbd></button><button data-do="play">Play turn</button><button data-do="run">Autoplay</button></div>
+      </div>
+      <div class="log block">
+        <button data-do="orders" class="plain between"><b>This turn</b><span>1 order ›</span></button>
+        <button data-do="last" class="plain between"><b>Trident</b><span>No damage or losses ›</span></button>
+      </div>
+    </div>
+    <div class="veil" hidden><div class="popup" role="dialog" aria-modal="true" aria-label="Match options"></div></div>
+  </div>
+</div>
+<style>
+#bbfixed {
+  --paper:light-dark(#fff,#1d2127);--quiet:light-dark(#f5f7fa,#272d35);--line:light-dark(#dce1e7,#3c4551);
+  --ink:light-dark(#1f2832,#edf1f6);--mute:light-dark(#606c79,#b6c1d0);--link:light-dark(#1556ac,#92bcff);
+  --accent:light-dark(#235fc4,#2463c4);--team:light-dark(#d64541,#d14a47);--other:light-dark(#2c6ac7,#6facff);
+  --earth:light-dark(#e9e4c8,#635c46);--woods:light-dark(#a3c48b,#466247);--hills:light-dark(#d4b787,#845e3a);
+  --sea:light-dark(#8db6de,#355f87);--grain:light-dark(#ecd98b,#ae9145);--shade:light-dark(#223248,#101828);
+  --ice:light-dark(#faf9f4,#27323c);--ok:light-dark(#267349,#8cd5a5);
+  container:bbwidth / inline-size;
+  font:14px/1.38 "Segoe UI",system-ui,sans-serif;color:var(--ink);font-variant-numeric:tabular-nums;
+}
+#bbfixed * {box-sizing:border-box}
+#bbfixed .screen {display:grid;position:relative;grid-template-columns:minmax(0,1fr) 304px;grid-template-rows:auto 1fr;min-height:var(--stage,590px);background:var(--paper);border:1px solid var(--line);border-radius:10px;overflow:clip}
+#bbfixed [hidden]{display:none!important}
+#bbfixed b,#bbfixed strong {font-weight:600}
+#bbfixed strong {font-size:16px;letter-spacing:-.25px}
+#bbfixed .muted,#bbfixed .subtle,#bbfixed .log span {font-size:13px;color:var(--mute)}
+#bbfixed button,#bbfixed select {font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);padding:5px 9px;min-height:32px;border-radius:6px;cursor:pointer}
+#bbfixed button {display:inline-flex;justify-content:center;align-items:center;gap:6px;font-weight:500;white-space:nowrap}
+#bbfixed button.plain {padding:2px 0;background:none;border:0}
+#bbfixed button:hover {background:var(--quiet);border-color:var(--mute)}
+#bbfixed button.plain:hover {color:var(--link)}
+#bbfixed button.action {background:var(--accent);color:white;border-color:var(--accent);font-weight:600}
+#bbfixed button.action:hover {filter:brightness(1.09)}
+#bbfixed .between,#bbfixed .row,#bbfixed .log span,#bbfixed .brand {display:flex;align-items:center;gap:8px}
+#bbfixed .between {justify-content:space-between;width:100%}
+#bbfixed .mast {grid-column:1/-1;display:flex;gap:20px;align-items:center;padding:7px 15px;border-bottom:1px solid var(--line)}
+#bbfixed .brand {font-weight:650;font-size:16px;letter-spacing:-.45px;color:var(--ink)}
+#bbfixed .matchup,#bbfixed .stocks {font-size:13px;color:var(--mute);gap:12px}
+#bbfixed .matchup b,#bbfixed .stocks b,#bbfixed .matchup strong {color:var(--ink)}
+#bbfixed .stocks {margin-left:auto;gap:16px}
+#bbfixed .stocks b {font-size:15px}
+#bbfixed .red:before,#bbfixed .blue:before {content:"";display:inline-block;width:8px;height:8px;margin-right:5px;background:var(--team);border-radius:50%;vertical-align:1px}
+#bbfixed .blue:before {background:var(--other)}
+#bbfixed button.help {font-weight:650;font-size:14px;border:1px solid var(--line);border-radius:50%;width:25px;min-height:25px;color:var(--mute)}
+#bbfixed .rail {border-left:1px solid var(--line);display:flex;flex-direction:column}
+#bbfixed .block {padding:12px 15px}
+#bbfixed .block+.block {border-top:1px solid var(--line)}
+#bbfixed .turn {padding-block:13px}
+#bbfixed .commands {display:flex;gap:7px;margin-top:9px}
+#bbfixed .commands button {flex:1;padding-inline:5px}
+#bbfixed kbd {font:500 11px/16px "Segoe UI",system-ui,sans-serif;color:inherit;background:color-mix(in srgb,currentColor 10%,transparent);border:0;border-radius:3px;min-width:16px}
+#bbfixed .focus {flex:1;display:flex;flex-direction:column;gap:10px;min-height:320px}
+#bbfixed .builds {display:grid;grid-template-columns:repeat(3,1fr);gap:5px}
+#bbfixed .builds button {display:grid;gap:0;padding:4px;font-size:13px}
+#bbfixed .focus .link,#bbfixed .popup .link {font-size:13px;color:var(--link);min-height:24px}
+#bbfixed .intro {display:flex;align-items:center;gap:6px}
+#bbfixed .intro .link {margin-left:auto}
+#bbfixed .metrics {display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:0 0 3px}
+#bbfixed .metrics span {font-size:12px;color:var(--mute)}
+#bbfixed .metrics b {display:block;font-size:17px;color:var(--ink)}
+#bbfixed .part {border-top:1px solid var(--line);padding-top:9px;display:grid;gap:5px}
+#bbfixed .minor {font-size:13px;font-weight:500}
+#bbfixed .part .muted {line-height:1.45}
+#bbfixed .pilot {padding-block:6px 13px}
+#bbfixed .pilot .commands {margin-top:4px;gap:5px}
+#bbfixed .pilot .commands button {font-size:13px}
+#bbfixed .log {padding-block:6px}
+#bbfixed .log button {font-size:13px;min-height:31px}
+#bbfixed .log span {gap:4px;font-weight:400}
+#bbfixed .list {display:grid}
+#bbfixed .list .item {padding-block:5px;font-size:13px;border-radius:0;min-height:37px}
+#bbfixed .list .item+.item {border-top:1px solid var(--line)}
+#bbfixed .list .ok {color:var(--ok)}
+#bbfixed .pic {display:inline-grid;place-items:center;flex:none;width:var(--dia,24px);height:var(--dia,24px);border-radius:50%;background:var(--team);color:white;position:relative}
+#bbfixed .pic canvas {display:block;width:100%!important;height:100%!important}
+#bbfixed .map {position:relative;isolation:isolate;overflow:clip;min-width:0;background:var(--ice)}
+#bbfixed .hex,#bbfixed .piece {position:absolute;transform:translate(-50%,-50%);display:grid;place-items:center}
+#bbfixed .hex {width:calc(var(--cell) - 1.4px);height:calc(var(--cell)*1.1547 - 1.6px);clip-path:polygon(50% 0,100% 25%,100% 75%,50% 100%,0 75%,0 25%);background:var(--ground,var(--earth));color:color-mix(in srgb,var(--shade) 25%,transparent)}
+#bbfixed .hex.o {--ground:var(--sea)}
+#bbfixed .hex.o:after {content:"∿";font:500 calc(var(--cell)*.43)/1 Georgia,serif;transform:scale(1.37,.73)}
+#bbfixed .hex.t {--ground:var(--woods)}
+#bbfixed .hex.t:after {content:"";width:14%;aspect-ratio:1;border-radius:50%;background:currentColor;box-shadow:calc(var(--cell)*.15) calc(var(--cell)*.13) currentColor,calc(var(--cell)*.2) calc(var(--cell)*-.1) currentColor;transform:translate(-65%,-15%)}
+#bbfixed .hex.h {--ground:var(--hills)}
+#bbfixed .hex.h:after {content:"";width:38%;height:33%;border:calc(var(--cell)*.046) solid transparent;border-top-color:currentColor;border-radius:50%;transform:translateY(32%)}
+#bbfixed .hex.w {--ground:var(--grain);color:#85672d}
+#bbfixed .hex.w .symbol {font-size:calc(var(--cell)*.3);font-style:normal}
+#bbfixed .hex.fog {background:color-mix(in srgb,var(--ground,var(--earth)) 62%,var(--shade));width:calc(var(--cell) - .3px);height:calc(var(--cell)*1.1547 - .38px)}
+#bbfixed .hex.city {background:var(--team)}
+#bbfixed .hex.city:after {position:absolute;inset:7%;background:var(--earth);clip-path:inherit;content:""}
+#bbfixed .piece {width:var(--cell);height:var(--cell);padding:0;min-height:0;gap:0;background:none;border:0;border-radius:50%;--dia:calc(var(--cell)*.62)}
+#bbfixed .piece:hover {background:none;filter:brightness(1.1)}
+#bbfixed .piece:focus-visible {z-index:4}
+#bbfixed .piece .pic {box-shadow:0 0 0 2px #733e2d,0 2px 4px #10223640}
+#bbfixed .piece .pic:after {content:"";position:absolute;width:93%;height:9%;background:#47ae57;bottom:-12%;border-radius:1px}
+#bbfixed .piece.active .pic {box-shadow:0 0 0 2px #ffffea,0 0 0 5px #262732}
+#bbfixed .piece.active .house {border-radius:4px;box-shadow:0 0 0 3px #222b34}
+#bbfixed .piece .pair {display:flex;--dia:calc(var(--cell)*.4);gap:2px}
+#bbfixed .piece .house {position:absolute;top:6%;color:var(--team);width:24%;height:24%}
+#bbfixed .house .symbol {display:block;font-size:calc(var(--cell)*.32);line-height:.8;font-weight:700}
+#bbfixed .piece .stock {position:absolute;bottom:-6%;font-size:clamp(11px,calc(var(--cell)*.19),16px);background:#4d3432;color:white;line-height:1.15;border-radius:3px;padding:0 3px}
+#bbfixed .piece .plus,#bbfixed .piece .task {position:absolute;top:9%;right:5%;font-size:clamp(11px,calc(var(--cell)*.16),16px);border-radius:50%;min-width:15px;width:21%;aspect-ratio:1;display:grid;place-items:center;line-height:1;background:#ffcd50;color:#47330a}
+#bbfixed .piece .task {top:15%;right:9%;background:#81469f;color:white}
+#bbfixed .veil {position:absolute;inset:0;display:grid;place-items:center;background:#131f3238;z-index:10}
+#bbfixed .popup {background:var(--paper);box-shadow:0 12px 36px #13223b33;width:min(320px,calc(100% - 26px));border-radius:10px;padding:14px 16px;display:grid;gap:12px}
+#bbfixed .popup label {display:grid;gap:4px;font-size:13px;font-weight:500}
+#bbfixed .popup select {width:100%;font-weight:400}
+#bbfixed .close {width:30px;font-size:19px;line-height:1;color:var(--mute)}
+@container bbwidth (max-width:830px) {
+  #bbfixed .mast {gap:12px;padding-inline:11px}
+  #bbfixed .matchup,#bbfixed .stocks {gap:8px}
+  #bbfixed .brand {font-size:0;gap:0}
+  #bbfixed .screen {grid-template-columns:minmax(0,1fr) 286px}
+}
+@container bbwidth (max-width:660px) {
+  #bbfixed .screen {display:flex;flex-direction:column;min-height:0}
+  #bbfixed .mast {flex-wrap:wrap;gap:1px 9px;padding:5px 10px;justify-content:space-between}
+  #bbfixed .matchup {gap:6px}
+  #bbfixed .matchup span {display:none}
+  #bbfixed .stocks {order:1;margin:0;width:100%;justify-content:space-between}
+  #bbfixed .rail {border:0;border-top:1px solid var(--line)}
+  #bbfixed .map {height:clamp(204px,60cqw,290px)}
+  #bbfixed .focus {min-height:312px}
+  #bbfixed .turn,#bbfixed .focus {padding-block:10px}
+}
+@media (pointer:coarse) {
+  #bbfixed .focus {min-height:354px}
+  #bbfixed button:not(.piece),#bbfixed .focus .link,#bbfixed .list .item,#bbfixed .log button {min-height:44px}
+  #bbfixed select {font-size:16px}
+}
+</style>
+<script>
+(() => {
+  const root = document.getElementById('bbfixed');
+  const get = selector => root.querySelector(selector);
+  const map = get('.map'), focus = get('.focus'), popup = get('.popup'), veil = get('.veil');
+  const units = [
+    ['Wagon 20','wagon','truck',2,5,0,58],
+    ['Scout','scout','eye',7,1,6,51],
+    ['Archer','archer','bow-arrow',5,2,3,45],
+    ['Infantry 1','infantry','sword',6,3,3,60],
+    ['Infantry 2','infantry','sword',6,3,3,60],
+    ['City 0','city','house',2,1,492],
+    ['City 1','city','house',6,3,112]
+  ];
+  const types={wagon:'W',scout:'S',archer:'A',infantry:'I',city:'C'};
+  const symbols = {'chevron-down':'⌄', 'chevron-right':'›', 'arrow-right':'→', 'repeat-2':'↻', house:'⌂', wheat:'🌾'};
+  const icon = key => '<span class="symbol" aria-hidden="true">'+(symbols[key] || '')+'</span>';
+  const btn = (action,label,style='plain link') => '<button type="button" data-do="'+action+'" class="'+style+'">'+label+'</button>';
+  const cell = text => text.startsWith('<') ? text : '<span>'+text+'</span>';
+  const pair = (a,b) => '<div class="between">'+cell(a)+cell(b)+'</div>';
+  const builds = [['Infantry',100],['Scout',80],['Wagon',100],['Pikeman',125],['Cavalry',150],['Archer',200]];
+  const sub = text => '<span class="muted">'+text+'</span>';
+  const token = i => '<span class="pic" data-unit="'+i+'" aria-hidden="true">'+icon(units[i][2])+'</span>';
+  const metric = (n,label) => '<span><b>'+n+'</b>'+label+'</span>';
+  const settings = (key,title,options,value) => '<label>'+title+'<select name="'+key+'">'+options.map((opt,n)=>'<option value="'+n+'"'+(n===value?' selected':'')+'>'+opt+'</option>').join('')+'</select></label>';
+  const speeds=['Slow','Normal','Fast'];
+  let selected=0, source=0, destination=0, speed=1, timing=0, lastFocus;
+  function decorate(){
+    for (const pic of root.querySelectorAll('.pic:has(.symbol)')) {
+      const name=units[Number(pic.dataset.unit)][1];
+      if (name!=='city') pic.replaceChildren(BitbathPieces.icon({code:types[name],name},'#d64541',Math.round(pic.getBoundingClientRect().width),'symbols'));
+    }
+  }
+  function draw(){
+    const w=map.clientWidth,h=map.clientHeight;
+    if (!w || !h) return;
+    const size=Math.min(w/9.3,h/6.88,114), step=size*Math.sqrt(3)/2;
+    map.style.setProperty('--cell',size+'px');
+    const offset=Math.max(.62*size,h/2-3*step);
+    const point=(x,y)=>'left:'+((x+(y%2===0?.5:0)+.83)*size)+'px;top:'+(offset+y*step)+'px';
+    // The visible part of the home island in the sample position.
+    const terrain=['phhhhtpppo','pphhtpppp','pppttttpp','ppppttpp','pppppttpp','pppptppooooooh','ppwphhtoooohhpph','pppphpoooophwppp','hppoooooooppwpppt','hpoooooooohppptp','ooooooooooohppp'];
+    const sight=[9,10,10,9,9,8,7,4,3,1,1];
+    let html='';
+    for(let y=-Math.ceil(offset/step);y<h/step+1;y++) for(let x=-2;x<w/size+1;x++) {
+      const t=x<0&&y<6?'p':terrain[y+1]?.[x]||'o';
+      const base=(x===2&&y===1)||(x===6&&y===3);
+      const fog=x>=(sight[y+1]||0)||(x<0&&y>2);
+      html+='<div aria-hidden="true" class="hex '+(base?'city':t)+(fog?' fog':'')+'" style="'+point(x,y)+'">'+(t==='w'?icon('wheat'):'')+'</div>';
+    }
+    for(const i of [5,6,0,1,2]){
+      const [name,,,x,y,n]=units[i];
+      const town='<span class="house">'+icon('house')+'</span><b class="plus">+</b><b class="stock">'+n+'</b>';
+      const troops=i===6?'<span class="pair">'+token(3)+token(4)+'</span>':'';
+      const piece=i>=5?town+troops:token(i)+(i===0?'<b class="task">G</b>':'');
+      html+='<button class="piece" style="'+point(x,y)+'" data-do="pick'+i+'" aria-label="'+name+(i===6?' and two infantry':'')+'">'+piece+'</button>';
+    }
+    map.innerHTML=html;
+    highlight();
+    decorate();
+  }
+  function highlight(){
+    const target=selected===3||selected===4?6:selected;
+    for(const el of map.querySelectorAll('button')){
+      const active=el.dataset.do==='pick'+target;
+      el.classList.toggle('active',active);
+      el.setAttribute('aria-pressed',String(active));
+    }
+  }
+  function roster(ids){
+    return '<div class="list">'+ids.map(i=>{
+      const label=i===0?'Gathering':i>4?units[i][5]+' bread':units[i][5]+' MP';
+      return btn('pick'+i,'<span class="row">'+token(i)+units[i][0]+'</span><span class="row muted '+(i>0&&i<5?'ok':'')+'">'+label+icon('chevron-right')+'</span>','plain between item');
+    }).join('')+'</div>';
+  }
+  function render(){
+    const i=selected;
+    let html;
+    if(i<0) {
+      html=pair('<b>Units</b>',sub('4 ready · 1 on a task'))+roster([1,2,3,4,0]);
+    } else {
+      const [name,,,,,mp,rations]=units[i];
+      html='<div class="intro">'+token(i)+'<strong>'+name+'</strong>'+btn('all','All units')+'</div>';
+      if(i===0){
+        const auto=!source&&!destination?'Auto':source&&destination?'Fixed':source?'Auto city':'Auto site';
+        html+='<div class="metrics">'+metric(100,'HP')+metric(rations,'Rations')+metric(180,'Wheat')+'</div>';
+        html+='<div class="part">'+pair('<b class="row">'+icon('repeat-2')+' Gather wheat</b>',btn('route','Edit'))+pair('<span class="row">Site 0 '+icon('arrow-right')+' City '+(destination===2?1:0)+'</span>',sub(auto))+'</div>';
+        html+='<div class="part">'+pair('<b>Site 0</b>',sub('0 / 850 wheat'))+pair(sub('Neutral · (−1, 6)'),sub('+30 per round'))+'</div>';
+        html+=sub('0 MP · Movement finished');
+      } else if(i<5){
+        html+='<div class="metrics">'+metric(100,'HP')+metric(rations,'Rations')+metric(mp,'Movement')+'</div>';
+        html+='<div class="part">'+pair('<b>'+(i===1?'Plains':i===2?'Forest':'City 1')+'</b>',sub('Ready'))+sub(i===1?'Reveals terrain and units beyond your front line.':i===2?'Ranged attack. No enemy in sight.':'Captures automatically if eligible at turn end.')+'</div>';
+        if(i>2)html+='<div class="part">'+pair('<b>Also here</b>',btn('pick6','City 1'))+roster([i===3?4:3])+'</div>';
+      } else {
+        html+='<div class="metrics">'+metric(mp,'Bread')+metric(i===6?2:0,'Units')+metric(1,'Build left')+'</div>';
+        html+='<div class="part">'+pair('<b>Garrison</b>',sub('Your city'))+(i===6?roster([3,4]):sub('No units stationed here.'))+'</div>';
+        const options=builds.map(([label,cost],index)=>cost>mp?'':btn('build'+index,label+sub(cost),'')).join('');
+        html+='<div class="part">'+pair('<b>Build</b>',sub('Cost in bread'))+'<div class="builds">'+options+'</div></div>';
+      }
+    }
+    focus.innerHTML=html;
+    highlight();
+    decorate();
+  }
+  function close(){
+    veil.hidden=true;
+    popup.replaceChildren();
+    if(lastFocus?.isConnected)lastFocus.focus({preventScroll:true});
+  }
+  function show(title,html){
+    if(veil.hidden)lastFocus=document.activeElement;
+    veil.hidden=false;
+    popup.setAttribute('aria-label',title);
+    popup.innerHTML=pair('<strong>'+title+'</strong>','<button type="button" data-do="close" class="close plain" aria-label="Close">×</button>')+html;
+    decorate();
+    popup.querySelector('button').focus({preventScroll:true});
+  }
+  function handle(action){
+    if(action==='close')return close();
+    if(action.startsWith('pick')||action==='all'||action==='next'){
+      if(!veil.hidden)close();
+      selected=action==='all'?-1:action==='next'?(selected>=1&&selected<4?selected+1:1):Number(action.slice(4));
+      render();return;
+    }
+    if(action.startsWith('build')){
+      const [unit,cost]=builds[Number(action.slice(5))];
+      const city=units[selected];
+      show('Build '+unit+'?',pair(city[0],city[5]+' bread')+pair('Cost',cost+' bread')+pair('Remaining',(city[5]-cost)+' bread')+btn('done','Build','action'));
+      return;
+    }
+    const value=key=>Number(popup.querySelector('[name="'+key+'"]').value);
+    switch(action){
+      case 'route':show('Gather wheat',settings('from','From',['Auto · nearest site','Site 0'],source)+settings('to','To',['Auto · nearest city to sites','City 0','City 1'],destination)+btn('saveRoute','Save route','action'));break;
+      case 'saveRoute':source=value('from');destination=value('to');close();render();break;
+      case 'match':show('Islets',pair('Players','You vs Trident')+pair('Map','24 × 18')+pair('Seed','993000')+pair('Round','21 / 300'));break;
+      case 'score':show('Match details',pair('<b class="red">You</b>','2 cities · 5 units')+sub('2 infantry, 1 archer, 1 scout and 1 wagon.')+pair('<b class="blue">Trident</b>','2 cities')+sub('No enemy units in sight.'));break;
+      case 'settings':show('Autopilot',settings('speed','Speed',speeds,speed)+settings('timing','Run tasks',['At turn start','At turn end'],timing)+btn('saveSettings','Done','action'));break;
+      case 'saveSettings':speed=value('speed');timing=value('timing');get('.speed').textContent=speeds[speed];close();break;
+      case 'orders':show('Your turn · 1 order','Wagon 20 loaded 180 wheat at Site 0.'+btn('pick0','Select wagon',''));break;
+      case 'last':show('Trident’s last turn',pair('Attacks','0')+pair('Damage','0')+pair('Units lost','0')+pair('Cities lost','0'));break;
+      case 'help':show('Controls',pair('Next unit','N')+pair('Unit roster','Esc')+pair('Suggest','H')+pair('End turn','E')+sub('Select a unit or city on the map to inspect it.'));break;
+      case 'end':show('End turn?',sub('4 units can still act. Wagon 20 will continue its task.')+btn('all','Review units','')+btn('done','End turn','action'));break;
+      case 'suggest':show('Suggested orders',pair('Scout','Move to the coast')+pair('Archer','Move to City 1')+pair('Infantry 1 & 2','Hold position')+btn('close','Dismiss','')+btn('done','Accept','action'));break;
+      case 'play':show('Play turn?',sub('Autopilot gives the remaining orders and ends your turn.')+btn('done','Play turn','action'));break;
+      case 'run':show('Autoplay',pair('Speed',speeds[speed])+sub('Autopilot plays each turn until paused.')+btn('close','Pause','action'));break;
+      case 'done':show('Turn preview',sub('This sample position is independent of your game.')+btn('close','Return to round 21','action'));break;
+    }
+  }
+  root.addEventListener('click',e=>{
+    const button=e.target.closest('[data-do]');
+    if(button)handle(button.dataset.do);
+    else if(e.target===veil)close();
+    else if(map.contains(e.target))handle('all');
+  });
+  document.addEventListener('keydown',e=>{
+    if(e.ctrlKey||e.metaKey||e.altKey)return;
+    if(!veil.hidden){
+      if(e.key==='Escape')close();
+      if(e.key==='Tab'){
+        const elements=popup.querySelectorAll('button,select');
+        const first=elements[0],last=elements[elements.length-1];
+        if(e.target===(e.shiftKey?first:last)){e.preventDefault();(e.shiftKey?last:first).focus()}
+      }
+      return;
+    }
+    const action=({escape:'all',n:'next',e:'end',h:'suggest','?':'help'})[e.key.toLowerCase()];
+    if(action){e.preventDefault();handle(action)}
+  });
+  render();draw();new ResizeObserver(draw).observe(map);
+})();
+</script>
+</main>
+</body>
+</html>
