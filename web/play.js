@@ -2342,7 +2342,7 @@
       } catch (e) {
         // A page opened as a file may not change its address.
       }
-      return openDialog();
+      return openNewGame();
     }
     await GameRecording.drain(id);
     const response = await fetch("/api/games/" + encodeURIComponent(id) + "/resume", {
@@ -2529,7 +2529,7 @@
     await new Promise(() => {});
   }
 
-  // The new game dialog.
+  // New game: a page in the board's place, for picking a map, an opponent and a side.
 
   /**
    * The bots to play against: the ones built into the page, then the ones
@@ -2556,19 +2556,29 @@
   /** The languages bots are written in, as the bot index spells them, in words. @type {Record<string, string>} */
   const LANGUAGES = { python: "Python", "c++": "C++", rust: "Rust", javascript: "JavaScript", typescript: "TypeScript", go: "Go", java: "Java", c: "C" };
 
-  /** What sort of bot one is, for the opponent list: "Reference bot · Python", say, or "LLM entry · C++". @param {any} kind */
+  /** What sort of bot one is: "Reference bot", "LLM entry", "Guest" or "Sample bot". @param {any} kind */
+  function botSort(kind) {
+    return kind.guest || kind.hostKind === "guest" ? "Guest" : { reference: "Reference bot", sample: "Sample bot", entry: "LLM entry" }[/** @type {string} */ (kind.kind)] || "";
+  }
+
+  /** The language a bot is written in, if it's known. @param {any} kind */
+  function botLanguage(kind) {
+    return kind.language ? LANGUAGES[kind.language] || V.capitalize(kind.language) : "";
+  }
+
+  /** What sort of bot one is, and where it runs: "Reference bot · Python", say, or "LLM entry · C++ · on the arena's PC". @param {any} kind */
   function botType(kind) {
-    const sort = kind.guest || kind.hostKind === "guest" ? "Guest" : { reference: "Reference bot", sample: "Sample bot", entry: "LLM entry" }[/** @type {string} */ (kind.kind)];
-    const language = kind.language ? LANGUAGES[kind.language] || V.capitalize(kind.language) : "";
+    const sort = botSort(kind);
     const disk = kind.id.startsWith("disk:") ? (sort ? "on disk" : "On disk") : "";
     const hosted = kind.hosted ? (sort ? "on the arena's PC" : "On the arena's PC") : "";
-    return [sort, language, disk, hosted].filter(Boolean).join(" · ");
+    return [sort, botLanguage(kind), disk, hosted].filter(Boolean).join(" · ");
   }
 
   /**
-   * A row of the opponent list: a radio button, hidden, with the bot's name,
-   * what sort of bot it is, and its rating on the map picked, which
-   * offerOpponents() fills in.
+   * A row of the opponents' table: a radio button, hidden, with the bot's
+   * name, what sort of bot it is, its language, and its rating on the map
+   * picked, which offerOpponents() fills in. Where it runs is the heading of
+   * its group.
    * @param {any} kind
    */
   function opponentRow(kind) {
@@ -2584,12 +2594,13 @@
       anchor.title = "Knows the rules with ships and food";
       name.append(anchor);
     }
-    row.append(input, name, el("span", "", "opp-rating"), el("span", botType(kind), "opp-type"));
+    row.title = botType(kind);
+    row.append(input, name, el("span", botSort(kind), "opp-type"), el("span", botLanguage(kind), "opp-lang"), el("span", "", "opp-rating"));
     $("opponent").append(row);
   }
   for (const kind of opponents) opponentRow(kind);
 
-  /** The id of the opponent picked in the dialog, or "" if none is. */
+  /** The id of the opponent picked on New game, or "" if none is. */
   function pickedOpponent() {
     const input = /** @type {HTMLInputElement | null} */ ($("opponent").querySelector("input:checked"));
     return input ? input.value : "";
@@ -2601,13 +2612,22 @@
   }
 
   /** Scrolls the opponent list, and only it, to show the one picked. */
+  /** On a phone, where the maps are in a row that scrolls, brings the one picked into view. */
+  function showPickedMap() {
+    const list = $("map-size");
+    const card = /** @type {HTMLElement | null} */ (list.querySelector(".map-card:has(input:checked)"));
+    if (!card || list.scrollWidth <= list.clientWidth) return;
+    const [inner, outer] = [card.getBoundingClientRect(), list.getBoundingClientRect()];
+    if (inner.left < outer.left || inner.right > outer.right) list.scrollLeft += inner.left - outer.left - (outer.width - inner.width) / 2;
+  }
+
   function showPickedOpponent() {
     const list = $("opponent");
     const row = /** @type {HTMLElement | null} */ (list.querySelector(".opp-row:has(input:checked)"));
     if (!row || !list.clientHeight) return;
+    // Out of view, it goes to the middle, clear of the list's heading and in sight on a phone.
     const top = row.offsetTop - list.offsetTop;
-    if (top < list.scrollTop) list.scrollTop = top - 2;
-    else if (top + row.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = top + row.offsetHeight - list.clientHeight + 2;
+    if (top < list.scrollTop || top + row.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = top - (list.clientHeight - row.offsetHeight) / 2;
   }
 
   /** A map's size in hexes, from its config: the default game's 40 × 30 unless it says otherwise. @param {any} map */
@@ -2638,7 +2658,7 @@
     $("map-size").append(card);
   }
 
-  /** The map picked in the dialog. */
+  /** The map picked on New game. */
   function pickedMap() {
     const input = /** @type {HTMLInputElement | null} */ ($("map-size").querySelector("input:checked"));
     return MAPS.find((m) => input && m.id === input.value) || MAPS[0];
@@ -2673,7 +2693,7 @@
   }
 
   /**
-   * The ladder of ratings (bots/ratings.json) that the dialog shows for a
+   * The ladder of ratings (bots/ratings.json) that New game shows for a
    * map, with the map it was played on: the map's own, or else the one of
    * the same rules whose map is nearest its size.
    * @param {any} map @returns {{ladder: any, map: any} | null}
@@ -2756,8 +2776,18 @@
     $("map-about").textContent = map.about;
     describeRating();
     const naval = knowsNaval(kind) ? NAVAL + " Knows the rules with ships and food." : "";
-    $("opponent-about").textContent = [kind.about, naval, rating(kind, map)[1]].filter(Boolean).join(" ");
+    const [number, said] = rating(kind, map);
+    $("picked-name").replaceChildren(el("span", kind.name), el("span", number, "picked-rating"));
+    $("picked-type").textContent = botType(kind);
+    $("opponent-about").textContent = [kind.about, naval, said].filter(Boolean).join(" ");
   }
+
+  /** The headings of the opponents' groups, by where they run. */
+  const GROUPS = [
+    ["In this page", "They play in your browser."],
+    ["On disk", "bitbath serve runs them."],
+    ["On the arena's PC", "Each of their turns takes a few seconds, and they play only while that PC is on."],
+  ];
 
   /**
    * Lists the opponents that can play the map picked, each with its rating
@@ -2792,6 +2822,19 @@
     // Two without a rating compare as NaN, which falls through to their places in the list.
     order.sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[3] - b[3]);
     for (const [row] of order) list.append(row);
+    // Where they run, as a heading over each group, when there's more than one.
+    for (const heading of Array.from(list.querySelectorAll(".opp-group"))) heading.remove();
+    const shown = order.filter(([row]) => !row.hidden);
+    const groups = new Set(shown.map((o) => o[1]));
+    if (groups.size > 1) {
+      for (const group of groups) {
+        const [title, note] = GROUPS[group];
+        const heading = el("div", title, "opp-group");
+        heading.setAttribute("role", "presentation");
+        if (note) heading.append(" ", el("small", note));
+        /** @type {HTMLElement} */ (shown.find((o) => o[1] === group)?.[0]).before(heading);
+      }
+    }
     // On a map with ships and food, every bot listed knows them: the anchors go.
     list.classList.toggle("strategic", map.rules === "strategic");
     pickOpponent(fits(previous) ? previous : defaultOpponent(map).id);
@@ -2975,14 +3018,14 @@
   }
   $("redo-button").addEventListener("click", redo);
 
-  // Starting a game drops the one being played, so the dialog says so.
-  const abandonNote = el("div", "You can resume this game later from Your games.", "wide");
+  // Starting a game drops the one being played, so New game says so.
+  const abandonNote = el("div", "You can resume this game later from Your games.");
   abandonNote.id = "new-game-abandon";
   abandonNote.setAttribute("role", "status");
   $("start").before(abandonNote);
 
   /**
-   * The seed of a new game's map when none is typed. The dialog picks it as
+   * The seed of a new game's map when none is typed. New game picks it as
    * it opens, so that the maps it draws are the ones the game is played on.
    */
   let pickedSeed = 0;
@@ -3029,24 +3072,55 @@
     typing = setTimeout(drawPreviews, 200);
   });
 
-  function openDialog() {
+  /** The page's title while New game is closed, for when it closes again. */
+  let titleBefore = document.title;
+
+  /** Whether New game is open. */
+  function choosing() {
+    return !$("new-game").hidden;
+  }
+
+  /** Opens New game, in place of the board. */
+  function openNewGame() {
     updateStart();
     describeRating();
     if (PlayerAccount.session) PlayerAccount.refresh().then(describeRating).catch(() => {});
     $("new-game-error").textContent = "";
     // A new game gets a new map, unless a seed is typed again. It's picked
-    // now, so that the dialog can draw it.
+    // now, so that New game can draw it.
     $("seed").value = "";
     pickedSeed = Math.floor(Math.random() * 1e6);
     $("seed").placeholder = String(pickedSeed);
     abandonNote.textContent = PlayerAccount.local ? "Starting a new game ends the one you are playing. It can't be resumed." : "You can resume this game later from Your games.";
     abandonNote.hidden = !(current && !current.over && !current.closed);
-    $("new-game").showModal();
+    if (!choosing()) titleBefore = document.title;
+    $("new-game").hidden = false;
+    $("arena").classList.add("choosing");
+    document.title = "New game | Bitbath";
+    $("new-game").scrollTop = 0;
+    $("new-game-title").focus({ preventScroll: true });
     drawPreviews();
+    showPickedMap();
     showPickedOpponent();
   }
 
-  $("new-game-button").onclick = $("play-button").onclick = $("play-again").onclick = openDialog;
+  /** Closes New game, and shows the board again. */
+  function closeNewGame() {
+    if (!choosing()) return;
+    $("new-game").hidden = true;
+    $("arena").classList.remove("choosing");
+    if (document.title === "New game | Bitbath") document.title = titleBefore;
+    $("arena").focus({ preventScroll: true });
+  }
+
+  $("new-game-button").onclick = $("play-button").onclick = $("play-again").onclick = openNewGame;
+  $("new-game-close").onclick = closeNewGame;
+  // A replay opened from the header takes the board, so it's shown.
+  $("file").addEventListener("change", closeNewGame);
+  $("new-game").addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
+    // Esc closes it, unless a menu is open to close first.
+    if (e.key === "Escape" && !e.defaultPrevented && !(/** @type {HTMLElement} */ (e.target)).matches("select")) closeNewGame();
+  });
   function updateStart() {
     if (!$("start").disabled) $("start").textContent = PlayerAccount.session ? "Start" : "Log in to play";
   }
@@ -3062,7 +3136,7 @@
   window.addEventListener("bitbath-rating-saved", event => {
     const { id, before, after } = /** @type {CustomEvent} */ (event).detail;
     if (current?.recording?.id === id) $("rating-result").textContent = current.recording.map + " Elo " + before + " → " + after;
-    if ($("new-game").open) PlayerAccount.refresh().then(describeRating).catch(() => {});
+    if (choosing()) PlayerAccount.refresh().then(describeRating).catch(() => {});
   });
   window.addEventListener("bitbath-game-superseded", event => {
     const record = event.detail;
@@ -3086,10 +3160,7 @@
       $("recording-status").textContent = error.message || "Could not resume the game.";
       $("error").textContent = $("recording-status").textContent;
     }).finally(() => { $("new-game-button").disabled = $("play-button").disabled = false; });
-  } else if (!query.has("replay")) openDialog();
-  $("new-game").addEventListener("click", (/** @type {MouseEvent} */ e) => {
-    if (e.target === $("new-game")) $("new-game").close();
-  });
+  } else if (!query.has("replay")) openNewGame();
   $("start").onclick = async () => {
     $("start").disabled = true;
     $("start").textContent = "Starting…";
@@ -3097,7 +3168,7 @@
     const seed = seedChosen();
     try {
       await start({ bot: pickedOpponent(), map: pickedMap().id, human: Number($("side-choice").value), seed, rated: $("rated-match").checked });
-      $("new-game").close();
+      closeNewGame();
       $("arena").scrollIntoView({ block: "start" });
       $("arena").focus({ preventScroll: true });
     } catch (e) {

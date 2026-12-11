@@ -97,12 +97,33 @@ body { margin: 0; }
     box-shadow: 0 10px 40px rgba(0, 0, 0, .3);
   }
   dialog::backdrop { background: rgba(0, 0, 0, .4); }
-  #new-game { width: min(900px, calc(100vw - 32px)); }
+  /* New game: a page of its own, in place of the board, while it's open (play.js). */
+  :scope.choosing :is(.game-layout, footer, #mismatch) { display: none; }
+  :scope.choosing header :is(#resign-match, #draw-match, #decline-draw, #notify-turns-label, #notify-note, #matchup, #redo-button, #redo-commands, #redo-status, #recording-status, #rating-result) { display: none; }
+  #new-game { flex: 1; min-height: 0; overflow-y: auto; }
+  .new-game-page { max-width: 1280px; margin: 0 auto; padding: 16px 24px 40px; }
+  .new-game-head { display: flex; align-items: center; gap: 8px 18px; flex-wrap: wrap; margin-bottom: 14px; }
+  .new-game-head h1 { font-size: 20px; margin: 0; }
+  .new-game-head h1:focus { outline: none; }
+  #new-game-close { margin-left: auto; }
+  /* The maps across the top; under them, the opponents, and beside those the
+     rest of the game's settings with the Start button, which stay in view as
+     the page scrolls. Narrow, the settings go under the opponents. */
+  #new-game-body {
+    display: grid; grid-template-columns: minmax(0, 1fr) 320px; grid-template-areas: "maps maps" "opponents game";
+    gap: 20px 28px; align-items: start;
+  }
+  #new-game-body h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 8px; }
+  #map-pane { grid-area: maps; }
+  #opponent-pane { grid-area: opponents; min-width: 0; }
+  #new-game-main {
+    grid-area: game; position: sticky; top: 0; display: grid; gap: 6px; padding: 14px 16px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  }
   /* The maps, as cards with a picture of each (play.js). */
-  #map-label { align-self: start; padding-top: 6px; }
-  #map-size { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
+  #map-size { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
   .map-card {
-    position: relative; display: grid; align-content: start; gap: 2px; padding: 5px 5px 6px;
+    position: relative; display: grid; align-content: start; gap: 2px; padding: 5px 5px 6px; background: var(--panel);
     border: 1px solid var(--border); border-radius: 8px; cursor: pointer; font-size: 13px; line-height: 1.25;
   }
   .map-card:hover { border-color: var(--accent); }
@@ -114,53 +135,67 @@ body { margin: 0; }
   .map-name { font-weight: 600; }
   .map-ranked { position: absolute; top: 7px; left: 7px; padding: 2px 5px; border-radius: 3px; background: #174636; color: #f1fff8; font-size: 12px; line-height: 1.2; font-weight: 650; }
   #new-game.local .map-ranked { display: none; }
+  .map-dims { color: var(--muted); font-size: 12px; }
+  #map-about { margin-top: 8px; }
+  /* The opponents, a row each, in a table whose columns line up across the
+     rows. Each row is a radio button's label, with the button hidden. */
+  #opponent {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; background: var(--panel);
+    border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+  }
+  .opp-head, .opp-row { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; column-gap: 20px; align-items: center; padding: 5px 14px; }
+  .opp-head { padding-top: 7px; font-size: 12px; font-weight: 600; color: var(--muted); background: var(--panel); }
+  .opp-group { grid-column: 1 / -1; padding: 10px 14px 4px; border-top: 1px solid var(--border); font-size: 12px; font-weight: 600; color: var(--muted); }
+  .opp-group small { font-size: 12px; font-weight: 400; }
+  .opp-row { position: relative; border-top: 1px solid var(--border); cursor: pointer; font-size: 13.5px; line-height: 1.35; }
+  .opp-group + .opp-row { border-top: none; }
+  .opp-row:hover { background: color-mix(in srgb, var(--accent) 6%, var(--panel)); }
+  .opp-row:has(input:checked) { background: color-mix(in srgb, var(--accent) 13%, var(--panel)); box-shadow: inset 3px 0 0 var(--accent); }
+  .opp-row:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+  #new-game-body .opp-row input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; pointer-events: none; }
+  .opp-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .opp-type, .opp-lang { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+  .opp-rating { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  /* A guest's rating is from the guests' own table (play.js). */
+  .opp-rating.guest { font-style: italic; }
+  #opponent.strategic .opp-naval { display: none; }
+  /* The game's settings, beside the opponents. */
+  .field-label { margin-top: 8px; font-size: 13px; font-weight: 600; }
+  #picked .field-label { margin-top: 0; display: block; }
+  #picked-name { display: flex; justify-content: space-between; gap: 12px; margin-top: 2px; font-size: 16px; font-weight: 650; }
+  #picked-name .picked-rating { font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #picked .hint + .hint { margin-top: 4px; }
   .rating-choice { display: flex; gap: 16px; align-items: center; }
   .rating-choice label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
   #new-game-body .rating-choice input { width: auto; margin: 0; accent-color: var(--accent); }
   .rating-choice label:has(input:disabled) { color: var(--muted); cursor: default; }
-  .map-dims { color: var(--muted); font-size: 12px; }
-  /* The dialog's two columns: the map and the rest of the game's settings
-     on the left, with the Start button under them, and the opponents to pick
-     from on the right. Narrow, the opponents go between the settings and
-     the Start button. */
-  #new-game-body {
-    padding: 12px 16px 16px; display: grid; grid-template-columns: minmax(0, 1fr) 270px; grid-template-rows: auto 1fr;
-    grid-template-areas: "main opponents" "foot opponents"; gap: 10px 16px;
-  }
-  #new-game-main { grid-area: main; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 12px; align-items: center; align-content: start; }
-  #new-game-foot { grid-area: foot; display: grid; gap: 10px; align-content: end; }
-  #opponent-pane { grid-area: opponents; display: flex; flex-direction: column; gap: 6px; min-height: 0; padding-left: 16px; border-left: 1px solid var(--border); }
-  #opponent-pane .hint { margin-top: 0; }
-  /* The list is as tall as the left column lets it be, and scrolls past that. */
-  #opponent { position: relative; flex: 1 1 0; min-height: 220px; overflow-y: auto; display: grid; align-content: start; gap: 4px; padding: 2px; }
-  .opp-row {
-    position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; padding: 5px 8px;
-    border: 1px solid var(--border); border-radius: 8px; cursor: pointer; font-size: 13px; line-height: 1.3;
-  }
-  .opp-row:hover { border-color: var(--accent); }
-  .opp-row:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--panel)); }
-  .opp-row:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
-  #new-game-body .opp-row input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; pointer-events: none; }
-  .opp-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .opp-rating { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; align-self: center; grid-row: span 2; }
-  .opp-type { color: var(--muted); font-size: 12px; }
-  /* A guest's rating is from the guests' own table (play.js). */
-  .opp-rating.guest { font-style: italic; }
-  #opponent.strategic .opp-naval { display: none; }
-  @media (max-width: 720px) {
-    #new-game-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "main" "opponents" "foot"; }
-    #opponent-pane { padding-left: 0; border-left: 0; }
-    #opponent { flex: none; max-height: 260px; min-height: 0; }
-  }
   #new-game-body select, #new-game-body input { width: 100%; }
   #new-game-body input {
     font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 3px 9px;
   }
-  #new-game-body .wide { grid-column: 1 / -1; }
-  #new-game-body .hint { grid-column: 2; margin-top: -6px; font-size: 12px; color: var(--muted); }
+  #new-game-body .hint { font-size: 12px; color: var(--muted); }
+  #new-game-foot { display: grid; gap: 8px; margin-top: 10px; }
   #new-game-error { color: var(--p1); }
+  #new-game-error:empty { display: none; }
   #new-game-abandon { padding: 7px 10px; border: 1px solid color-mix(in srgb, #e8590c 45%, var(--border)); border-radius: 6px; background: color-mix(in srgb, #e8590c 9%, var(--panel)); font-size: 13px; }
-  #start { justify-self: end; }
+  #start { width: 100%; padding: 8px 12px; font-size: 15px; font-weight: 600; }
+  @media (max-width: 860px) {
+    .new-game-page { padding: 12px 12px 24px; }
+    #new-game-body { grid-template-columns: minmax(0, 1fr); grid-template-areas: "maps" "opponents" "game"; gap: 16px; }
+    #new-game-main { position: static; }
+    #map-size { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); }
+    /* The list scrolls by itself, so that the settings and Start under it are near. */
+    #opponent { max-height: 60vh; overflow-y: auto; }
+    .opp-head { position: sticky; top: 0; z-index: 1; border-bottom: 1px solid var(--border); }
+    .opp-head + .opp-row, .opp-head + .opp-group { border-top: none; }
+  }
+  @media (max-width: 520px) {
+    /* The maps in one row that scrolls sideways, so they take little of a phone's height. */
+    #map-size { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 112px; overflow-x: auto; padding: 3px; margin: -3px; }
+    #opponent { grid-template-columns: minmax(0, 1fr) auto auto; }
+    .opp-lang { display: none; }
+    .opp-head, .opp-row { column-gap: 12px; padding-left: 10px; padding-right: 10px; }
+  }
   #settings-dialog { width: min(480px, calc(100vw - 32px)); }
   #settings-body { padding: 4px 16px 16px; }
   #settings-body h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 12px 0 8px; }

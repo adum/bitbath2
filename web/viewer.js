@@ -2365,7 +2365,7 @@
       buildTerrain();
       if (unfinished) $("matchup").textContent += " · Unfinished";
       setPos(savedPosition ? steps : 0);
-      if (!$("new-game").open) {
+      if ($("new-game").hidden) {
         $("arena").scrollIntoView({ block: "start" });
         $("arena").focus({ preventScroll: true });
       }
@@ -2566,7 +2566,8 @@
     // With nothing focused, a key goes to the body. That happens whenever the
     // button just clicked is redrawn away, so those keys are the board's too.
     const here = target === document.body || target === document.documentElement || $("arena").contains(target);
-    if (!v.replay || !here || document.querySelector("dialog[open]")) return;
+    // Nor while New game is open in the board's place, or a dialog over it.
+    if (!v.replay || !here || document.querySelector("dialog[open]") || !$("new-game").hidden) return;
     // A box to type in keeps every key. A menu keeps the keys it is chosen
     // from with, but not the arrows left and right, which it has no need of.
     // A slider or a checkbox keeps none of the replay's keys: on the turn

@@ -161,43 +161,54 @@
     <div class="hint">Short effects for moves, fights, captures and turns in a game you play. Both settings are kept in this browser.</div>
   </div>
 </dialog>
-<dialog id="new-game" aria-labelledby="new-game-title">
-  <form method="dialog" class="dialog-head">
-    <h2 id="new-game-title">New game</h2>
-    <button title="Close (Esc)" aria-label="Close">✕</button>
-  </form>
-  <div id="new-game-body">
-  <div id="new-game-main">
-    <a href="challenges.html" class="wide" data-challenges>Challenge a human player</a>
-    <span id="map-label">Map</span>
-    <div id="map-size" role="radiogroup" aria-labelledby="map-label" aria-describedby="map-about"></div>
-    <div class="hint" id="map-about"></div>
-    <span id="rating-label">Match type</span>
-    <div class="rating-choice" role="radiogroup" aria-labelledby="rating-label" aria-describedby="rating-hint">
-      <label><input type="radio" name="match-type" value="unrated" id="unrated-match">Unrated</label>
-      <label><input type="radio" name="match-type" value="rated" id="rated-match" checked>Rated</label>
+<section id="new-game" aria-labelledby="new-game-title" hidden>
+  <div class="new-game-page">
+    <div class="new-game-head">
+      <h1 id="new-game-title" tabindex="-1">New game</h1>
+      <a href="challenges.html" data-challenges>Challenge a human player</a>
+      <button type="button" id="new-game-close" title="Back to the board (Esc)">Close</button>
     </div>
-    <div class="hint" id="rating-hint" aria-live="polite"></div>
-    <label for="side-choice">You play</label>
-    <select id="side-choice">
-      <option value="1">Red, moving first</option>
-      <option value="2">Blue, moving second</option>
-    </select>
-    <label for="seed">Map seed</label>
-    <input id="seed" type="number" min="0" step="1" placeholder="random">
-    <div class="hint">The maps above are this seed's. Leave it as it is to play them, or type another. The same seed and map always give the same map.</div>
+    <div id="new-game-body">
+      <section id="map-pane">
+        <h2 id="map-label">Map</h2>
+        <div id="map-size" role="radiogroup" aria-labelledby="map-label" aria-describedby="map-about"></div>
+        <div class="hint" id="map-about"></div>
+      </section>
+      <section id="opponent-pane">
+        <h2 id="opponent-label">Opponent</h2>
+        <div id="opponent" role="radiogroup" aria-labelledby="opponent-label" aria-describedby="opponent-about">
+          <div class="opp-head" aria-hidden="true"><span>Bot</span><span>Type</span><span class="opp-lang">Language</span><span class="opp-rating">Rating</span></div>
+        </div>
+      </section>
+      <aside id="new-game-main" aria-label="Your game">
+        <div id="picked">
+          <span class="field-label">Opponent</span>
+          <div id="picked-name"></div>
+          <div id="picked-type" class="hint"></div>
+          <div class="hint" id="opponent-about"></div>
+        </div>
+        <span id="rating-label" class="field-label">Match type</span>
+        <div class="rating-choice" role="radiogroup" aria-labelledby="rating-label" aria-describedby="rating-hint">
+          <label><input type="radio" name="match-type" value="unrated" id="unrated-match">Unrated</label>
+          <label><input type="radio" name="match-type" value="rated" id="rated-match" checked>Rated</label>
+        </div>
+        <div class="hint" id="rating-hint" aria-live="polite"></div>
+        <label for="side-choice" class="field-label">You play</label>
+        <select id="side-choice">
+          <option value="1">Red, moving first</option>
+          <option value="2">Blue, moving second</option>
+        </select>
+        <label for="seed" class="field-label">Map seed</label>
+        <input id="seed" type="number" min="0" step="1" placeholder="random">
+        <div class="hint">The maps above are this seed's. Leave it as it is to play them, or type another. The same seed and map always give the same map.</div>
+        <div id="new-game-foot">
+          <div id="new-game-error" role="status"></div>
+          <button id="start" class="primary">Log in to play</button>
+        </div>
+      </aside>
+    </div>
   </div>
-  <section id="opponent-pane">
-    <span id="opponent-label">Opponent</span>
-    <div id="opponent" role="radiogroup" aria-labelledby="opponent-label" aria-describedby="opponent-about"></div>
-    <div class="hint" id="opponent-about"></div>
-  </section>
-  <div id="new-game-foot">
-    <div class="wide" id="new-game-error" role="status"></div>
-    <button id="start" class="primary wide">Log in to play</button>
-  </div>
-  </div>
-</dialog>
+</section>
 </main>
 <script src="bitbath_wasm.js"></script>
 <script src="engine.js"></script>
