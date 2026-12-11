@@ -572,6 +572,8 @@
         stderr: ["", ""],
       }));
       this.recording?.finish(result);
+      // A bot that fails before the first turn gives no game to celebrate.
+      if (v.replay.turns.length) endShow(this.human, winner, reason, this);
     }
 
     /** The game as the text of a replay file (SPEC §8). */
@@ -1273,6 +1275,7 @@
     close() {
       this.closed = true;
       this.auto = "";
+      BitbathEndFx.stop(true);
       if (this.bot.stop) this.bot.stop();
       closeMenu();
       $("forecast").hidden = true;
@@ -2099,6 +2102,7 @@
         if (data.game.result) {
           v.engine.end();
           V.finishLive(data.game.result);
+          endShow(this.human, data.game.result.winner, data.game.result.reason, this, true);
           const change = data.game.ratingChange;
           if (change) $("rating-result").textContent = data.game.map + " Elo " + change.before + " → " + change.after;
         } else {
@@ -2204,7 +2208,8 @@
       if (this.closed || PlayerAccount.session?.token !== this.session.token || data.game.revision < this.revision) return;
       if (data.game.result) {
         this.close();
-        location.replace("play.html?position=latest&replay="+encodeURIComponent(data.game.replayUrl));
+        // The replay plays this seat's end-of-game show: see `ended` below.
+        location.replace("play.html?position=latest&ended=" + this.human + "&replay="+encodeURIComponent(data.game.replayUrl));
         return;
       }
       // The turn has come back to this seat.
@@ -2669,7 +2674,56 @@
     for (const input of $("map-size").querySelectorAll("input")) input.checked = input.value === id;
   }
 
+  /**
+   * A show over the board for the end of a game played here (end-effects.js):
+   * one of the win's or the loss's, picked at random. A draw has none. It
+   * starts once the last move has been drawn, and runs from the hex where
+   * the game was decided: the last city taken, if the last turn took one.
+   * @param {number} human the seat that played here @param {number} winner 0 for a draw @param {string} reason
+   * @param {any} [game] the game, if it is being played: closing it first calls the show off
+   * @param {boolean} [sound] whether to play the end's sound too
+   */
+  function endShow(human, winner, reason, game, sound) {
+    if (!winner) return;
+    const kind = winner === human ? "win" : "lose";
+    if (sound) BitbathSounds.play(kind, 0.25);
+    setTimeout(() => {
+      if (game && (game.closed || current !== game)) return;
+      const st = v.engine.seek(v.steps);
+      const orders = v.replay.turns.at(-1)?.orders || [];
+      let focus;
+      for (let i = orders.length - 1; i >= 0 && !focus; i--) {
+        const m = /^C (\d+)/.exec(orders[i]);
+        const u = m && st.units.find((/** @type {any[]} */ u) => u[0] === Number(m[1]));
+        if (u) focus = [u[3], u[4]];
+      }
+      const styles = Object.keys(BitbathEndFx.names[kind]);
+      const style = styles[Math.floor(Math.random() * styles.length)];
+      BitbathEndFx.play(kind, style, { you: human, focus, sub: "By " + reason + " · round " + st.round, hold: 8 });
+    }, 450);
+  }
+
   const query = new URLSearchParams(location.search);
+  // A match that ended while it was open here: once its replay has loaded,
+  // the seat that played it sees its end-of-game show. Reloading doesn't
+  // show it again.
+  const endedSeat = Number(query.get("ended"));
+  if (endedSeat === 1 || endedSeat === 2) {
+    const url = new URL(location.href);
+    url.searchParams.delete("ended");
+    try {
+      history.replaceState(history.state, "", url);
+    } catch (e) {
+      // A page opened as a file may not change its address.
+    }
+    let tries = 0;
+    const loaded = () => {
+      const result = v.replay?.result;
+      if (result && v.geo && v.steps) endShow(endedSeat, result.winner, result.reason, null, true);
+      else if (++tries < 150) setTimeout(loaded, 100);
+    };
+    loaded();
+  }
   const requestedBot = opponents.find((b) => b.id === query.get("bot"));
   const initial = initialMap(query.get("map"), requestedBot);
   pickMap(initial.id);
@@ -3082,6 +3136,8 @@
 
   /** Opens New game, in place of the board. */
   function openNewGame() {
+    // The end-of-game show gives way: its Escape mustn't take New game's.
+    BitbathEndFx.stop(true);
     updateStart();
     describeRating();
     if (PlayerAccount.session) PlayerAccount.refresh().then(describeRating).catch(() => {});

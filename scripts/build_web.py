@@ -45,7 +45,7 @@ def main():
         for name in ("index.html", "humans.html", "play.html", "api-docs.html", "api-docs.css", "arena.css", "home.css", "mark.svg", "micro-map.svg", "islets-map.png",
                      "standings.js", "islets-standings.js", "ranked-maps.js", "home.js", "bitbath_wasm.js", "engine.js", "kit.js", "bot-index.js", "bots.js", "autopilot.js",
                      "reference-bots.zip", "reference-worker.js", "reference-opponent.js", "astra.js", "astra.wasm",
-                     "pieces.js", "sounds.js", "viewer.js", "play.js",
+                     "pieces.js", "sounds.js", "end-effects.js", "viewer.js", "play.js",
                      "account.js", "account.css", "player.html", "player.css", "player.js", "settings.html", "settings.js",
                      "mybots.html", "mybots.css", "mybots.js", "bitbath_upload.py", "agents.md",
                      "bot.html", "bot.css", "bot.js", "bot-names.js",
