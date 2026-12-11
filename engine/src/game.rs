@@ -75,6 +75,17 @@ pub struct Outcome {
     pub reason: String,
 }
 
+/// A capture made as a turn ended, with no order (SPEC §3.5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Capture {
+    pub unit: u32,
+    pub city: u32,
+    /// The city's capture progress afterwards, or 0 if it changed hands.
+    pub progress: u32,
+    /// Whether the city changed hands.
+    pub taken: bool,
+}
+
 /// Buys up to `want` rations at `cost` bread each from `stock`, and returns
 /// how many it bought. Rations are free when `cost` is 0.
 fn buy(stock: &mut u32, want: i64, cost: u32) -> i64 {
@@ -557,12 +568,31 @@ impl Game {
         starved
     }
 
-    /// Ends the current turn: the player's `fortify` units that neither moved
-    /// nor acted dig in one level deeper. After the last round, the tiebreak
-    /// decides. Ending the same turn again changes nothing.
-    pub fn end_turn(&mut self) {
+    /// Ends the current turn. With `auto_capture` on, each of the player's
+    /// units that could still be ordered to capture the city it stands on
+    /// does so, in unit id order, and a player left with no city loses. Then
+    /// the player's `fortify` units that neither moved nor acted dig in one
+    /// level deeper. After the last round, the tiebreak decides. Returns the
+    /// captures made. Ending the same turn again changes nothing.
+    pub fn end_turn(&mut self) -> Vec<Capture> {
+        let mut captures = Vec::new();
         if !self.turn_over {
             self.turn_over = true;
+            if self.rules.c.auto_capture != 0 {
+                for ui in 0..self.units.len() {
+                    if self.outcome.is_some() {
+                        break;
+                    }
+                    let Some(ci) = self.capturable(ui) else { continue };
+                    let taken = self.capture(ui, ci, &mut Vec::new());
+                    captures.push(Capture {
+                        unit: self.units[ui].id,
+                        city: ci as u32,
+                        progress: self.cities[ci].progress,
+                        taken,
+                    });
+                }
+            }
             let max = self.rules.c.fortify_max;
             for u in self.units.iter_mut() {
                 let still = !(u.moved || u.acted || u.fresh || u.carrier != 0);
@@ -575,6 +605,7 @@ impl Game {
         if self.outcome.is_none() && self.player == 2 && self.round >= self.rules.c.round_limit {
             self.outcome = Some(self.tiebreak());
         }
+        captures
     }
 
     fn tiebreak(&self) -> Outcome {
@@ -623,7 +654,8 @@ impl Game {
     /// The init message for `player` (SPEC §6.2), without line endings.
     pub fn init_message(&self, player: u8) -> Vec<String> {
         let mut out = vec![format!("BITBATH {PROTOCOL_VERSION}"), format!("PLAYER {player}")];
-        out.extend(self.setup_lines(false));
+        out.extend(self.map.lines(&self.rules));
+        out.extend(self.rules.init_lines());
         out.push("INIT".into());
         out
     }
@@ -971,7 +1003,7 @@ impl Game {
         let ui = self.own_unit(id)?;
         self.check_ready(ui)?;
         self.check_ashore(ui, "capture")?;
-        let (hex, hp, ty) = (self.units[ui].hex, self.units[ui].hp, self.units[ui].ty);
+        let (hex, ty) = (self.units[ui].hex, self.units[ui].ty);
         if !self.rules.units[ty].capture {
             return reject(
                 "cannot_capture",
@@ -988,12 +1020,39 @@ impl Game {
         let Some(ci) = self.city_at[at].map(|c| c as usize) else {
             return reject("cannot_capture", format!("unit {id} isn't on a city"));
         };
-        let player = self.player;
-        if self.cities[ci].owner == player {
+        if self.cities[ci].owner == self.player {
             return reject("cannot_capture", format!("you already own city {ci}"));
         }
 
-        let capture_points = self.rules.c.capture_points;
+        if self.capture(ui, ci, out) {
+            out.push("OK captured".into());
+        } else {
+            out.push(format!("OK {} {}", self.cities[ci].progress, self.rules.c.capture_points));
+        }
+        Ok(())
+    }
+
+    /// The city that unit `ui` of the current player would capture if it
+    /// were ordered to now, which is what `order_capture` checks: the unit
+    /// can capture, wasn't built this turn, hasn't acted, isn't aboard a
+    /// transport, and stands on a city its player doesn't own.
+    fn capturable(&self, ui: usize) -> Option<usize> {
+        let u = &self.units[ui];
+        if u.owner != self.player || u.fresh || u.acted || u.carrier != 0 || !self.rules.units[u.ty].capture {
+            return None;
+        }
+        let ci = self.city_at[self.map.index(u.hex)]? as usize;
+        (self.cities[ci].owner != self.player).then_some(ci)
+    }
+
+    /// Unit `ui` of the current player, on city `ci`, captures: it uses its
+    /// action to add its HP to the player's progress there, and at
+    /// `capture_points` the city changes hands, which ends the game if it
+    /// was its owner's last. `out` gets a `SEE` line for each enemy the
+    /// city's vision reveals. Returns whether the city changed hands.
+    fn capture(&mut self, ui: usize, ci: usize, out: &mut Vec<String>) -> bool {
+        let player = self.player;
+        let (hex, hp) = (self.units[ui].hex, self.units[ui].hp);
         let city = &mut self.cities[ci];
         if city.capturer != player {
             city.capturer = player;
@@ -1001,9 +1060,8 @@ impl Game {
         }
         city.progress += hp;
         self.units[ui].acted = true;
-        if self.cities[ci].progress < capture_points {
-            out.push(format!("OK {} {capture_points}", self.cities[ci].progress));
-            return Ok(());
+        if self.cities[ci].progress < self.rules.c.capture_points {
+            return false;
         }
 
         let city = &mut self.cities[ci];
@@ -1014,11 +1072,10 @@ impl Game {
         city.built = true;
         self.logs[(3 - player) as usize].push(format!("LOG CITY {ci} {old} {player}"));
         self.reveal(hex, self.rules.c.city_vision, out);
-        out.push("OK captured".into());
         if old != 0 && self.cities_of(old) == 0 {
             self.finish(player, "elimination");
         }
-        Ok(())
+        true
     }
 
     fn order_build(&mut self, t: &[&str], out: &mut Vec<String>) -> Result<(), Reject> {
@@ -1622,5 +1679,176 @@ mod tests {
         }
         assert_eq!(levels(&g), [3, 3, 0, 3]);
         assert_eq!(g.unit(new).unwrap().fort, 2);
+    }
+
+    /// Player 1 holds city 0, player 2 cities 2 and 3, and city 1 is neutral.
+    const FOUR_CITIES: &str = "MAP 6 4\nROW C.....\nROW .C.C..\nROW ......\nROW .....C\n\
+                               CITY 0 0 0 1\nCITY 1 3 1 0\nCITY 2 1 1 2\nCITY 3 4 3 2";
+
+    fn four_cities(rules: Rules) -> Game {
+        let (rules, map) = parse_setup(FOUR_CITIES.lines(), rules).unwrap();
+        Game::empty(rules, map)
+    }
+
+    fn taken(unit: u32, city: u32) -> Capture {
+        Capture { unit, city, progress: 0, taken: true }
+    }
+
+    fn progress(unit: u32, city: u32, progress: u32) -> Capture {
+        Capture { unit, city, progress, taken: false }
+    }
+
+    #[test]
+    fn a_unit_left_on_a_city_captures_it_as_the_turn_ends() {
+        let mut g = four_cities(Rules::default());
+        let infantry = g.rules.unit_index('I').unwrap();
+        g.place(1, 1, infantry, Hex::new(3, 1), 100).unwrap();
+
+        // No order: the turn's end captures, once.
+        g.begin_turn(1);
+        assert_eq!(g.end_turn(), [progress(1, 1, 100)]);
+        assert_eq!(g.end_turn(), []);
+        assert_eq!((g.cities[1].owner, g.cities[1].capturer, g.cities[1].progress), (0, 1, 100));
+        assert!(g.unit(1).unwrap().acted);
+        g.begin_turn(2);
+        assert!(g.turn_message(0, 0).contains(&"CITY 1 0 1 100".to_string()));
+        assert_eq!(g.end_turn(), []);
+
+        // The city changes hands at 200 points, and its old owner's log says so.
+        g.begin_turn(1);
+        assert_eq!(g.end_turn(), [taken(1, 1)]);
+        assert_eq!((g.cities[1].owner, g.cities[1].capturer, g.cities[1].progress), (1, 0, 0));
+        assert!(g.cities[1].built);
+        g.begin_turn(2);
+        let message = g.turn_message(0, 0);
+        assert!(message.contains(&"LOG CITY 1 0 1".to_string()), "{message:?}");
+        assert!(g.outcome.is_none());
+        g.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn the_capture_order_still_captures_at_once_and_the_turns_end_adds_nothing() {
+        let mut g = four_cities(Rules::default());
+        let infantry = g.rules.unit_index('I').unwrap();
+        g.place(1, 1, infantry, Hex::new(3, 1), 100).unwrap();
+        g.begin_turn(1);
+        assert_eq!(g.apply("C 1"), ["OK 100 200"]);
+        assert_eq!(g.end_turn(), []);
+        assert_eq!(g.cities[1].progress, 100);
+    }
+
+    #[test]
+    fn only_a_unit_that_could_be_ordered_to_capture_does() {
+        let mut rules = Rules::default();
+        rules.set("unit.P.flags", "capture,zoc,fortify").unwrap();
+        let mut g = four_cities(rules);
+        let code = |g: &Game, c: char| g.rules.unit_index(c).unwrap();
+        let (infantry, pike, cavalry) = (code(&g, 'I'), code(&g, 'P'), code(&g, 'K'));
+        g.place(1, 1, cavalry, Hex::new(3, 1), 100).unwrap(); // can't capture
+        g.place(2, 1, infantry, Hex::new(0, 0), 100).unwrap(); // on its own city
+        g.place(3, 1, infantry, Hex::new(2, 1), 100).unwrap(); // not on a city
+        g.place(4, 1, pike, Hex::new(1, 1), 100).unwrap(); // attacks first
+        g.place(5, 1, pike, Hex::new(1, 1), 60).unwrap(); // captures
+        g.place(6, 2, infantry, Hex::new(1, 2), 100).unwrap();
+        g.place(7, 2, infantry, Hex::new(4, 3), 100).unwrap(); // the other player's
+
+        g.begin_turn(1);
+        assert!(g.apply("A 4 6").last().unwrap().starts_with("OK "));
+        assert_eq!(g.end_turn(), [progress(5, 2, 60)]);
+        assert_eq!(g.cities.iter().map(|c| c.progress).collect::<Vec<_>>(), [0, 0, 60, 0]);
+        // Capturing is an action, so the unit that captured doesn't dig in.
+        assert_eq!([4, 5].map(|id| g.unit(id).unwrap().fort), [0, 0]);
+        assert_eq!(g.unit(2).unwrap().fort, 0);
+        g.check_invariants().unwrap();
+    }
+
+    #[test]
+    fn units_on_one_city_capture_in_id_order_until_it_changes_hands() {
+        let mut rules = Rules::default();
+        rules.set("unit.P.flags", "capture,zoc,fortify").unwrap();
+        let mut g = four_cities(rules);
+        let (infantry, pike) = (g.rules.unit_index('I').unwrap(), g.rules.unit_index('P').unwrap());
+        g.place(1, 1, infantry, Hex::new(3, 1), 100).unwrap();
+        g.place(2, 1, infantry, Hex::new(3, 1), 100).unwrap();
+        g.place(3, 1, pike, Hex::new(3, 1), 100).unwrap();
+        g.begin_turn(1);
+        assert_eq!(g.end_turn(), [progress(1, 1, 100), taken(2, 1)]);
+        // The third was left with nothing to capture, so it kept its action
+        // and dug in.
+        assert!(!g.unit(3).unwrap().acted);
+        assert_eq!(g.unit(3).unwrap().fort, 1);
+    }
+
+    #[test]
+    fn taking_the_last_city_as_the_turn_ends_wins_and_stops_the_captures() {
+        let mut g = four_cities(Rules::default());
+        let infantry = g.rules.unit_index('I').unwrap();
+        g.cities[3].owner = 0; // player 2 is down to city 2
+        g.place(1, 1, infantry, Hex::new(1, 1), 100).unwrap();
+        g.place(2, 1, infantry, Hex::new(1, 1), 100).unwrap();
+        g.place(3, 1, infantry, Hex::new(3, 1), 100).unwrap();
+        g.begin_turn(1);
+        assert_eq!(g.end_turn(), [progress(1, 2, 100), taken(2, 2)]);
+        let outcome = g.outcome.clone().unwrap();
+        assert_eq!((outcome.winner, outcome.reason.as_str()), (1, "elimination"));
+        assert_eq!(g.cities[1].progress, 0);
+    }
+
+    #[test]
+    fn a_capture_as_the_last_turn_ends_counts_in_the_tiebreak() {
+        let mut g = four_cities(Rules::default());
+        let infantry = g.rules.unit_index('I').unwrap();
+        g.cities[1].capturer = 2;
+        g.cities[1].progress = 150;
+        g.place(1, 2, infantry, Hex::new(3, 1), 100).unwrap();
+        g.round = g.rules.c.round_limit;
+        g.begin_turn(2);
+        assert_eq!(g.end_turn(), [taken(1, 1)]);
+        let outcome = g.outcome.clone().unwrap();
+        assert_eq!((outcome.winner, outcome.reason.as_str()), (2, "cities"));
+    }
+
+    #[test]
+    fn with_auto_capture_off_only_the_order_captures() {
+        let mut rules = Rules::default();
+        rules.set("auto_capture", "0").unwrap();
+        let mut g = four_cities(rules);
+        let infantry = g.rules.unit_index('I').unwrap();
+        g.place(1, 1, infantry, Hex::new(3, 1), 100).unwrap();
+        g.begin_turn(1);
+        assert_eq!(g.end_turn(), []);
+        assert_eq!((g.cities[1].capturer, g.cities[1].progress), (0, 0));
+        assert!(!g.unit(1).unwrap().acted);
+    }
+
+    #[test]
+    fn the_init_message_names_auto_capture_only_when_it_is_off() {
+        let rule = |lines: &[String]| {
+            lines.iter().filter(|l| l.starts_with("RULE auto_capture")).cloned().collect::<Vec<_>>()
+        };
+        let on = four_cities(Rules::default());
+        assert_eq!(rule(&on.init_message(1)), Vec::<String>::new());
+        assert_eq!(rule(&on.setup_lines(true)), ["RULE auto_capture 1"]);
+        // Nothing else of the init message changed: it is the recorded
+        // setup without its START line and that one rule.
+        let recorded: Vec<String> = on
+            .setup_lines(true)
+            .into_iter()
+            .filter(|l| !l.starts_with("START") && l != "RULE auto_capture 1")
+            .collect();
+        assert_eq!(on.init_message(1)[2..on.init_message(1).len() - 1], recorded[..]);
+        // Read back with this engine, the init message means what it meant.
+        let lines = on.init_message(1);
+        let (read, _) = parse_setup(lines.iter().map(|l| l.as_str()), Rules::default()).unwrap();
+        assert_eq!(read.c.auto_capture, 1);
+
+        let mut rules = Rules::default();
+        rules.set("auto_capture", "0").unwrap();
+        let off = four_cities(rules);
+        assert_eq!(rule(&off.init_message(1)), ["RULE auto_capture 0"]);
+        assert_eq!(rule(&off.setup_lines(true)), ["RULE auto_capture 0"]);
+        let lines = off.init_message(2);
+        let (read, _) = parse_setup(lines.iter().map(|l| l.as_str()), Rules::default()).unwrap();
+        assert_eq!(read.c.auto_capture, 0);
     }
 }

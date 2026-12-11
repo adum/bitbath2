@@ -140,7 +140,10 @@ At the start of each player's turn, upkeep runs in this order:
 4. **Refresh.** The player's units regain full movement points (MP) and their action.
 5. **Vision** is computed, and the state message is sent (§6.3).
 
-The player then sends orders. Each order runs the moment it arrives, in arrival order. The turn ends at `END` or at the deadline (§7). Then the player's `fortify` units that held still dig in (§3.7).
+The player then sends orders. Each order runs the moment it arrives, in arrival order. The turn ends at `END` or at the deadline (§7). As it ends, two things happen in this order:
+
+1. **Captures.** Each of the player's units that could still be ordered to capture where it stands does so (§3.5).
+2. **Digging in.** The player's `fortify` units that held still dig in (§3.7).
 
 ### 3.5 Actions
 
@@ -183,6 +186,11 @@ A unit attacks one enemy unit of its choosing.
 - **Effect:** the unit uses its action to add its current HP to the city's capture progress.
 - **Completion:** when the progress reaches `capture_points`, the city changes owner and the progress resets.
 - **Duration:** at full HP, a capture takes two turns.
+- **Without an order:** a capture needs no order. When a player's turn ends, each of their units that could still be ordered to capture where it stands does so, lowest unit id first.
+  - A unit that attacked that turn has used its action, so it doesn't capture.
+  - It happens however the turn ends: at `END`, at the deadline, or on a missed turn (§7).
+  - The `C` order (§6.4) captures at once instead, in the middle of the turn, so the city is the player's for the rest of it.
+  - With `auto_capture` set to 0, only the order captures.
 
 #### Build
 
@@ -224,7 +232,7 @@ defense(u)       = min(100, terrain_defense(u.hex) + fortify_pct * u.fort)
 
 **Fortification.** A unit with the `fortify` flag digs in while it holds still:
 
-- **Gaining levels:** when its owner's turn ends, it gains a level if it neither moved, attacked, nor captured that turn, up to `fortify_max`. A unit built that turn gains none.
+- **Gaining levels:** when its owner's turn ends, it gains a level if it neither moved, attacked, nor captured that turn, up to `fortify_max`. A unit built that turn gains none, and neither does one that captures as the turn ends (§3.5).
 - **Effect:** each level adds `fortify_pct` to its defense, both when it's attacked and when it strikes back.
 - **Losing levels:** moving resets its level to 0. Attacking or capturing keeps its level but adds none.
 - **Visibility:** levels are public. `UNIT` and `SEE` lines show them (§6.3, §6.4).
@@ -233,11 +241,13 @@ For example, a level-2 pikeman on a city blocks 30 + 2 × 10 = 50% of the damage
 
 ### 3.8 Winning
 
-- **Out of cities:** a player who owns no cities loses immediately. This is checked after every order.
+- **Out of cities:** a player who owns no cities loses immediately. This is checked after every order, and after each capture made as a turn ends.
 - **Round limit:** after `round_limit` rounds, the tiebreak goes in this order:
   1. More cities.
   2. Higher army value (Σ `cost × hp / max_hp`).
   3. Otherwise a draw.
+
+  A city taken as the last turn ends counts.
 - **Forfeit:** a bot that crashes, exceeds its memory limit, or hangs forfeits (§7).
 
 ### 3.9 Map generation
@@ -264,6 +274,7 @@ For example, a level-2 pikeman on a city blocks 30 + 2 × 10 = 50% of the damage
 | `city_heal` | 20 | HP healed per turn on your own city |
 | `city_vision` | 2 | |
 | `capture_points` | 200 | capture progress needed to take a city |
+| `auto_capture` | 1 | 1: a unit left on a city it could capture does so as its turn ends (§3.5). 0: only the `C` order captures |
 | `fortify_pct` | 10 | defense added per fortification level (§3.7) |
 | `fortify_max` | 2 | most fortification levels a unit can have |
 
@@ -363,6 +374,11 @@ The engine talks to two *players* over the protocol in §6. All three modes use 
 
 Both bots initialize at the same time.
 
+**Constants added later.** `auto_capture` was added after bots had been written against this message, and some of them stop at a `RULE` name they don't know. So the message leaves it out while it has its default, and names it only when it is 0.
+
+- A bot that finds no `auto_capture` line is in a game where a turn's end captures.
+- New bots should keep `RULE` lines in a table and ignore names they don't know.
+
 ### 6.3 Turn state (start of each of your turns)
 
 ```
@@ -391,7 +407,7 @@ Enemy movement isn't logged, because the state already shows where visible enemi
 ```
 < M <unit> <dirs>          move along a path; dirs is a string of direction digits, e.g. 0012
 < A <unit> <target>        attack the enemy unit whose id is <target>
-< C <unit>                 capture the city the unit stands on
+< C <unit>                 capture the city the unit stands on, at once (§3.5)
 < B <city> <type>          build a unit at a city
 < D ...                    debug annotation (§8): no reply, no effect on the game
 < END <round>              end of turn
@@ -426,6 +442,8 @@ Enemy movement isn't logged, because the state already shows where visible enemi
 | limits | `limit`, `late` |
 
 The explanation after the code is plain English, for humans and LLMs. Invalid orders never break the game.
+
+**A capture made as a turn ends** (§3.5) has no reply, since nobody ordered it. The player sees it in the `CITY` lines of their next turn. If the city changed hands, the other player gets a `LOG CITY` line, as for any capture.
 
 **Game end:** the engine sends `GAMEOVER <winner> <reason>` to both bots. A winner of 0 means a draw. Bots should exit on `GAMEOVER` or end of input. The reason is one of:
 
@@ -464,6 +482,7 @@ This is player 1's first turn. Player 2's starting units are IDs 4–6, and the 
 - **Hidden units.** An order that names a hidden enemy unit gets the same error as one naming a unit that doesn't exist: `unknown` for the unit giving the order, `no_target` for an attack target. Probing ids reveals nothing. `not_yours` is only for visible enemy units and for cities you don't own.
 - **Moving, then attacking.** A `no_move_attack` unit that has changed hexes this turn gets `acted` if it attacks. A unit stopped by an ambush before its first step hasn't moved.
 - **Digging in.** Only changing hexes, attacking, or capturing stops a `fortify` unit from gaining a level. A unit stopped by an ambush before its first step still gains one.
+- **Capturing as a turn ends.** Units capture in order of unit id, and each adds its HP as an ordered capture would. Once the city changes hands, the units still on it have nothing to capture: they keep their action for the turn, so a `fortify` unit among them that held still digs in. Taking a player's last city this way ends the game at once, and no unit after that one captures.
 - **Attacking from a zone of control.** An attack needs the unit's action, not movement points, so a unit whose move ended next to an enemy can still attack.
 - **Ambush.** The hex the mover bumped into becomes visible, so the ambusher arrives as a `SEE` event before the `PART` line.
 - **Building.** A city that already built this turn, was captured this turn, or has an enemy unit on it gets `city_used`, and one holding `stack_limit` of your units gets `stack_full`. A captured city can build from its new owner's next turn.
@@ -523,6 +542,8 @@ Colors are `red`, `green`, `blue`, `yellow`, `orange`, `purple`, `white`, `black
 **Replay files** (`.bbr`) are JSON Lines:
 
 - **Header:** engine, protocol, and generator versions; the map and rules as setup lines (§6.2), plus a `START` line naming the starting units, which bots never see; the seed; and player names and commands.
+  - The setup states every rule constant, including one the init message leaves out (§6.2).
+  - A setup that doesn't state a constant was recorded before that constant existed, and is played back by the rules of its time. A replay with no `auto_capture` line is played back with only orders capturing.
 - **Init line:** startup problems, such as a missing `READY`, and stderr from initialization.
 - **One line per turn:**
   - the round, the player, and the time used;
@@ -536,7 +557,7 @@ Colors are `red`, `green`, `blue`, `yellow`, `orange`, `purple`, `white`, `black
 
 Both check the re-simulation against the recording: each turn's count of rejected orders must match, and so must an outcome the engine decides. A mismatch means the engine differs from the one that recorded the game. `bitbath replay` reports it as an error, and the viewer shows a warning, since its usual cause is a viewer that wasn't rebuilt and reloaded.
 
-**Text summary.** `bitbath replay <file> --text` prints a turn-by-turn summary for humans and LLMs to read.
+**Text summary.** `bitbath replay <file> --text` prints a turn-by-turn summary for humans and LLMs to read. A capture made as a turn ends is listed after that turn's orders, marked `turn ends`.
 
 ## 9. Support for bot authors
 
@@ -551,7 +572,7 @@ Both check the re-simulation against the recording: each turn's count of rejecte
 
 Bots in languages without a kit implement §6 directly. The protocol is small, and the golden test vectors check the tricky parts.
 
-**Golden test vectors.** Files in `tests/vectors/*.json` cover hex math, damage, retaliation, vision, and scripted order sequences with their expected replies. The engine's tests and every kit's tests run them, so no library can quietly disagree with the engine.
+**Golden test vectors.** Files in `tests/vectors/*.json` cover hex math, damage, retaliation, vision, and scripted order sequences with their expected replies and the captures their turn's end makes. The engine's tests and every kit's tests run them, so no library can quietly disagree with the engine.
 
 **The Python kit** is `kits/python/bitbath.py`. It catches exceptions in a bot's turn and still ends the turn, so a bug costs a turn rather than the game. It stops sending orders when less than 30 ms of the turn remain.
 
@@ -691,3 +712,4 @@ bitbath2/
 - **First unit balance pass** (2026-11-18): pikemen move 3 instead of 2, archers lost `no_move_attack` so they can move and shoot in one turn, and cavalry costs 225 instead of 250. Before, no build beat an all-infantry army. Every unit has 100 HP, so infantry gives the most HP and damage per gold; archers lost even to pikemen, and pikemen were too slow to catch cavalry. In about 2,900 test games between fixed build mixes, each counter in §3.3 now wins its matchup, and a build that adapts to the opponent beats all four fixed mixes it was tested against. Archers are still the weakest unit, and a lower archer cost made no clear difference.
 - **Building after capture** (2026-11-18): a captured city can't build until its new owner's next turn, so the old owner gets a turn to strike back before the city can produce a defender.
 - **Defensive pikemen** (2026-11-19): pikemen dig in while they hold still (`fortify`, §3.7) and cost 125 instead of 150. In 240 test games per rule set between fixed build mixes, with pikemen holding the cities nearest the enemy, an army one-third pikemen and two-thirds infantry went from 6–24 to 11–19 against all infantry and still beat a one-third cavalry army 23–7, and 97% of games still ended by elimination. The lower price did most of that: 125-gold pikemen without `fortify` did about as well, so digging in adds a choice more than strength. Also taking away move-and-attack (`no_move_attack`) was rejected: pikemen could no longer catch cavalry, and the pikeman army lost to the cavalry one 8–22.
+- **Capturing without an order** (2026-12-11): a unit left on a city it could capture does so as its player's turn ends (`auto_capture`, §3.5), so a player has one order fewer to learn and to forget. Capturing was already the last thing a unit could do in a turn, so the rule moves a capture to the turn's end and no further. A unit that attacked still can't capture that turn, so cities are no easier to take. The `C` order stays, and captures at once. Games recorded before the rule are played back without it (§8).

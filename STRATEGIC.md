@@ -90,6 +90,7 @@ There are two kinds of goods. **Wheat** grows at sites. **Bread** is made from i
   - A single enemy unit next to a city, even a scout, stops its bread. That's cheap harassment, but it costs the city only `city_bread` a turn, and the unit is easy to kill.
 - **Building** pays the unit's cost in bread from that city's stockpile. Otherwise it works as in SPEC §3.5. To build near the front, send bread there first.
 - **Capture:** whoever captures a city takes its stockpile.
+  - A wagon unloads only into its own player's city. So one that comes in with the capturers can unload on the same turn if the city is taken with a `C` order, and not if it's taken as the turn ends (SPEC §3.5).
 - **No gold:** there's no shared pool, gold income, or gold upkeep. Neutral cities start empty.
 
 ### Wagons
@@ -156,7 +157,7 @@ There are two kinds of goods. **Wheat** grows at sites. **Bread** is made from i
   - It doesn't count toward the hex's stack limit, exerts no zone of control, and doesn't dig in.
   - It still sees from the transport's hex, and still eats. A wagon aboard feeds the units around it, like any wagon.
 - **Landing:** a unit aboard gets off with a one-step move onto land next to the transport, which can be a city. That's the only move it can make: it can't step across to another transport.
-  - Landing ends the unit's move but leaves its action, so it can attack or capture where it lands, as after a move that ends in a zone of control.
+  - Landing ends the unit's move but leaves its action, so it can attack or capture where it lands, as after a move that ends in a zone of control. A capturer left on the city it landed on captures as the turn ends (SPEC §3.5).
   - Passengers can land after their transport moves in the same turn, so a transport can sail and unload in one turn.
   - A unit can't board and land in the same turn.
 - **Sinking:** when a transport is destroyed, everything aboard is destroyed with it, cargo included.
@@ -246,6 +247,8 @@ New keys, with their values in the strategic preset and in the default game:
 
 A dash means the key isn't used. With `supply` on, the gold keys (`start_gold`, `city_income`, and `unit_upkeep`) aren't used either. The preset also sets the map to 80 × 60 with 46 neutral cities and the round limit to 5,000, keeps the large preset's clock for now (§14), and adds the site terrain, the naval move cost, and the three unit types.
 
+`auto_capture` (SPEC §3.10) is 1 in every preset: a capturer left on a city captures as its turn ends.
+
 ## 11. Protocol changes
 
 The additions follow the pattern fortification set: new fields go at the end of existing lines, and kits skip kinds of lines they don't know. Kits read a missing field as 0. A bot still needs new code to play this ruleset well.
@@ -283,7 +286,7 @@ The additions follow the pattern fortification set: new fields go at the end of 
 ```
 
 - `M` also boards and lands (§6). A boarding move's `OK` gives the transport's hex and 0 MP left, and a landing's the hex landed on and 0 MP. A landing cut short by a hidden enemy is `PART` at the transport's hex.
-- `C` on a site is refused with `cannot_capture`, since sites have no owners.
+- `C` on a site is refused with `cannot_capture`, since sites have no owners. Nothing captures a site as a turn ends either (SPEC §3.5).
 - `B` pays in bread from the city's stockpile, and puts ships next to the port. Its reply is `OK <id>`, as for any build, without the hex the ship went to.
 - New error codes:
   - `no_bread`, for a build the city's stockpile can't pay for;
@@ -619,3 +622,11 @@ Settled on 2026-11-30, for Islets only (§3, §12). The other presets keep their
 - **Two infantry still start,** with the scout and the wagon.
   - *Dropped:* an archer in place of one of them. It slowed games more than the four changes together.
 - **The Islets ladder anchors the naval bot at 1000** (README: Ratings), where it anchored the supply bot, which builds no ships and wins almost nothing under these rules.
+
+Settled on 2026-12-11, for every ruleset (SPEC §3.5):
+
+- **Capturing needs no order.** A capturer left on a city that isn't its player's captures as the turn ends, if it hasn't attacked. The `C` order stays, and captures at once.
+  - *Why:* one order fewer to learn and to forget, for people on the play page and for models that play by hand. Capturing was already the last thing a unit could do in a turn, so nothing else about a turn moves.
+  - *Kept:* one action a turn. A unit that attacked doesn't capture, so a landing still can't fight for a city and take it in one turn, which the 250 capture points were set to slow down.
+  - *What changes:* the city changes hands as the turn ends, so its view, and a wagon's unloading into it, come a turn later unless the capture is ordered. A bot that runs out of time still captures with the units it has standing on cities.
+  - *Old games and bots:* a recorded game is played back by the rules of its time, and the opening message to bots is the same as before while the rule is on (SPEC §6.2, §8). `auto_capture = 0` turns the rule off.

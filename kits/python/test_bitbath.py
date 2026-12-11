@@ -131,6 +131,18 @@ class VisionVectors(unittest.TestCase):
         self.assertEqual(make_bot(["." * 6] * 4).rules.terrains["f"].conceal, 1)
 
 
+class RuleConstants(unittest.TestCase):
+    def test_auto_capture_is_on_unless_the_init_message_says_otherwise(self):
+        ROWS = ["C.....", "......", "......", "......"]
+        # The init message leaves the rule out while it's on (SPEC §6.2).
+        self.assertNotIn("auto_capture", DEFAULT_INIT)
+        self.assertTrue(make_bot(ROWS).rules.auto_capture)
+        off = DEFAULT_INIT.replace("RULE stack_limit 4\n", "RULE stack_limit 4\nRULE auto_capture 0\n")
+        self.assertFalse(make_bot(ROWS, off).rules.auto_capture)
+        on = off.replace("auto_capture 0", "auto_capture 1")
+        self.assertTrue(make_bot(ROWS, on).rules.auto_capture)
+
+
 class Pathfinding(unittest.TestCase):
     def test_reachable_respects_zoc_and_terrain(self):
         bot = make_bot(["......", "..f...", "......", "......"])

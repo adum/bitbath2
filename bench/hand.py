@@ -86,7 +86,7 @@ that can't pay for what it ate is left with no rations and starves: it loses {st
 A unit that starved this turn doesn't heal.
 4. A city loses its capture progress if the player capturing it has no unit left on it.
 5. Your units get their move points (MP) back, and their one action for the turn.
-Then you give orders. Each takes effect at once. Units you give no orders stay where they are.
+Then you give orders. Each takes effect at once. Units you give no orders stay where they are.{turn_end}
 
 == Orders ==
 Move. Entering a hex costs its move cost in MP. A unit can pass through hexes that hold your own units, but must \
@@ -107,7 +107,7 @@ move into the hex.
 Capture. A unit that can capture, standing on a city that isn't yours, uses its action to add its current HP to \
 your capture progress on that city. Several units can add to it in one turn. When the progress reaches \
 {capture_points}, the city is yours, with all the bread in it. The progress is lost if a turn, yours or the \
-enemy's, starts with none of your units on the city.
+enemy's, starts with none of your units on the city. {capture_when}
 
 Build. One of your cities, with no enemy unit on it and fewer than {stack_limit} of your units, can build one unit \
 a turn, paid for with bread from that city's own stock. It can't build on the turn you capture it. The new unit \
@@ -190,7 +190,7 @@ def table(rows):
     return "\n".join("  ".join(str(cell).ljust(width) for cell, width in zip(row, widths)).rstrip() for row in rows)
 
 
-def tools(notes_max):
+def tools(notes_max, auto_capture=True):
     """The tools a player has, as JSON schemas. Every property is required,
     and one that can be left out takes null, as strict function calling
     wants."""
@@ -210,7 +210,9 @@ def tools(notes_max):
              "unit boards a transport of yours by moving onto its hex, and a unit aboard lands by moving onto land "
              "next to its transport.\n"
              "  attack <unit> <enemy unit>\n"
-             "  capture <unit>            the unit must be standing on a city that isn't yours\n"
+             "  capture <unit>            the unit must be standing on a city that isn't yours" + (
+                 ". You can leave this order out: such a unit captures anyway as your turn ends, and the order "
+                 "only makes it happen at once\n" if auto_capture else "\n") +
              "  build <city> <type>       the type is a unit's code or name, such as I or infantry\n"
              "  load <wagon> [amount]     wheat from the site, or bread from your city, that the wagon stands on\n"
              "  unload <wagon> [amount]   into your city that the wagon stands on\n"
@@ -262,6 +264,7 @@ class Hand(bb.Bot):
         self.won = False        # the enemy's last city was just taken: the game is ending
         self.revealed = []      # enemy units that the order being carried out brought into view
         self.before = {}        # my units as my last turn ended: id -> (type code, hex)
+        self.took = []          # what my last turn's end captured with no order, in words
         self.given = []         # this turn's orders: (the order as written, its result)
         self.sent = 0           # orders that went to the referee, all game
         self.refused = 0        # orders refused, here or by the referee, all game
@@ -306,7 +309,38 @@ class Hand(bb.Bot):
 
     def end_turn(self):
         self.before = {u.id: (u.type, u.hex) for u in self.state.my_units()}
+        self.took = self.turn_end_captures()
         self._send("END %d" % self.state.round)
+
+    def turn_end_captures(self):
+        """What ending the turn now captures with no order (SPEC §3.5), in
+        words. It is the engine's rule, applied to this side's own units and
+        the cities under them, all of which it knows exactly: each unit that
+        could still be ordered to capture does, in id order. It changes
+        nothing here."""
+        if not self.rules.auto_capture or self.won:
+            return []
+        out, points = [], self.rules.constants["capture_points"]
+        taken = set()       # the cities these captures take
+        progress = {}       # city id -> this side's capture points on it, as they add up
+        left = sum(c.owner == self.enemy for c in self.state.cities)
+        for unit in sorted(self.state.my_units(), key=lambda u: u.id):
+            city = self.state.city_at(unit.hex)
+            if not self.can_capture(unit) or city.id in taken:
+                continue
+            had = progress.get(city.id, city.progress if city.capturer == self.player else 0)
+            progress[city.id] = had + unit.hp
+            if progress[city.id] < points:
+                out.append(f"{self.name(unit)} captured at city {city.id}, which now has {progress[city.id]} of the "
+                           f"{points} capture points it takes")
+                continue
+            taken.add(city.id)
+            out.append(f"{self.name(unit)} captured city {city.id}, with the bread in it")
+            if city.owner == self.enemy:
+                left -= 1
+                if left == 0:
+                    break       # the enemy's last city: the game is over
+        return out
 
     def finish(self, line):
         tokens = line.split()
@@ -391,7 +425,15 @@ class Hand(bb.Bot):
 
     def briefing(self, calls, tokens, notes):
         fields = dict(self.rules.constants)
+        auto = self.rules.auto_capture
         fields.update(me=self.player, enemy=self.enemy, terrain_table=self.terrain_table(),
+                      turn_end=" When you end your turn, your units left on cities they can capture do so: see "
+                               "Capture below." if auto else "",
+                      capture_when="A capture needs no order: when your turn ends, each of your units that still "
+                                   "has its action and stands on such a city captures, lowest id first, until the "
+                                   "city is yours. The capture order does it at once instead, so the city is yours "
+                                   "for the rest of that turn: it sees around it, and a wagon on it can unload."
+                                   if auto else "A unit captures only when you order it to.",
                       unit_table=self.unit_table(), abilities=self.abilities(), damage_table=self.damage_table(),
                       still_turns=fields["ration_max"] // max(1, fields["eat_base"]),
                       move_turns=fields["ration_max"] // max(1, fields["eat_base"] + fields["eat_move"]))
@@ -478,6 +520,8 @@ class Hand(bb.Bot):
         if last_orders:
             lines += ["", "Your orders last turn:"]
             lines += [f"  {text} -> {result}" for text, result in last_orders]
+        if self.took:
+            lines += ["", "As your last turn ended, with no order:"] + ["  " + line for line in self.took]
         news = self.news()
         if news:
             lines += ["", "Since your last turn:"] + ["  " + line for line in news]
@@ -566,7 +610,10 @@ class Hand(bb.Bot):
             notes.append("built this turn")
         city, site = self.state.city_at(unit.hex), self.state.site_at(unit.hex)
         if city is not None and not unit.carrier:
-            can = ", and can capture it" if self.can_capture(unit) else ""
+            can = ""
+            if self.can_capture(unit):
+                can = (", and captures as your turn ends if it stays here and doesn't attack"
+                       if self.rules.auto_capture else ", and can capture it")
             notes.append(f"on city {city.id}, which is {self.owner(city.owner)}{can}")
         if site is not None and not unit.carrier:
             notes.append(f"on site {site.id}")

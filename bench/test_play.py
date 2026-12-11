@@ -181,6 +181,29 @@ LOG CITY 3 0 2
 GO
 """
 
+# Three of player 1's units on the neutral port: two infantry, one of them
+# hurt, and a pikeman, with a wagon beside them and a new infantry at home.
+TURN_8 = """\
+TURN 8
+TIME 1920000 0
+CITY 0 1 0 0 140
+CITY 1 2 0 0 0
+CITY 2 0 1 100 0
+CITY 3 2 0 0 0
+SITE 0 0 0 0 180
+SITE 1 0 0 0 0
+UNIT 1 1 I 1 5 100 0 0 0 0 52
+UNIT 2 1 I 1 5 70 0 0 0 0 55
+UNIT 4 1 W 1 5 100 0 0 0 0 58
+UNIT 11 1 P 1 5 100 0 0 0 0 60
+UNIT 12 1 I 3 0 100 4 0 0 0 60
+GO
+"""
+
+# The game with the turn's end capturing nothing, which is the only time an
+# init message names the rule.
+INIT_BY_ORDER = MAP + RULES + "RULE auto_capture 0\nINIT\n"
+
 # The same with no enemy infantry beside the home city.
 TURN_7_CLEAR = "".join(line for line in TURN_7.splitlines(True) if not line.startswith(("UNIT 9 ", "LOG ")))
 
@@ -292,6 +315,28 @@ class TheBriefing(unittest.TestCase):
         self.assertIn("  city 1 at (5,2): your home, a port, on landmass A", text)
         self.assertIn("  landmass A: 12 hexes in rows 0 to 5, with city 1, city 3, site 1", text)
 
+    def test_it_says_whether_a_capture_needs_an_order(self):
+        hand, _ = position(TURN_1)
+        text = hand.briefing(8, 16000, 2000)
+        self.assertIn("Units you give no orders stay where they are. When you end your turn, your units left on "
+                      "cities they can capture do so: see Capture below.\n", text)
+        self.assertIn("starts with none of your units on the city. A capture needs no order: when your turn ends, "
+                      "each of your units that still has its action and stands on such a city captures, lowest id "
+                      "first, until the city is yours. The capture order does it at once instead", text)
+        self.assertIn("You can leave this order out", tools(2000)[0]["description"])
+        self.assertIn("You can leave this order out", tools(2000, True)[0]["description"])
+
+        hand, _ = position(TURN_1, init=INIT_BY_ORDER)
+        self.assertFalse(hand.rules.auto_capture)
+        text = hand.briefing(8, 16000, 2000)
+        self.assertIn("Units you give no orders stay where they are.\n", text)
+        self.assertIn("starts with none of your units on the city. A unit captures only when you order it to.\n",
+                      text)
+        self.assertNotIn("needs no order", text)
+        self.assertNotIn("You can leave this order out", tools(2000, False)[0]["description"])
+        self.assertIn("  capture <unit>            the unit must be standing on a city that isn't yours\n",
+                      tools(2000, False)[0]["description"])
+
     def test_the_tools_are_strict_schemas(self):
         listed = tools(2000)
         self.assertEqual([t["name"] for t in listed], ["orders", "end_turn", "reach", "route", "forecast", "look"])
@@ -320,7 +365,10 @@ class TheReport(unittest.TestCase):
         hand, _ = position(TURN_6, TURN_7)
         text = hand.report("hold the ford", False, [("move 1 to 1,5", "moved to (1,5); 0 MP left")], 8, 16000)
         for said in ("Your notes from last turn:\nhold the ford\n",
-                     "Your orders last turn:\n  move 1 to 1,5 -> moved to (1,5); 0 MP left\n",
+                     "Your orders last turn:\n  move 1 to 1,5 -> moved to (1,5); 0 MP left\n\n"
+                     "As your last turn ended, with no order:\n"
+                     "  infantry 1 captured at city 2, which now has 100 of the 250 capture points it takes\n\n"
+                     "Since your last turn:\n",
                      "Since your last turn:\n"
                      "  enemy infantry 9, at (3,1), attacked your infantry 2, which has 70 HP left; the attacker has "
                      "60 HP\n"
@@ -332,8 +380,8 @@ class TheReport(unittest.TestCase):
                      "  site 0 at (1,2): grows 30 a round up to 850; 180 wheat piled\n",
                      "  site 1 at (6,3): grows 50 a round up to 1500; pile not in view\n",
                      "Your units (7):\n",
-                     "  1 infantry at (1,5) city: 100 HP, 3 MP, 52 rations; on city 2, which is neutral, and can "
-                     "capture it\n",
+                     "  1 infantry at (1,5) city: 100 HP, 3 MP, 52 rations; on city 2, which is neutral, and "
+                     "captures as your turn ends if it stays here and doesn't attack\n",
                      "  2 infantry at (2,1) plains: 70 HP, 3 MP, 55 rations; can attack enemy infantry 9\n",
                      "  4 wagon at (1,2) site: 100 HP, 4 MP, 58 rations, carrying 0 wheat and 0 bread; on site 0\n",
                      "  5 transport at (4,0) water: 100 HP, 5 MP, 60 rations, carrying infantry 6\n",
@@ -344,6 +392,80 @@ class TheReport(unittest.TestCase):
                      "  10 galley at (5,0) water: 100 HP, 44 rations\n"):
             self.assertIn(said, text)
         self.assertNotIn("budget ran out", text)
+
+    def test_what_the_turns_end_captures_is_the_engines_rule(self):
+        # 100 points are there, and 250 take the city: infantry 1 makes it
+        # 200 and infantry 2, at 70 HP, takes it, so the pikeman has nothing
+        # left to capture. The wagon can't capture.
+        hand, _ = position(TURN_7, TURN_8)
+        expected = ["infantry 1 captured at city 2, which now has 200 of the 250 capture points it takes",
+                    "infantry 2 captured city 2, with the bread in it"]
+        self.assertEqual(hand.turn_end_captures(), expected)
+        # Asking changes nothing: the answer is the same again, and the board is as it was.
+        self.assertEqual(hand.turn_end_captures(), expected)
+        city = hand.state.cities[2]
+        self.assertEqual((city.owner, city.capturer, city.progress), (0, 1, 100))
+        self.assertTrue(hand.can_capture(1))
+
+        # A unit that has used its action captures nothing, so the city is
+        # the pikeman's to take: 100 there, 70 from infantry 2, and its 100.
+        hand, referee = position(TURN_7, TURN_8)
+        referee.answer("OK 200 250")
+        self.assertEqual(orders(hand, "capture 1"), ["city 2 now has 200 of the 250 capture points it takes"])
+        self.assertEqual(hand.turn_end_captures(), ["infantry 2 captured city 2, with the bread in it"])
+
+        hand, referee = position(TURN_7, TURN_8)
+        referee.answer("OK 1 4 2")
+        orders(hand, "move 2 to 1,4")
+        self.assertEqual(hand.turn_end_captures(), [
+            "infantry 1 captured at city 2, which now has 200 of the 250 capture points it takes",
+            "pikeman 11 captured city 2, with the bread in it"])
+
+        # Nobody captures a city that is already their own.
+        hand, _ = position(TURN_6, TURN_7_CLEAR.replace("CITY 2 0 1 100 0", "CITY 2 1 0 0 0"))
+        self.assertEqual(hand.turn_end_captures(), [])
+
+    def test_the_next_report_says_what_the_turns_end_captured(self):
+        hand, referee = position(TURN_7, TURN_8)
+        referee.then(TURN_8.replace("TURN 8", "TURN 9").replace("CITY 2 0 1 100 0", "CITY 2 1 0 0 0"))
+        hand.end_turn()
+        self.assertEqual(referee.sent[-1], "END 8")
+        hand.begin_turn(referee.read())
+        text = hand.report("", False, [], 8, 16000)
+        self.assertIn("\nAs your last turn ended, with no order:\n"
+                      "  infantry 1 captured at city 2, which now has 200 of the 250 capture points it takes\n"
+                      "  infantry 2 captured city 2, with the bread in it\n", text)
+        self.assertIn("  city 2 at (1,5): yours, a port, 0 bread\n", text)
+        # Nobody can capture now, so the turn after has nothing to say of it.
+        referee.then(TURN_8.replace("TURN 8", "TURN 10").replace("CITY 2 0 1 100 0", "CITY 2 1 0 0 0"))
+        hand.end_turn()
+        hand.begin_turn(referee.read())
+        self.assertNotIn("As your last turn ended", hand.report("", False, [], 8, 16000))
+
+    def test_taking_the_enemys_last_city_ends_the_captures(self):
+        # Infantry 1 is on an enemy city that is 50 points short, and
+        # infantry 2 on a neutral one. The first capture is made either way.
+        two = (TURN_8.replace("CITY 2 0 1 100 0", "CITY 2 2 1 200 0").replace("CITY 3 2 0 0 0", "CITY 3 0 0 0 0")
+               .replace("UNIT 2 1 I 1 5 70", "UNIT 2 1 I 5 5 70"))
+        hand, _ = position(TURN_7, two)
+        self.assertEqual(hand.turn_end_captures(), [
+            "infantry 1 captured city 2, with the bread in it",
+            "infantry 2 captured at city 3, which now has 70 of the 250 capture points it takes"])
+        # When that city is the enemy's last, the game ends there.
+        hand, _ = position(TURN_7, two.replace("CITY 1 2 0 0 0", "CITY 1 0 0 0 0"))
+        self.assertEqual(hand.turn_end_captures(), ["infantry 1 captured city 2, with the bread in it"])
+
+    def test_with_the_rule_off_the_turns_end_captures_nothing(self):
+        hand, referee = position(TURN_7, TURN_8, init=INIT_BY_ORDER)
+        self.assertEqual(hand.turn_end_captures(), [])
+        text = hand.report("", False, [], 8, 16000)
+        self.assertNotIn("As your last turn ended", text)
+        self.assertIn("  1 infantry at (1,5) city: 100 HP, 3 MP, 52 rations; on city 2, which is neutral, and can "
+                      "capture it\n", text)
+        referee.then(TURN_8.replace("TURN 8", "TURN 9"))
+        hand.end_turn()
+        hand.begin_turn(referee.read())
+        self.assertNotIn("As your last turn ended", hand.report("", False, [], 8, 16000))
 
     def test_a_turn_cut_short_says_whose_notes_these_are(self):
         hand, _ = position(TURN_6, TURN_7)
@@ -1265,6 +1387,25 @@ raise SystemExit(player.main(sys.argv[1:2]))
 """
 
 
+# A player that plays by rule but never orders a capture: what it takes, its
+# turns' ends take for it.
+IDLER = """\
+import sys
+sys.path.insert(0, sys.argv[2])
+import bench.player as player
+from bench.models import Scripted
+
+
+class Idler(Scripted):
+    def orders(self):
+        return [order for order in super().orders() if not order.startswith("capture ")]
+
+
+player.make = lambda settings, log=None: Idler()
+raise SystemExit(player.main(sys.argv[1:2]))
+"""
+
+
 @unittest.skipUnless(runner_built(), "the runner isn't built from the source as it stands")
 class Games(unittest.TestCase):
     """Whole games through the runner, with no model: the stand-in that plays by rule."""
@@ -1350,6 +1491,46 @@ class Games(unittest.TestCase):
                          (False, "crash", 3))
         self.assertEqual(record["totals"]["ended"], {"player": 2, "stopped": 1})
         self.assertIn("  The game is no measure of its play: the player gave the game up", said)
+
+    def test_a_turns_end_captures_what_the_player_was_told_it_would(self):
+        """What each report says the turn before captured with no order is what the engine did then, by the
+        runner's own account of the replay."""
+        script = self.tmp / "idler.py"
+        script.write_text(IDLER, encoding="utf-8", newline="\n")
+        command = lambda settings: " ".join(      # noqa: E731
+            [play.quoted(sys.executable), play.quoted(script), play.quoted(settings), play.quoted(ROOT)])
+        with mock.patch.object(play, "player_command", command):
+            directory, record, _ = self.play("--rounds", "24")
+        self.assertIsNone(record["void"])
+        turns = [json.loads(line) for line in (directory / "turns.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertFalse([text for turn in turns for text, _ in turn["orders"] if text.startswith("capture")])
+
+        told = {}       # round -> what its end captured, as the next round's report had it
+        for turn in turns:
+            section = re.search(r"\nAs your last turn ended, with no order:\n((?:  .*\n)+)", turn["report"])
+            for line in section.group(1).splitlines() if section else ():
+                part = re.fullmatch(r"  \w+ (\d+) captured at city (\d+), which now has (\d+) of the 250 capture "
+                                    r"points it takes", line)
+                whole = re.fullmatch(r"  \w+ (\d+) captured city (\d+), with the bread in it", line)
+                self.assertTrue(part or whole, line)
+                told.setdefault(turn["round"] - 1, []).append(
+                    (int(part[1]), int(part[2]), part[3] + " 250") if part else (int(whole[1]), int(whole[2]), "captured"))
+
+        shown = subprocess.run([str(play.runner()), "replay", str(directory / "replay.bbr"), "--text", "--orders"],
+                               capture_output=True, text=True, check=True).stdout
+        did, turn_round, mine = {}, 0, False
+        for line in shown.splitlines():
+            if line.startswith("Round "):
+                turn_round = int(line.split()[1])
+            elif re.match(r"  P[12] ", line):
+                mine = line.startswith("  P1 ")
+            capture = re.fullmatch(r"\s+turn ends: unit (\d+) captures at city (\d+) -> OK (.+)", line)
+            # The last round's report was never written: the game ended with it.
+            if capture and mine and turn_round < turns[-1]["round"]:
+                did.setdefault(turn_round, []).append((int(capture[1]), int(capture[2]), capture[3]))
+        self.assertEqual(told, did)
+        # It did take a city that way, and not just add to one.
+        self.assertTrue([c for captures in did.values() for c in captures if c[2] == "captured"], did)
 
     def test_a_player_that_never_starts_doesnt_count(self):
         script = self.tmp / "absent.py"

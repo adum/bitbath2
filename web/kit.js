@@ -69,6 +69,7 @@ var BitbathKit = (function () {
       this.damage = {};
       /** Rule constants, such as c.stack_limit. @type {Record<string, number>} */
       this.c = {};
+      let recorded = false;
       for (const line of lines) {
         const t = line.trim().split(/\s+/);
         const n = t.map(Number);
@@ -95,7 +96,13 @@ var BitbathKit = (function () {
           this.damage[t[1]] = {};
           n.slice(2).forEach((d, i) => (this.damage[t[1]][codes[i]] = d));
         } else if (t[0] === "RULE") this.c[t[1]] = n[2];
+        else if (t[0] === "START") recorded = true;
       }
+      // A rule the lines don't state, as the engine reads them (SPEC §3.5). A
+      // recorded setup, which has a START line and the map's width as a rule,
+      // states auto_capture unless it was recorded before the rule existed. An
+      // init message leaves it out while it is on.
+      if (this.c.auto_capture === undefined) this.c.auto_capture = recorded && this.c.map_width !== undefined ? 0 : 1;
     }
 
     /** A hex's place in the map's rows, or -1 if it is off the map. @param {number[]} h */
@@ -119,6 +126,11 @@ var BitbathKit = (function () {
     /** Whether the strategic ruleset's wheat, bread, and rations are on. */
     get supply() {
       return !!this.c.supply;
+    }
+
+    /** Whether a unit left on a city it could capture does so as its turn ends, with no order (SPEC §3.5). */
+    get autoCapture() {
+      return !!this.c.auto_capture;
     }
 
     /** Whether land units can enter h. @param {number[]} h */

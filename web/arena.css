@@ -294,6 +294,7 @@ body { margin: 0; }
   #orders div:hover { background: var(--bg); }
   #orders div.current { background: var(--highlight); }
   #orders div.err { color: var(--p1); }
+  #orders div.auto { color: var(--muted); font-style: italic; }
   #reply { margin-top: 6px; height: 4.2em; overflow-y: auto; }
   pre { white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 200px; overflow-y: auto; }
   details summary { cursor: pointer; color: var(--muted); }

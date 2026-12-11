@@ -565,7 +565,11 @@
       this.plan = null;
       this.notePilot();
       if (this.end()) return this.finish();
-      BitbathSounds.play("end");
+      // The turn's end may have captured with no order (SPEC §3.5): the map
+      // shows it at once, and it sounds as an order's capture does.
+      V.setPos(v.steps);
+      const auto = v.state.auto || [];
+      BitbathSounds.play(auto.some((/** @type {number[]} */ a) => a[3]) ? "captured" : auto.length ? "capture" : "end");
       this.botTurn();
     }
 
@@ -622,11 +626,16 @@
       return (this.sel && this.sel.unit !== null && this.kit && this.kit.view.units.get(this.sel.unit)) || null;
     }
 
-    /** Whether a unit of the human's has anything left to do this turn. @param {any} u */
+    /**
+     * Whether a unit of the human's has anything left to do this turn. A
+     * capture is no reason where the turn's end makes it anyway (SPEC §3.5).
+     * @param {any} u
+     */
     canDo(u) {
       const kit = this.kit;
       if (!kit.canAct(u)) return false;
-      if (kit.reachable(u, this.zoc).size > 0 || kit.canCapture(u) || (kit.canAttack(u) && kit.targetsInRange(u).length > 0)) return true;
+      const capture = !this.world.autoCapture && kit.canCapture(u);
+      if (kit.reachable(u, this.zoc).size > 0 || capture || (kit.canAttack(u) && kit.targetsInRange(u).length > 0)) return true;
       // A wagon that has stopped still has wheat to turn into bread, or a
       // site's wheat to take on. A city's bread is no reason: it can stay.
       return (u.wheat > 0 && kit.unloadable(u) > 0) || (!!kit.view.siteAt(u.hex) && kit.loadable(u) > 0);
@@ -2481,7 +2490,9 @@
             const prize = kit.prize(unit);
             const progress = (prize.capturer === this.human ? prize.progress : 0) + unit.hp;
             const what = progress >= c.capture_points ? "takes the city" : progress + " of " + c.capture_points;
-            row.append(action("Capture · " + what, "C", () => this.capture(), "primary"));
+            // Where the turn's end captures anyway (SPEC §3.5), the order is for capturing sooner.
+            row.append(action((world.autoCapture ? "Capture now · " : "Capture · ") + what, "C", () => this.capture(), "primary"));
+            if (world.autoCapture) acts.append(el("div", "Left here, it captures by itself as your turn ends.", "sel-hint"));
           }
           // A wagon's goods: wheat from a site, bread from a city, and both into a city.
           if (load) row.append(action("Load " + num(load) + (city ? " bread" : " wheat"), "L", () => this.carry("L", amountAsked()), "primary"));

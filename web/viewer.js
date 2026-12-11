@@ -46,6 +46,8 @@
     zoom: 1,
     pan: [0, 0],
     listTurn: -1,
+    /** The captures the end of the turn in the orders list made, as that list shows them: see turnEndCaptures(). @type {any[]} */ listAuto: [],
+    /** turnEndCaptures()'s last answer, and what it was for. @type {{key: string, auto: any[]}} */ autoOf: { key: "", auto: [] },
     dark: window.matchMedia("(prefers-color-scheme: dark)").matches,
     /** Whether `bitbath serve` serves the page and can play a replay's match again: play.js finds out. */ canRedo: false,
   };
@@ -938,7 +940,9 @@
    * following units from where they were when the turn started. A mark has
    * the order's step, its letter (`op`), whether it worked (`ok`), and its
    * `hexes`: the path walked for a move, attacker and target for an attack,
-   * or the one hex of a capture or build.
+   * or the one hex of a capture or build. Where the turn is over, the
+   * captures its end made with no order (SPEC §3.5) follow, each an `auto`
+   * mark with the `result` an order would have had, and no step of its own.
    */
   function turnMarks() {
     /** @type {any[]} */
@@ -1028,6 +1032,11 @@
         const city = v.info.cities[Number(t[1])];
         if (city) marks.push({ step: i, op: "B", type: t[2], ok, hexes: [[city[0], city[1]]] });
       }
+    }
+    for (const [id, city, progress, taken] of v.state.auto || []) {
+      const c = v.info.cities[city];
+      const result = taken ? "OK captured" : "OK " + progress + " " + v.info.capture_points;
+      if (c) marks.push({ step: v.pos, op: "C", id, city, ok: true, auto: true, result, hexes: [[c[0], c[1]]] });
     }
     return marks;
   }
@@ -1313,7 +1322,7 @@
     /** @type {Map<string, string>} */ const capturing = new Map();
     for (const m of v.marks) {
       if (!m.ok) continue;
-      const res = (v.info.results[m.step] || "").split(/\s+/);
+      const res = (m.auto ? m.result : v.info.results[m.step] || "").split(/\s+/);
       if (m.op === "M") {
         moved.add(m.id);
         if (res[0] === "PART") stopped++;
@@ -1369,6 +1378,26 @@
     if (turn.time_ms) out.Time = turn.used_ms.toLocaleString() + " of " + turn.time_ms.toLocaleString() + " ms";
     else if (turn.used_ms) out.Time = (turn.used_ms / 1000).toFixed(1) + " s";
     return SUMMARY_ROWS.map((label) => [label, out[label] || "–"]);
+  }
+
+  /** The step a turn ends at: the one after its last order. @param {number} ti */
+  function turnEnd(ti) {
+    return ti + 1 < v.replay.turns.length ? v.replay.turnStart[ti + 1] : v.steps;
+  }
+
+  /**
+   * The captures a turn's end made with no order (SPEC §3.5), each as unit,
+   * city, progress, and whether the city changed hands: none while the turn
+   * is still being played. The answer is kept until the game moves on, so
+   * that stepping through a turn asks the engine once.
+   * @param {number} ti @returns {any[]}
+   */
+  function turnEndCaptures(ti) {
+    if (!v.engine || v.play?.position) return [];
+    const end = turnEnd(ti);
+    const key = [ti, end, v.steps, !!v.replay.result].join();
+    if (v.autoOf.key !== key) v.autoOf = { key, auto: (v.pos === end ? v.state : v.engine.seek(end)).auto || [] };
+    return v.autoOf.auto;
   }
 
   /** The six directions in words, in the order of `DIRS`: east is to the right, and r grows down the map. */
@@ -1549,7 +1578,8 @@
       v.listTurn = -1;
     } else {
       const first = v.replay.turnStart[ti] + 1;
-      if (v.listTurn !== ti) {
+      const auto = turnEndCaptures(ti);
+      if (v.listTurn !== ti || v.listAuto !== auto) {
         const list = turn.orders || [];
         let rejected = 0;
         orders.replaceChildren();
@@ -1562,8 +1592,22 @@
           if (!fog) row.onclick = () => setPos(first + j + 1);
           orders.append(row);
         });
-        $("orders-count").textContent = list.length ? "All " + count(list.length, "order") + (rejected ? ", " + rejected + " rejected" : "") : "No orders";
+        // What the turn's end did with no order comes last, and isn't an order.
+        const end = turnEnd(ti);
+        for (const [id, city, progress, taken] of auto) {
+          const u = (v.pos === end ? v.state : v.base.state)?.units.find((/** @type {any[]} */ w) => w[0] === id);
+          const who = (u && v.info.units[u[2]] ? v.info.units[u[2]].name : "unit") + " " + id;
+          const row = el("div", "turn ends: " + id + " captures at city " + city + "  → " + (taken ? "OK captured" : "OK " + progress + " " + v.info.capture_points), "auto");
+          row.title = "As the turn ended, " + who + " captured at city " + city + " with no order.\n" + (taken ? "The city changed hands." : "Capture at " + progress + " of " + v.info.capture_points + ".");
+          if (!fog) row.onclick = () => setPos(end);
+          orders.append(row);
+        }
+        const then = auto.length ? count(auto.length, "capture") + " as the turn ended" : "";
+        $("orders-count").textContent = list.length
+          ? "All " + count(list.length, "order") + (rejected ? ", " + rejected + " rejected" : "") + (then ? ", then " + then : "")
+          : then ? "No orders, and " + then : "No orders";
         v.listTurn = ti;
+        v.listAuto = auto;
       }
       const cur = v.pos - 1 - first;
       Array.from(orders.children).forEach((/** @type {HTMLElement} */ row, /** @type {number} */ j) => {
@@ -2055,6 +2099,9 @@
     const turns = hp && capturers.every(([, u]) => u.max_hp === hp) ? " At full HP that takes " + Math.ceil(c.capture_points / hp) + " turns." : "";
     section("Cities", [
       "A unit that captures adds its current HP to a city's capture progress; " + c.capture_points + " points take the city." + turns,
+      v.info.auto_capture
+        ? "Capturing needs no order: a unit that can capture, and ends its player's turn on a city that isn't theirs with its action unused, captures as the turn ends. The C order captures at once instead, in the middle of a turn."
+        : "A unit captures only when it is ordered to, with C.",
       "Each city you own can build one unit per turn, if no enemy unit is on it and it holds fewer than " + c.stack_limit + " of your units" + (supply ? ", paying with its own bread" : "") + ". New units can't move or act until your next turn.",
     ]);
 

@@ -56,7 +56,7 @@ You see the game through your own fog of war:
 - **Click** one of your units to select it. A line opens out around the hexes it can reach, the rest of the board dims a little, and the enemies it can attack are ringed.
 - **Click a hex inside the line** to move there, or **a ringed enemy** to attack it. Hovering shows the path, or what the attack would do. A fainter ring marks an enemy the unit can reach this turn: a click moves it into range and attacks, as the forecast shows.
 - **Right-click** (or Shift-click) moves onto a hex that holds your own units; a plain click selects one of them instead. A right-click anywhere else deselects.
-- **C** captures the city the unit stands on.
+- **A unit left on a city** that isn't yours captures as your turn ends, if it's a kind that captures and it hasn't attacked. **C** captures at once instead, in the middle of your turn.
 - **Click one of your cities** to build there, or press a unit's letter, such as **I** for infantry. A gold **+** marks each city that can still build this turn.
 - **N** or **Tab** selects the next unit with something left to do, **Esc** deselects, and **E** or **Enter** ends your turn.
 - **Rest the pointer** on a hex for a card beside it: the ground, the city or site, and each unit there with its hit points and what it carries. Replays show it too.
@@ -88,7 +88,7 @@ A unit that is dug in carries a white block on its top edge for each fortificati
 The maps marked **ships and food** play the strategic ruleset ([STRATEGIC.md](STRATEGIC.md)): bread in place of gold, sites, wagons, rations, and ships. Islets is the small one to learn on, the islands map at 24 × 18 ([configs/islets.toml](configs/islets.toml)), Islands is [configs/islands.toml](configs/islands.toml), Seas is a mid-sized map of land and sea, and Strategic is [configs/strategic.toml](configs/strategic.toml) in full. The built-in opponent for them is Naval, which is [bots/naval_bot.py](bots/naval_bot.py) in a browser worker; the bots on disk are offered too. What these rules add to the controls:
 
 - **Bread** is kept by each city. The number at the foot of a city's hex is its bread, and a site's is its wheat, for every city and site you can see. Selecting a city shows what it can build with its own bread; only a port, a city next to water, builds ships.
-- **Sites** have no owners, so **C** doesn't capture them. Any wagon on a site can load its wheat, and a unit standing on one keeps the enemy's wagons off it.
+- **Sites** have no owners, so nothing captures them. Any wagon on a site can load its wheat, and a unit standing on one keeps the enemy's wagons off it.
 - **A wagon** on a site, or on one of your cities, gets **Load (L)** and **Unload (U)**. The field beside them takes an amount, and empty moves everything. A wagon can't move after either. A wagon has a gauge around the top of its rim that fills from left to right as it loads: yellow for wheat, then brown for bread, and all the way round when it is full.
 - **Boarding:** with a land unit selected, right-click one of your transports next to it. Selecting the transport's hex lists the units aboard; pick one, and the land it can step onto is outlined.
 - **Rations** are listed with each unit. A unit running short gets an amber mark, and a red one when it has none left; the turn's report says which units are starving.
@@ -138,6 +138,8 @@ class MyBot(bb.Bot):
 
 bb.run(MyBot())
 ```
+
+The capture order is optional: a unit left on a city that isn't its player's captures as the turn ends (SPEC §3.5). Giving the order captures at once, so the city is yours for the rest of the turn.
 
 [bots/greedy_bot.py](bots/greedy_bot.py) is a fuller example, including debug annotations that the viewer draws. [bots/smart_bot.py](bots/smart_bot.py) is a stronger heuristic bot that beats it: it focuses fire, masses units before attacking, and picks its builds from the damage table. [bots/vanguard_bot.py](bots/vanguard_bot.py) is stronger again: it plans kills with the fewest attackers, strikes enemies it uncovers while marching, and concentrates on one enemy city at a time. A bot in another language implements the protocol in SPEC §6 directly. The golden test vectors in [tests/vectors](tests/vectors) check hex math and damage.
 
@@ -341,7 +343,7 @@ python benchmark.py play --list
 ```
 
 - **No Docker.** The built runner plays the game on this machine, against one of the track's reference bots from `bots/`. The model writes no code and runs none, and it sees only its own side of the game, so there is nothing to sandbox. `play` refuses a runner, or a built opponent, that is older than its source.
-- **What the model is told.** Once, the rules with this game's numbers and the whole map. Each turn, a report: what the enemy did, its cities and units, the enemy units in view, the notes it left itself last turn, and the orders it gave then. It remembers nothing else from one turn to the next.
+- **What the model is told.** Once, the rules with this game's numbers and the whole map. Each turn, a report: what the enemy did, its cities and units, the enemy units in view, the notes it left itself last turn, the orders it gave then, and what that turn's end captured for it. It remembers nothing else from one turn to the next.
 - **Its tools.** `orders` gives orders in words: `move 3 to 5,2`, `attack 3 17`, `capture 3`, `build 0 infantry`, `load 4`, `unload 4`. A move to a hex more than a turn away goes as far toward it as the unit can. `reach`, `route`, `forecast`, and `look` answer what the Play page shows a person: where a unit can go, how far off a hex is, what an attack would do, and what stands where. They show nothing the player can't see. `end_turn` ends the turn and takes the notes for the next one.
 - **Time.** The model's seat is off the rules' clock, and the opponent keeps it. In the clock's place a turn has a budget: 8 replies, 16,000 tokens of output with the reasoning counted, and 600 seconds. `--turn-replies`, `--turn-tokens`, and `--turn-seconds` change them. When one runs out the turn ends, and the orders given so far stand.
 - **The model.** An OpenAI model over the Responses API, with `OPENAI_API_KEY` from the environment or from `~/.bitbath/keys.env`. Two small requests check that the model answers before a game starts. `--effort` sets its reasoning effort. `--model scripted` plays by a few fixed rules with no model, to try the harness out.

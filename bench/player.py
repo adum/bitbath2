@@ -114,7 +114,7 @@ class Player:
             self.journal.write("briefing.txt", briefing)
             if hasattr(self.model, "watch"):
                 self.model.watch(hand)
-            self.model.begin(briefing, tools(limits["notes"]))
+            self.model.begin(briefing, tools(limits["notes"], hand.rules.auto_capture))
             hand.write("READY")
             while hand.over is None:
                 first = self.read()

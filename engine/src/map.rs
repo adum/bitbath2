@@ -1,7 +1,7 @@
 //! The map grid, and parsing of setup lines (SPEC §3.1, §6.2).
 
 use crate::hex::Hex;
-use crate::rules::{Rules, Terrain, UnitType, CITY_CHAR, SITE_CHAR};
+use crate::rules::{Rules, Terrain, UnitType, CITY_CHAR, LATER_CONSTANTS, SITE_CHAR};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CityInfo {
@@ -168,6 +168,15 @@ fn char_tok(tok: Option<&&str>, what: &str) -> Result<char, String> {
 /// `TERRAIN`, `UNITTYPE`, `DAMAGE`, `RULE`, and `START` lines, starting from
 /// `rules`. A `TERRAIN` or `UNITTYPE` line replaces that whole table. This
 /// reads hand-made map files, replay headers, and init messages alike.
+///
+/// A setup that an engine recorded, such as a replay's header, states every
+/// constant that engine knew. One that leaves out a constant added since was
+/// recorded before it existed, and gets the value that plays the game as it
+/// was then (`LATER_CONSTANTS`). A recorded setup is one with a `START` line
+/// and a `RULE map_width` line: an init message has no `START` line, and a
+/// map made by hand has no reason to repeat its `MAP` line's width. Those
+/// two leave such a constant out for another reason, that it has its
+/// default, and they keep the default.
 pub fn parse_setup<'a, I>(lines: I, mut rules: Rules) -> Result<(Rules, Map), String>
 where
     I: IntoIterator<Item = &'a str>,
@@ -267,6 +276,14 @@ where
             return Err(format!("DAMAGE {code}: expected {n} values"));
         }
         rules.damage[a] = row;
+    }
+    let stated = |name: &str| rule_lines.iter().any(|(key, _)| key == name);
+    if start.is_some() && stated("map_width") {
+        for (name, before) in LATER_CONSTANTS {
+            if !stated(name) {
+                rules.c.set(name, *before);
+            }
+        }
     }
     for (key, value) in rule_lines {
         rules.set(&key, &value)?;
@@ -376,6 +393,40 @@ mod tests {
         // Sites have no owners.
         let owned = map_lines.replace("SITE 0 2 2 0", "SITE 0 2 2 1");
         assert!(parse_setup(owned.lines(), rules.clone()).is_err());
+    }
+
+    #[test]
+    fn a_setup_recorded_before_a_rule_existed_plays_without_it() {
+        let (rules, map) = parse_setup(SMALL.lines(), Rules::default()).unwrap();
+        // A map made by hand says nothing of the rule, and gets it.
+        assert_eq!(rules.c.auto_capture, 1);
+
+        // A recorded setup states it, on or off.
+        let mut recorded = map.lines(&rules);
+        recorded.extend(rules.lines(true));
+        assert!(recorded.contains(&"RULE auto_capture 1".to_string()));
+        let read = |lines: &[String]| parse_setup(lines.iter().map(|s| s.as_str()), Rules::default()).unwrap().0;
+        assert_eq!(read(&recorded).c.auto_capture, 1);
+        let off: Vec<String> = recorded.iter().map(|l| l.replace("auto_capture 1", "auto_capture 0")).collect();
+        assert_eq!(read(&off).c.auto_capture, 0);
+
+        // One recorded before the rule existed doesn't, and plays as it did.
+        let before: Vec<String> = recorded.iter().filter(|l| !l.contains("auto_capture")).cloned().collect();
+        assert_eq!(before.len(), recorded.len() - 1);
+        assert_eq!(read(&before).c.auto_capture, 0);
+        // Whatever rules the reader starts from.
+        let mut on = Rules::default();
+        on.set("auto_capture", "1").unwrap();
+        let (again, _) = parse_setup(before.iter().map(|s| s.as_str()), on).unwrap();
+        assert_eq!(again.c.auto_capture, 0);
+
+        // Without the START line it's an init message, which leaves the
+        // rule out because it has its default.
+        let init: Vec<String> = before.iter().filter(|l| !l.starts_with("START")).cloned().collect();
+        assert_eq!(read(&init).c.auto_capture, 1);
+        // Without the width it's a map someone wrote.
+        let made: Vec<String> = before.iter().filter(|l| !l.starts_with("RULE map_width")).cloned().collect();
+        assert_eq!(read(&made).c.auto_capture, 1);
     }
 
     #[test]

@@ -225,8 +225,8 @@ fn order_vectors() {
 }
 
 /// Begins the scenario's turn, so upkeep runs, then checks its turn
-/// message, the reply to each order, the outcome, and the other player's
-/// next turn message.
+/// message, the reply to each order, the outcome, what the turn's end did,
+/// and the other player's next turn message.
 fn play_scenario(sc: &Value, mut g: Game) {
     let name = sc["name"].as_str().unwrap();
     let player = int(&sc["player"]) as u8;
@@ -267,6 +267,31 @@ fn play_scenario(sc: &Value, mut g: Game) {
         assert_eq!(outcome.reason, o["reason"].as_str().unwrap(), "{name}");
     } else {
         assert!(g.outcome.is_none(), "{name}: the game ended unexpectedly");
+    }
+    if let Some(end) = sc.get("end") {
+        let points = g.rules.c.capture_points;
+        let captures: Vec<String> = g
+            .end_turn()
+            .iter()
+            .map(|c| match c.taken {
+                true => format!("{} {} OK captured", c.unit, c.city),
+                false => format!("{} {} OK {} {points}", c.unit, c.city, c.progress),
+            })
+            .collect();
+        assert_eq!(captures, strings(&end["captures"]), "{name}: captures as the turn ends");
+        g.check_invariants()
+            .unwrap_or_else(|e| panic!("{name}: after the turn ends: {e}"));
+        match end.get("outcome") {
+            Some(o) => {
+                let outcome = g
+                    .outcome
+                    .clone()
+                    .unwrap_or_else(|| panic!("{name}: the turn's end should end the game"));
+                assert_eq!(outcome.winner as i64, int(&o["winner"]), "{name}");
+                assert_eq!(outcome.reason, o["reason"].as_str().unwrap(), "{name}");
+            }
+            None => assert!(g.outcome.is_none(), "{name}: the turn's end ended the game unexpectedly"),
+        }
     }
     if let Some(msg) = sc.get("next_message") {
         g.end_turn();

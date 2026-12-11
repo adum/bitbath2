@@ -13,6 +13,7 @@ unit_upkeep = 5
 city_heal = 20
 city_vision = 2
 capture_points = 200
+auto_capture = 1           # a unit left on a city it could capture does so as its turn ends (SPEC §3.5); 0 leaves it to the C order
 fortify_pct = 10           # defense per fortification level (SPEC §3.7)
 fortify_max = 2
 start_units = "I,I,S"      # placed on each home city; never sent to bots

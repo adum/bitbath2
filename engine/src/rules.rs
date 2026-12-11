@@ -216,6 +216,7 @@ constants! {
     city_heal = 20,
     city_vision = 2,
     capture_points = 200,
+    auto_capture = 1,
     fortify_pct = 10,
     fortify_max = 2,
     time_bank_ms = 5000,
@@ -246,6 +247,17 @@ constants! {
     ration_cost = 5,
     starve_hp = 10,
 }
+
+/// Constants added after bots were written against the init message and
+/// games were recorded, each with the value that plays the game as it was
+/// before the constant existed.
+///
+/// - **The init message** leaves one out while it has its default, so the
+///   message reads as it always did: a bot may parse `RULE` lines with an
+///   older copy of this engine, which refuses a name it doesn't know.
+/// - **A recorded setup** always states it. One that doesn't was recorded
+///   before the constant existed, and plays with the value given here.
+pub const LATER_CONSTANTS: &[(&str, u32)] = &[("auto_capture", 0)];
 
 /// The strategic ruleset's constants. `RULE` lines leave them out while
 /// `supply` is off, so the default game's init message doesn't change.
@@ -593,10 +605,27 @@ impl Rules {
         self.units.iter().any(|u| u.transport) && self.terrains.iter().any(|t| t.naval_move_cost > 0)
     }
 
+    /// The rules as the init message gives them (SPEC §6.2): `lines`, without
+    /// the `START` line, and without any of `LATER_CONSTANTS` that has its
+    /// default, so the default game's init message doesn't change.
+    pub fn init_lines(&self) -> Vec<String> {
+        let defaults = Constants::default();
+        let unchanged: Vec<String> = LATER_CONSTANTS
+            .iter()
+            .filter(|(name, _)| self.c.get(name) == defaults.get(name))
+            .map(|(name, _)| format!("RULE {name} {}", defaults.get(name).unwrap_or(0)))
+            .collect();
+        self.lines(false)
+            .into_iter()
+            .filter(|line| !unchanged.contains(line))
+            .collect()
+    }
+
     /// `TERRAIN`, `UNITTYPE`, `DAMAGE`, and `RULE` lines (SPEC §6.2), plus a
     /// `START` line when `with_start` is set. Bots never see `START`; it only
     /// appears in replay headers. With supply on, `TERRAIN` lines end with
-    /// the naval move cost.
+    /// the naval move cost. These are the lines of a recorded setup, which
+    /// states every constant; `init_lines` gives the init message's.
     pub fn lines(&self, with_start: bool) -> Vec<String> {
         let mut out = Vec::new();
         for t in &self.terrains {

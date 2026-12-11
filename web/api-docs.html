@@ -72,7 +72,7 @@ print(reply["game"]["round"], reply["game"]["status"])</code></pre>
     <dl class="orders">
       <dt><code>M unit directions</code></dt><dd>Move. Direction digits 0–5 mean east, northeast, northwest, west, southwest, and southeast.</dd>
       <dt><code>A unit target</code></dt><dd>Attack an enemy unit by ID.</dd>
-      <dt><code>C unit</code></dt><dd>Capture the city under this unit.</dd>
+      <dt><code>C unit</code></dt><dd>Capture the city under this unit now. You can leave it out: a unit that can capture, and is on a city that isn’t yours with its action unused when your turn ends, captures then.</dd>
       <dt><code>B city type</code></dt><dd>Build a unit, for example <code>B 0 I</code> for infantry at city 0.</dd>
       <dt><code>L wagon [amount]</code><br><code>U wagon [amount]</code></dt><dd>On Islets, load wheat or bread, or unload at a friendly city. Omit the amount to transfer as much as possible.</dd>
     </dl>

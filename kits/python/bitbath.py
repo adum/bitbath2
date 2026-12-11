@@ -204,6 +204,13 @@ class Rules:
         return self.constants.get("supply", 0) == 1
 
     @property
+    def auto_capture(self):
+        """Whether a unit left on a city it could capture does so as its
+        player's turn ends, with no order (SPEC §3.5). The init message names
+        this rule only when it's off."""
+        return self.constants.get("auto_capture", 1) == 1
+
+    @property
     def naval(self):
         """Whether transports can carry land units across water."""
         return (any(t.transport for t in self.unit_types.values())
@@ -459,7 +466,10 @@ class Bot:
         return reply
 
     def capture(self, unit):
-        """Captures, or adds capture progress to, the city unit stands on."""
+        """Captures, or adds capture progress to, the city unit stands on.
+        With rules.auto_capture a unit left there captures as the turn ends
+        anyway, so this is for capturing at once: the city is then yours for
+        the rest of the turn."""
         unit = self._unit(unit)
         reply = self._order("C %d" % unit.id)
         if reply.ok:

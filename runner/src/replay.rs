@@ -2,7 +2,7 @@
 //! and a result. Replays store orders, not states; reading one re-simulates
 //! the game with the engine.
 
-use bitbath_engine::Game;
+use bitbath_engine::{Capture, Game};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -86,7 +86,8 @@ impl Replay {
     }
 
     /// Re-simulates every recorded order, calling `visit` with the game, the
-    /// turn record, and each order with its reply. Checks the re-simulation
+    /// turn record, each order with its reply, and the captures made as each
+    /// turn ended. Checks the re-simulation
     /// against the recording: each turn's rejected orders (or, in replays
     /// recorded before turns counted them, each player's total), then the
     /// outcome. Forfeits come from the result, since the runner decides them.
@@ -127,8 +128,11 @@ impl Replay {
                 )));
             }
             rejected_by[player as usize] += rejected;
-            game.end_turn();
-            visit(Visit::TurnEnd { turn });
+            let captures = game.end_turn();
+            visit(Visit::TurnEnd {
+                turn,
+                captures: &captures,
+            });
         }
         if let Some(result) = self.result() {
             // The recorded count also includes orders refused for limits,
@@ -186,6 +190,8 @@ pub enum Visit<'a> {
     },
     TurnEnd {
         turn: &'a Value,
+        /// The captures made as the turn ended, with no order.
+        captures: &'a [Capture],
     },
 }
 
@@ -248,6 +254,7 @@ pub fn summary(replay: &Replay, all_orders: bool) -> Result<String, String> {
     let mut built: BTreeMap<char, u32> = BTreeMap::new();
     let mut rejected = 0;
     let mut header = String::new();
+    let capture_points = game.rules.c.capture_points;
     let game = replay.resimulate(|visit| match visit {
         Visit::TurnStart { game, .. } => {
             let p = game.player;
@@ -336,7 +343,19 @@ pub fn summary(replay: &Replay, all_orders: bool) -> Result<String, String> {
                 _ => {}
             }
         }
-        Visit::TurnEnd { turn } => {
+        Visit::TurnEnd { turn, captures } => {
+            for c in captures {
+                if all_orders {
+                    let result = if c.taken {
+                        "OK captured".to_string()
+                    } else {
+                        format!("OK {} {capture_points}", c.progress)
+                    };
+                    events.push(format!("turn ends: unit {} captures at city {} -> {result}", c.unit, c.city));
+                } else if c.taken {
+                    events.push(format!("unit {} captures city {} as the turn ends", c.unit, c.city));
+                }
+            }
             let orders = turn["orders"].as_array().map_or(0, |a| a.len());
             let mut line = format!("{header} {orders} orders, {rejected} rejected, {} ms", turn["used_ms"]);
             if turn["skipped"] == true {
@@ -442,6 +461,44 @@ mod tests {
         assert!(replay(None, Some(forfeit(1))).resimulate(|_| {}).is_ok());
         let err = replay(None, Some(forfeit(0))).resimulate(|_| {}).unwrap_err();
         assert!(err.contains("rejects 1 of player 1's orders, but 0"), "{err}");
+    }
+
+    /// Three turns in which player 1's first infantry steps onto the neutral
+    /// city next to its home and is given no other order.
+    fn idle_on_a_city(setup: Vec<String>) -> Replay {
+        let turn = |round: u64, player: u64, orders: &[&str]| {
+            json!({"type": "turn", "round": round, "player": player, "orders": orders, "rejected": 0, "used_ms": 1})
+        };
+        Replay {
+            header: json!({"type": "header", "setup": setup}),
+            records: vec![turn(1, 1, &["M 1 0"]), turn(1, 2, &[]), turn(2, 1, &[]), forfeit(0)],
+        }
+    }
+
+    #[test]
+    fn captures_as_a_turn_ends_are_played_back_and_reported() {
+        let map = "MAP 6 4\nROW CC....\nROW ......\nROW ......\nROW .....C\nCITY 0 0 0 1\nCITY 1 1 0 0\nCITY 2 4 3 2";
+        let made: Vec<String> = map.lines().map(String::from).collect();
+        let recorded = Game::from_setup(map.lines()).unwrap().setup_lines(true);
+        assert!(recorded.contains(&"RULE auto_capture 1".to_string()));
+        for setup in [made, recorded.clone()] {
+            let replay = idle_on_a_city(setup);
+            let game = replay.resimulate(|_| {}).unwrap();
+            assert_eq!(game.cities[1].owner, 1);
+            let text = summary(&replay, false).unwrap();
+            assert!(text.contains("      unit 1 captures city 1 as the turn ends\n"), "{text}");
+            assert_eq!(text.matches("captures").count(), 1, "{text}");
+            let text = summary(&replay, true).unwrap();
+            assert!(text.contains("      turn ends: unit 1 captures at city 1 -> OK 100 200\n"), "{text}");
+            assert!(text.contains("      turn ends: unit 1 captures at city 1 -> OK captured\n"), "{text}");
+        }
+
+        // A game recorded before the rule existed plays back as it was played.
+        let before: Vec<String> = recorded.into_iter().filter(|l| !l.contains("auto_capture")).collect();
+        let replay = idle_on_a_city(before);
+        let game = replay.resimulate(|_| {}).unwrap();
+        assert_eq!((game.cities[1].owner, game.cities[1].progress), (0, 0));
+        assert!(!summary(&replay, true).unwrap().contains("captures"));
     }
 
     #[test]

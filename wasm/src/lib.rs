@@ -129,8 +129,11 @@ pub unsafe extern "C" fn bb_load(
     }
 }
 
-/// Outputs the state after the first `step` steps as JSON. Returns 0, or -1
-/// if no game is loaded.
+/// Outputs the state after the first `step` steps as JSON. Where a turn's
+/// last step is the one before `step`, and the turn is over, the state is
+/// the turn's end, and `auto` lists the captures that end made with no order
+/// (SPEC §3.5), each as unit, city, progress, and whether the city changed
+/// hands. Returns 0, or -1 if no game is loaded.
 #[no_mangle]
 pub extern "C" fn bb_seek(step: u32) -> i32 {
     VIEWER.with(|v| match v.borrow().as_ref() {
@@ -430,8 +433,8 @@ fn info_json(game: &Game) -> String {
     s.push_str(&sites.join(","));
     let _ = write!(
         s,
-        "],\"supply\":{},\"capture_points\":{}}}",
-        game.rules.c.supply, game.rules.c.capture_points
+        "],\"supply\":{},\"capture_points\":{},\"auto_capture\":{}}}",
+        game.rules.c.supply, game.rules.c.capture_points, game.rules.c.auto_capture
     );
     s
 }
@@ -469,11 +472,21 @@ impl Viewer {
         for s in &self.steps[*start..step] {
             reply = apply(&mut game, s);
         }
-        // No turn step follows the last turn to end it, so end it here. That
-        // lets the round limit decide the game, as it did when it was played.
-        if step == self.steps.len() && !self.open && game.player != 0 && game.outcome.is_none() {
-            game.end_turn();
-        }
+        // A turn is over once the next turn's step follows its last one. No
+        // step follows the last turn, which is over unless it's still being
+        // played. The state at a turn's last step is its end: units left on
+        // cities have captured, and the round limit has decided the game, as
+        // when it was played.
+        let over = match self.steps.get(step) {
+            Some(Step::Turn(_)) => true,
+            Some(Step::Order(_)) => false,
+            None => !self.open,
+        };
+        let auto = if over && game.player != 0 && game.outcome.is_none() {
+            game.end_turn()
+        } else {
+            Vec::new()
+        };
 
         let mut out = format!(
             "{{\"step\":{step},\"round\":{},\"player\":{},\"gold\":[{},{}],\"units\":[",
@@ -546,6 +559,11 @@ impl Viewer {
 
         let reply: Vec<String> = reply.iter().map(|r| esc(r)).collect();
         let _ = write!(out, ",\"reply\":[{}]", reply.join(","));
+        let auto: Vec<String> = auto
+            .iter()
+            .map(|c| format!("[{},{},{},{}]", c.unit, c.city, c.progress, c.taken as u8))
+            .collect();
+        let _ = write!(out, ",\"auto\":[{}]", auto.join(","));
         match &game.outcome {
             Some(o) => {
                 let _ = write!(out, ",\"outcome\":[{},{}]}}", o.winner, esc(&o.reason));
@@ -603,6 +621,75 @@ mod tests {
         assert!(unfinished.state_json(3).ends_with("\"outcome\":null}"));
         // Player 1 built a unit, so the tiebreak gives them the bigger army.
         assert!(viewer.state_json(3).ends_with("\"outcome\":[1,\"army\"]}"));
+    }
+
+    /// Player 1's home is next to a neutral city, city 1.
+    const NEIGHBOURS: &str = "MAP 6 4\nROW CC....\nROW ......\nROW ......\nROW .....C\nCITY 0 0 0 1\nCITY 1 1 0 0\nCITY 2 4 3 2";
+
+    /// The part of a state from `key` to the end of its list.
+    fn list<'a>(state: &'a str, key: &str) -> &'a str {
+        let from = state.find(&format!("\"{key}\":[")).unwrap_or_else(|| panic!("no {key} in {state}"));
+        let rest = &state[from..];
+        let depth_end = rest
+            .char_indices()
+            .scan(0i32, |depth, (i, c)| {
+                *depth += (c == '[') as i32 - (c == ']') as i32;
+                Some((i, c, *depth))
+            })
+            .find(|&(_, c, depth)| c == ']' && depth == 0)
+            .unwrap()
+            .0;
+        &rest[..=depth_end]
+    }
+
+    #[test]
+    fn a_finished_turn_shows_as_ended_with_the_captures_its_end_made() {
+        let setup = Game::from_setup(NEIGHBOURS.lines()).unwrap().setup_lines(true).join("\n");
+        // Unit 1 steps onto city 1 and is given no other order, for two turns.
+        let script = "T 1\nO M 1 0\nT 2\nT 1\n";
+        let (replay, info) = load(&setup, script, false).unwrap();
+        assert!(info.contains("\"capture_points\":200,\"auto_capture\":1"), "{info}");
+        let city = |state: &str| list(state, "cities").split("],[").nth(1).unwrap().to_string();
+
+        // Mid-turn nothing has been captured.
+        assert_eq!(list(&replay.state_json(1), "auto"), "\"auto\":[]");
+        assert_eq!(city(&replay.state_json(1)), "0,0,0,0");
+        // The turn's last step shows its end.
+        assert_eq!(list(&replay.state_json(2), "auto"), "\"auto\":[[1,1,100,0]]");
+        assert_eq!(city(&replay.state_json(2)), "0,1,100,0");
+        // Player 2's turn, which has no orders, ends with nothing to capture.
+        assert_eq!(list(&replay.state_json(3), "auto"), "\"auto\":[]");
+        assert_eq!(city(&replay.state_json(3)), "0,1,100,0");
+        // The replay's last turn is over, and takes the city.
+        assert_eq!(list(&replay.state_json(4), "auto"), "\"auto\":[[1,1,0,1]]");
+        assert_eq!(city(&replay.state_json(4)), "1,0,0,1");
+
+        // The same steps in a game still being played: its last turn isn't over.
+        let (unfinished, _) = load(&setup, script, true).unwrap();
+        assert_eq!(unfinished.state_json(2), replay.state_json(2));
+        assert_eq!(list(&unfinished.state_json(4), "auto"), "\"auto\":[]");
+        assert_eq!(city(&unfinished.state_json(4)), "0,1,100,0");
+
+        // Played live, a turn shows its end once it's ended.
+        let (mut live, _) = load(&setup, "", false).unwrap();
+        for line in ["T 1", "O M 1 0"] {
+            live.push(parse_step(line).unwrap().unwrap());
+        }
+        assert_eq!(list(&live.state_json(2), "auto"), "\"auto\":[]");
+        assert!(!live.end());
+        assert_eq!(live.state_json(2), replay.state_json(2));
+        live.push(parse_step("T 2").unwrap().unwrap());
+        assert_eq!(live.state_json(2), replay.state_json(2));
+        assert_eq!(live.state_json(3), unfinished.state_json(3));
+
+        // A game recorded before the rule existed shows none of it.
+        let before: Vec<&str> = setup.lines().filter(|l| !l.contains("auto_capture")).collect();
+        let (old, info) = load(&before.join("\n"), script, false).unwrap();
+        assert!(info.contains("\"auto_capture\":0"), "{info}");
+        for k in 0..=4 {
+            assert_eq!(list(&old.state_json(k), "auto"), "\"auto\":[]");
+            assert_eq!(city(&old.state_json(k)), "0,0,0,0");
+        }
     }
 
     #[test]
