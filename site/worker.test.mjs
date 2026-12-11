@@ -447,3 +447,64 @@ test("personal API keys, private games, revisions and full server matches", asyn
   assert.equal((await api("account/key", token)).status, 401);
   assert.equal((await api("v1/me", key)).status, 200);
 });
+
+test("a login takes the account's name or its email", async () => {
+  const env = { DB: localDatabase() };
+  const url = "https://bitbath.test/api/account/";
+  const post = (path, data) => worker.fetch(new Request(url + path, { method: "POST", body: JSON.stringify(data) }), env);
+  const register = async (name, email, password) => (await (await post("register", { name, email, password })).json()).user;
+  const login = async data => {
+    const response = await post("login", data);
+    return [response.status, await response.json()];
+  };
+  const alice = await register("Alice", "alice@example.test", "a's");
+  const bob = await register("Bob Stone", "bob@example.test", "b's");
+  assert.deepEqual(alice, { id: alice.id, name: "Alice", email: "alice@example.test" });
+
+  // By its name, whatever the capitals and the spaces around it, and by its email.
+  for (const who of ["Alice", "alice", " ALICE ", "alice@example.test", " Alice@Example.Test"]) {
+    const [status, answer] = await login({ login: who, password: "a's" });
+    assert.equal(status, 200, who);
+    assert.deepEqual(answer.user, alice, who);
+    const me = await worker.fetch(new Request(url + "me", { headers: { Authorization: "Bearer " + answer.token } }), env);
+    assert.deepEqual((await me.json()).user, alice, who);
+  }
+  assert.deepEqual((await login({ login: "bob stone", password: "b's" }))[1].user, bob);
+  // A page from before sends it as the email, and a name there is a name.
+  assert.deepEqual((await login({ email: "alice@example.test", password: "a's" }))[1].user, alice);
+  assert.deepEqual((await login({ email: "Alice", password: "a's" }))[1].user, alice);
+
+  // A wrong password, and a name or an email that no account has, get one answer.
+  const wrong = [401, { error: "Username, email or password is incorrect." }];
+  for (const [who, password] of [["Alice", "b's"], ["alice@example.test", "b's"], ["Carol", "a's"],
+      ["carol@example.test", "a's"], ["Alic", "a's"], ["Al%", "a's"], ["_lice", "a's"], ["Bob", "b's"]])
+    assert.deepEqual(await login({ login: who, password }), wrong, who);
+
+  // What is no login at all.
+  for (const data of [{ login: "", password: "a's" }, { login: "   ", password: "a's" }, { password: "a's" },
+      { login: 7, password: "a's" }, { login: "a".repeat(255), password: "a's" }])
+    assert.deepEqual(await login(data), [400, { error: "Enter your username or email, and your password." }]);
+  for (const data of [{ login: "Alice" }, { login: "Alice", password: "" }, { login: "Alice", password: 7 }])
+    assert.deepEqual(await login(data), [400, { error: "Enter a password." }]);
+
+  // A name that two accounts have can't say which of them it is, with either password. Each still has its email.
+  const twin = await register("ALICE", "twin@example.test", "t's");
+  assert.notEqual(twin.id, alice.id);
+  for (const password of ["a's", "t's", "neither"])
+    assert.deepEqual(await login({ login: "alice", password }),
+      [409, { error: "More than one account has that username. Log in with your email." }]);
+  assert.deepEqual((await login({ login: "alice@example.test", password: "a's" }))[1].user, alice);
+  assert.deepEqual((await login({ login: "twin@example.test", password: "t's" }))[1].user, twin);
+
+  // An account named like another account's email doesn't get in its way: an email is its own account's.
+  const mallory = await register("bob@example.test", "mallory@example.test", "m's");
+  assert.deepEqual((await login({ login: "bob@example.test", password: "b's" }))[1].user, bob);
+  assert.deepEqual(await login({ login: "bob@example.test", password: "m's" }), wrong);
+  assert.deepEqual((await login({ login: "mallory@example.test", password: "m's" }))[1].user, mallory);
+
+  // Registering still takes an email, and nothing else in its place.
+  for (const email of ["Dan", "", undefined]) {
+    const response = await post("register", { name: "Dan", email, login: "dan@example.test", password: "d's" });
+    assert.deepEqual([response.status, await response.json()], [400, { error: "Enter a name, a valid email, and a password." }]);
+  }
+});

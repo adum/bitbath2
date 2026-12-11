@@ -64,6 +64,9 @@ const PlayerAccount = (() => {
     status.textContent = "";
     nameField.parentElement.hidden = !registering;
     nameField.required = registering;
+    // Logging in takes the account's name or its email. Registering needs the email.
+    emailField.previousSibling.data = registering ? "Email" : "Username or email";
+    emailField.type = registering ? "email" : "text";
     passwordField.autocomplete = registering ? "new-password" : "current-password";
     submit.textContent = registering ? "Create account" : "Log in";
     toggle.textContent = registering ? "Already registered? Log in" : "Create an account";
@@ -75,7 +78,7 @@ const PlayerAccount = (() => {
     dialog.setAttribute("aria-labelledby", "account-title");
     dialog.innerHTML = '<div class="account-head"><h2 id="account-title"></h2><button type="button" class="account-close" aria-label="Close">×</button></div>' +
       '<form class="account-form"><label>Name<input name="name" autocomplete="nickname" maxlength="48"></label>' +
-      '<label>Email<input name="email" type="email" autocomplete="username" maxlength="254" required></label>' +
+      '<label>Email<input name="email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" required></label>' +
       '<label>Password<input name="password" type="password" required></label><button class="account-submit"></button></form>' +
       '<p class="account-status" role="status"></p><button type="button" class="account-toggle"></button>';
     document.body.append(dialog);
@@ -96,8 +99,9 @@ const PlayerAccount = (() => {
       event.preventDefault();
       if (submit.disabled) return;
       submit.disabled = toggle.disabled = true;
-      const input = { email: emailField.value, password: passwordField.value };
-      if (mode === "register") input.name = nameField.value;
+      const input = mode === "register"
+        ? { name: nameField.value, email: emailField.value, password: passwordField.value }
+        : { login: emailField.value, password: passwordField.value };
       try {
         const res = await fetch("/api/account/" + mode, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
         const data = await res.json();

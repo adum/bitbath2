@@ -62,9 +62,15 @@ async function account(db, action, request) {
   const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
   const password = body?.password;
   const name = typeof body?.name === "string" ? body.name.trim() : "";
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 ||
-      typeof password !== "string" || !password.length || (action === "register" && (!name || name.length > 48))) {
-    return json({ error: "Enter a valid email, a password, and a name when registering." }, 400);
+  // A login says who it is by the account's name or its email. A page from
+  // before it could be a name sends it as the email.
+  const who = typeof body?.login === "string" ? body.login.trim() : typeof body?.email === "string" ? body.email.trim() : "";
+  if (typeof password !== "string" || !password.length) return json({ error: "Enter a password." }, 400);
+  if (action === "register") {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 || !name || name.length > 48)
+      return json({ error: "Enter a name, a valid email, and a password." }, 400);
+  } else if (!who || who.length > 254) {
+    return json({ error: "Enter your username or email, and your password." }, 400);
   }
   const now = Date.now();
   const source = await digest(request.headers.get("CF-Connecting-IP") || "local");
@@ -79,23 +85,31 @@ async function account(db, action, request) {
   const writes = [db.prepare("DELETE FROM sessions WHERE expires <= ?").bind(now)];
   let user;
   if (action === "register") {
-    user = { id: crypto.randomUUID(), name };
+    user = { id: crypto.randomUUID(), name, email };
     const salt = random(16);
     const derived = await hashPassword(password, salt, 100000);
     writes.push(db.prepare("INSERT INTO accounts (id, name, email, password_hash) VALUES (?, ?, ?, ?) ON CONFLICT(email) DO NOTHING")
       .bind(user.id, name, email, ["pbkdf2-sha512", 100000, salt, derived].join("$")));
   } else {
-    const row = await db.prepare("SELECT id, name, password_hash FROM accounts WHERE email = ?").bind(email).first();
+    // The account whose email it is, or else the one account of that name,
+    // whatever its capitals. Names aren't unique, and a name that several
+    // accounts have can't say which of them it is.
+    const { results: found } = await db.prepare(`SELECT id, name, email, password_hash FROM accounts
+      WHERE email = ? OR name = ? COLLATE NOCASE ORDER BY email = ? DESC LIMIT 2`)
+      .bind(who.toLowerCase(), who, who.toLowerCase()).all();
+    const row = found[0]?.email === who.toLowerCase() || found.length === 1 ? found[0] : null;
+    if (!row && found.length)
+      return json({ error: "More than one account has that username. Log in with your email." }, 409);
     const [, rounds, salt, expected] = row?.password_hash.split("$") || ["", "100000", "0".repeat(32), "0".repeat(64)];
     const derived = await hashPassword(password, salt, Number(rounds));
-    if (!matches(derived, expected) || !row) return json({ error: "Email or password is incorrect." }, 401);
-    user = { id: row.id, name: row.name };
+    if (!matches(derived, expected) || !row) return json({ error: "Username, email or password is incorrect." }, 401);
+    user = { id: row.id, name: row.name, email: row.email };
   }
   writes.push(db.prepare("INSERT INTO sessions (token_hash, account_id, expires) SELECT ?, id, ? FROM accounts WHERE id = ? RETURNING account_id")
     .bind(tokenDigest, now + 30 * 86400000, user.id));
   const result = await db.batch(writes);
   if (!result.at(-1).results.length) return json({ error: "That email is already registered." }, 409);
-  return json({ token, user: { ...user, email } }, action === "register" ? 201 : 200);
+  return json({ token, user }, action === "register" ? 201 : 200);
 }
 
 function check(ok) {
