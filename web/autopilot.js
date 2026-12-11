@@ -275,8 +275,8 @@ var BitbathAutopilot = (function () {
      * Gather resources: a wagon carries wheat from a site to a city, and goes
      * back for more. From is a site, or a Field marker for the sites near
      * it, or else any site on the wagon's island. To is one of the player's
-     * cities, or else the one on the island nearest those sites. It leaves a
-     * site once it carries `TUNE.wagonLoad`, or the site has no more.
+     * cities, or else the one on the island nearest those sites. It takes
+     * what it loads at a site straight to the city.
      *
      * It hands the wagon back when that can't go on: the site or city isn't
      * on its island or isn't there, the city isn't the player's, an enemy
@@ -317,10 +317,12 @@ var BitbathAutopilot = (function () {
         if (!city) return this.handBack(w, "You have no city on its island.");
       }
       const at = this.world.index(w.hex);
-      const here = view.siteAt(w.hex);
       const goods = w.wheat + w.bread;
       const cargo = goods.toLocaleString() + (w.wheat ? " wheat" : " bread");
-      if (goods >= TUNE.wagonLoad || (goods > 0 && !(here && open.includes(here) && here.wheat > 0 && this.loadable(w) > 0))) {
+      // Whatever it carries goes to the city now. Loading takes a wagon's
+      // turn, and a site keeps growing while the wagon is away, so waiting
+      // there for a fuller load gains no wheat: it only holds back what it has.
+      if (goods > 0) {
         if (!on(city)) {
           const field = this.once("to-city:" + city.id, () => this.distanceField([city.hex]));
           if (field.get(at) === undefined) return this.handBack(w, "It can't get to City " + city.id + ".");

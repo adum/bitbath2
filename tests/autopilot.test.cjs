@@ -221,6 +221,14 @@ test("a wagon told to gather from a site brings its wheat to the city it was tol
   };
   for (const o of loads) assert.deepEqual(where(o), [site.q, site.r], o.line + " in turn " + o.turn);
   for (const o of unloads) assert.deepEqual(where(o), [home.q, home.r], o.line + " in turn " + o.turn);
+  // It takes each load straight to the city, instead of waiting on the site
+  // for the wheat that grows there each round.
+  const carrying = (/** @type {any} */ o) => {
+    const unit = Kit.View.fromState(game.world, game.engine.seek(o.step - 1), 1).units.get(wagon.id);
+    return unit.wheat + unit.bread;
+  };
+  for (const o of loads) assert.equal(carrying(o), 0, o.line + " in turn " + o.turn + " loads a wagon that already carries wheat");
+  assert.ok(unloads[0].turn < 8, "the first wheat reaches the city in turn " + unloads[0].turn + ", not in the first 4 rounds");
   assert.deepEqual(game.handBacks.filter((h) => h.size), [], "the wagon is never handed back");
 });
 
