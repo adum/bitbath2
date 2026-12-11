@@ -207,6 +207,11 @@ def main():
     p.add_argument("--no-references", action="store_true", help="leave the reference bots out")
     p.add_argument("--allow-other-kits", action="store_true",
                    help="also play entries that were built from another kit than the image's")
+    p.add_argument("--new-kit", action="store_true",
+                   help="go on with a season that was played with another kit than the image's, for a change to "
+                        "the rules too small to start a season over: its games stay, the games played from now "
+                        "on are the image's engine's, and its reference bots are the image's kit's (default: "
+                        "such a season is refused)")
     p.add_argument("--guest", action="append", default=[], metavar="NAME",
                    help="also play this guest from guests/ against the whole field; repeatable. Its games and "
                         "the ratings with it go to the season's guests/ directory, and the season's own "

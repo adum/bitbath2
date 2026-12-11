@@ -280,11 +280,17 @@ def arena(args):
     if state["bots"] and state.get("track", tracks.FIRST) != track["name"]:
         raise BenchmarkError(f"season '{season.name}' is of the {state.get('track', tracks.FIRST)} track: "
                              "start a new --season")
-    if state.get("kit_sha256", image["kit_sha256"]) != image["kit_sha256"]:
-        raise BenchmarkError(f"season '{season.name}' was played with another kit: start a new --season")
+    # A season moves to the image's kit only when told to, with --new-kit:
+    # for a change to the rules too small to start a season over. Its games
+    # so far stay. Its reference bots come from the kit's commit, so they
+    # are that kit's from then on.
+    moving = state.get("kit_sha256", image["kit_sha256"]) != image["kit_sha256"]
+    if moving and not args.new_kit:
+        raise BenchmarkError(f"season '{season.name}' was played with another kit: start a new --season, or go on "
+                             "with this one on the image's kit with --new-kit")
     for name, bot in bots.items():
         known = state["bots"].get(name)
-        if known and known["sha256"] != bot["sha256"]:
+        if known and known["sha256"] != bot["sha256"] and not (moving and bot["kind"] == "reference"):
             raise BenchmarkError(f"'{name}' isn't the bot that season '{season.name}' has games for: "
                                  "start a new --season, or give the entry another name with --name ID=NAME")
     admit(bots, visitors, state, guest_state)
@@ -330,6 +336,14 @@ def arena(args):
         if len(playing) < 2:
             raise BenchmarkError("fewer than two bots passed their checks")
 
+        if moving:
+            # The season's record keeps which kit its games so far were played with.
+            before = {key: state.get(key) for key in ("kit_sha256", "kit_commit", "image")}
+            state.setdefault("earlier_kits", []).append(
+                {**before, "until": now(), "games": 0 if played is None else len(played.splitlines())})
+            print(f"Season '{season.name}' goes on with the image's kit, of commit {commit[:12]}. Its "
+                  f"{state['earlier_kits'][-1]['games']} games so far were played with the kit of commit "
+                  f"{(before['kit_commit'] or 'unknown')[:12]}, and stay.", flush=True)
         # The season's own record names no guest, and the guests have one of their own.
         state.update(track=track["name"], kit_sha256=image["kit_sha256"], kit_commit=commit, image=image["id"],
                      settings=settings, failed_checks={name: why for name, why in failed.items() if name in bots})

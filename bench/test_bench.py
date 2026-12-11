@@ -413,6 +413,8 @@ class FakeArena:
     def __init__(self):
         self.files, self.tournaments, self.failing, self.refreshed, self.minutes = {}, [], set(), 0, 0
         self.seeds = []
+        # The image's kit, and the files of it that a reference bot has beside its own.
+        self.kit, self.commit, self.kit_files = "kit", "c" * 40, {}
 
     def now(self):
         """The time, which is a minute later each time it is asked."""
@@ -424,7 +426,7 @@ class FakeArena:
         return self
 
     def preflight(self, track):
-        return {"id": "sha256:image", "track": track, "kit_commit": "c" * 40, "kit_sha256": "kit"}
+        return {"id": "sha256:image", "track": track, "kit_commit": self.commit, "kit_sha256": self.kit}
 
     def __enter__(self):
         return self
@@ -485,10 +487,12 @@ class GuestsInTheArena(unittest.TestCase):
         """One arena run in the season s1 under `home`, with naval and
         forager as the track's reference bots. Returns what it printed."""
         args = dict(track="islets", season="s1", entry=[], name=[], guest=[], keep_seasons=True, no_references=False,
-                    allow_other_kits=False, jobs=1, hours=1, cpus=2, memory="1g", image=None, guest_seeds=None)
+                    allow_other_kits=False, new_kit=False, jobs=1, hours=1, cpus=2, memory="1g", image=None,
+                    guest_seeds=None)
         references = lambda settings, commit: {
             name: {"kind": "reference", "source": f"bots/{name}_bot.py",
-                   "archive": archive_of({"bot.toml": f'run = "{name}"\n'.encode()})} for name in ("naval", "forager")}
+                   "archive": archive_of({"bot.toml": f'run = "{name}"\n'.encode(), **world.kit_files})}
+            for name in ("naval", "forager")}
         with mock.patch.multiple(arena, Docker=world.docker, stream=world.stream, download=world.download,
                                  committed=lambda commit, path: b"", reference_bots=references, now=world.now,
                                  refresh_leaderboard=world.refresh, SEASONS=home / "arena", ENTRIES=home / "entries"), \
@@ -597,6 +601,70 @@ class GuestsInTheArena(unittest.TestCase):
             self.assertEqual(world.tournaments[-1][0], "/workspace/arena/out")
             with self.assertRaisesRegex(BenchmarkError, "no guest of that name"):
                 self.play(world, home, guest=["nobody"])
+
+    def seal(self, home, contents):
+        """A sealed entry e1, named model, built from the first kit."""
+        folder = home / "entries" / "e1"
+        folder.mkdir(parents=True, exist_ok=True)
+        archive = archive_of({"bot.toml": contents})
+        (folder / "submission.tar").write_bytes(archive)
+        record = {"id": "e1", "name": "model", "track": "islets", "sealed": True, "image": {"kit_sha256": "kit"},
+                  "submission_sha256": hashlib.sha256(archive).hexdigest()}
+        (folder / "entry.json").write_text(json.dumps(record), encoding="utf-8")
+
+    def test_a_season_goes_on_with_another_kit_only_when_told_to(self):
+        world = FakeArena()
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            season = home / "arena" / "s1"
+            state = lambda: json.loads((season / "arena.json").read_text(encoding="utf-8"))
+            self.seal(home, b'run = "model"\n')
+            self.play(world, home)
+            first, games = state(), (season / "games.jsonl").read_bytes()
+            self.assertEqual(len(games.splitlines()), 12)
+            # The image is built again from a later commit: another kit, and
+            # the reference bots have that kit's file beside their own.
+            world.kit, world.commit, world.kit_files = "kit 2", "d" * 40, {"bitbath.py": b"the kit's"}
+            with self.assertRaisesRegex(BenchmarkError, "played with another kit: .* --new-kit"):
+                self.play(world, home, allow_other_kits=True)
+            # The entry is of the first kit, so it plays on as any entry of another kit does.
+            with self.assertRaisesRegex(BenchmarkError, "--allow-other-kits"):
+                self.play(world, home, new_kit=True)
+            self.assertEqual(state(), first)
+            said = self.play(world, home, new_kit=True, allow_other_kits=True)
+            self.assertIn("Season 's1' goes on with the image's kit, of commit dddddddddddd. Its 12 games so far "
+                          "were played with the kit of commit cccccccccccc, and stay.", said)
+            moved = state()
+            self.assertEqual((moved["kit_sha256"], moved["kit_commit"]), ("kit 2", "d" * 40))
+            (earlier,) = moved["earlier_kits"]
+            self.assertEqual({key: earlier[key] for key in ("kit_sha256", "kit_commit", "image", "games")},
+                             {"kit_sha256": "kit", "kit_commit": "c" * 40, "image": "sha256:image", "games": 12})
+            # Its reference bots are the new kit's, and its entry is the bot it was.
+            for name in ("naval", "forager"):
+                self.assertNotEqual(moved["bots"][name]["sha256"], first["bots"][name]["sha256"])
+            self.assertEqual(moved["bots"]["model"], first["bots"]["model"])
+            # No game is played again, so the season's date stays that of its last game.
+            self.assertEqual((season / "games.jsonl").read_bytes(), games)
+            self.assertEqual(world.tournaments[-1][2], 0)
+            self.assertEqual(moved["updated"], first["updated"])
+            # From then on that is the season's kit: it needs no option, and notes nothing more.
+            self.assertNotIn("goes on with the image's kit", self.play(world, home, allow_other_kits=True))
+            self.assertEqual(state()["earlier_kits"], [earlier])
+            self.assertNotIn("goes on with the image's kit", self.play(world, home, new_kit=True, allow_other_kits=True))
+            self.assertEqual(state()["earlier_kits"], [earlier])
+
+    def test_a_season_that_takes_another_kit_keeps_its_entries_as_they_were(self):
+        world = FakeArena()
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            self.seal(home, b'run = "model"\n')
+            self.play(world, home)
+            world.kit, world.kit_files = "kit 2", {"bitbath.py": b"the kit's"}
+            # Only a reference bot changes with the kit. An entry's name still means the bot it was sealed as.
+            self.seal(home, b'run = "another model"\n')
+            with self.assertRaisesRegex(BenchmarkError, "'model' isn't the bot that season 's1' has games for"):
+                self.play(world, home, new_kit=True, allow_other_kits=True)
+            self.assertNotIn("earlier_kits", json.loads((home / "arena" / "s1" / "arena.json").read_text("utf-8")))
 
     def test_a_name_means_one_bot_in_a_season(self):
         guest = lambda sha: {"kind": "guest", "sha256": sha}
