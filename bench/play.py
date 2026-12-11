@@ -349,11 +349,17 @@ def follow(command, directory, verbose, env):
         process.stdout.close()
 
 
+def some(number, one, many=None):
+    """A count with its noun: 1 reply, 2 replies."""
+    return f"{number:,} {one if number == 1 else many or one + 's'}"
+
+
 def turn_lines(turn, verbose):
     """One of the model's turns, as the lines printed while a game is played."""
     ended = "" if turn["ended"] == "player" else f"  ({ENDED.get(turn['ended'], turn['ended'])})"
-    lines = [f"  round {turn['round']:>3}: {turn['replies']} replies, {len(turn['orders'])} orders, "
-             f"{turn['refused']} refused, {turn['usage']['output']:,} tokens out, {turn['seconds']:.0f} s{ended}"]
+    lines = [f"  round {turn['round']:>3}: {some(turn['replies'], 'reply', 'replies')}, "
+             f"{some(len(turn['orders']), 'order')}, {turn['refused']} refused, "
+             f"{turn['usage']['output']:,} tokens out, {turn['seconds']:.0f} s{ended}"]
     if verbose:
         lines += [f"      {text} -> {result}" for text, result in turn["orders"]]
         if turn.get("notes"):
@@ -371,8 +377,9 @@ def describe(record):
     if totals:
         ended = totals.get("ended") or {}
         short = sum(n for why, n in ended.items() if why in SHORT)
-        lines.append(f"  {totals['turns']} turns, {totals['replies']} replies, {totals['orders']} orders with "
-                     f"{totals['refused']} refused; {short} turns ran out of budget.")
+        lines.append(f"  {some(totals['turns'], 'turn')}, {some(totals['replies'], 'reply', 'replies')}, "
+                     f"{some(totals['orders'], 'order')} with {totals['refused']:,} refused; "
+                     f"{some(short, 'turn')} ran out of budget.")
         usage = totals.get("usage") or {}
         if usage.get("input") or usage.get("output"):
             price = f"; about ${record['cost']['dollars']:.2f}" if record.get("cost") else ""

@@ -1177,10 +1177,20 @@ class TheCommand(unittest.TestCase):
                   "cost": {"dollars": 0.537}}
         self.assertEqual(play.describe(record).splitlines(), [
             "gpt-6-luna lost to naval by cities in round 300.",
-            "  300 turns, 840 replies, 2100 orders with 37 refused; 20 turns ran out of budget.",
+            "  300 turns, 840 replies, 2,100 orders with 37 refused; 20 turns ran out of budget.",
             "  Tokens: 4,000,000 in, 3,500,000 of them from the cache, and 900,000 out, 700,000 of them reasoning; "
             "about $0.54.",
             "  Its turns took 90.0 minutes in all."])
+        one = {**record, "totals": {**record["totals"], "turns": 1, "replies": 1, "orders": 1, "refused": 0,
+                                    "ended": {"replies": 1}}}
+        self.assertEqual(play.describe(one).splitlines()[1],
+                         "  1 turn, 1 reply, 1 order with 0 refused; 1 turn ran out of budget.")
+        turn = {"round": 7, "ended": "player", "replies": 1, "orders": [["build 0 I", "built infantry 9"]],
+                "refused": 0, "usage": {"output": 1234}, "seconds": 8.4, "notes": "hold"}
+        self.assertEqual(play.turn_lines(turn, False), ["  round   7: 1 reply, 1 order, 0 refused, 1,234 tokens out, 8 s"])
+        self.assertEqual(play.turn_lines({**turn, "replies": 8, "orders": [], "ended": "replies"}, True), [
+            "  round   7: 8 replies, 0 orders, 0 refused, 1,234 tokens out, 8 s  (out of replies)",
+            "      notes: hold"])
         void = {**record, "void": "the player gave the game up: no credit"}
         self.assertEqual(play.describe(void).splitlines()[1],
                          "  The game is no measure of its play: the player gave the game up: no credit.")
