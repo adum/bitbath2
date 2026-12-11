@@ -74,7 +74,8 @@
     link.className = g.outcome || "unfinished";
     const match = (g.player || "Guest") + " vs " + g.opponent;
     link.setAttribute("aria-label", g.outcome ? link.textContent + " · watch " + match : "View latest position · " + match);
-    const liveMatch = g.opponentId && !g.outcome;
+    // A match, or a game against a bot the arena's PC hosts, shows no board until it ends.
+    const liveMatch = (g.opponentId || g.hosted) && !g.outcome;
     const tr = row([playerLink(g.playerId, g.player || "Guest"), playerLink(g.opponentId,g.opponent), g.map, g.round,
       liveMatch ? "In progress" : link, time]);
     const mode = document.createElement("small");

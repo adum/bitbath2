@@ -23,6 +23,12 @@
     return row(name, [...facts(g), g.yourTurn ? "Your turn" : "Opponent’s turn"].join(" · "), open);
   }
   function bot(g) {
+    // A bot the arena's PC hosts plays its game as a match, which the site keeps.
+    if (g.hosted) {
+      const open = el("a", g.yourTurn ? "Play your turn" : "View game", g.yourTurn ? "your-turn" : "");
+      open.href = "play.html?match=" + encodeURIComponent(g.id);
+      return row(el("strong", g.opponent), [...facts(g), g.yourTurn ? "Your turn" : "Its turn"].join(" · "), open);
+    }
     const open = el("a", "Resume");
     open.href = "play.html?resume=" + encodeURIComponent(g.id);
     return row(el("strong", g.opponent), [...facts(g), "Last played " + date.format(g.updatedAt)].join(" · "), open);

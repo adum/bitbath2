@@ -5,6 +5,7 @@ import ranked from "../web/ranked-maps.js";
 import { personalRatings, rankedStandings, ratedAccounts, settleRating } from "./ratings.mjs";
 import { uploadsApi } from "./uploads.mjs";
 import { arenaApi } from "./arena.mjs";
+import { hostedBots, startHosted } from "./hosted.mjs";
 const finalSeq = 1000000;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const json = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
@@ -190,8 +191,8 @@ async function scoreboard(db) {
       ORDER BY (COUNT(outcome) > 0) DESC, wins DESC, 1.0 * COUNT(CASE WHEN outcome = 'win' THEN 1 END)
       / NULLIF(COUNT(outcome), 0) DESC, finished DESC, name COLLATE NOCASE LIMIT 100`),
     db.prepare(`SELECT g.id, g.account_id AS playerId, player_name AS player, opponent, human_seat AS seat, g.map_name AS map, round, outcome,
-      updated_at AS updatedAt, second_account_id AS opponentId, opponent_elo IS NOT NULL AS rated, r.elo_before AS eloBefore, r.elo_after AS eloAfter
-      FROM games g LEFT JOIN rating_changes r ON r.game_id = g.id AND r.account_id=g.account_id WHERE round >= 2 ORDER BY updated_at DESC, g.id LIMIT 12`),
+      updated_at AS updatedAt, second_account_id AS opponentId, opponent_elo IS NOT NULL AS rated, r.elo_before AS eloBefore, r.elo_after AS eloAfter,
+      hosted_bot IS NOT NULL AS hosted FROM games g LEFT JOIN rating_changes r ON r.game_id = g.id AND r.account_id=g.account_id WHERE round >= 2 ORDER BY updated_at DESC, g.id LIMIT 12`),
     rankedStandings(db),
   ]);
   return json({ summary: summary.results[0], players: players.results, recent: recent.results, ladders: ladders.results });
@@ -206,7 +207,7 @@ async function profile(db, id, viewer, params) {
   const own = viewer?.id === id;
   const games = (unfinished, offset) => db.prepare(`SELECT g.id, opponent, g.map_name AS map, round, outcome,
     updated_at AS updatedAt, opponent_elo IS NOT NULL AS rated, elo_after - elo_before AS delta,
-    multiplayer, opponent_id AS opponentId, active_seat=human_seat AS yourTurn
+    multiplayer, hosted, opponent_id AS opponentId, active_seat=human_seat AS yourTurn
     FROM ${participants} g LEFT JOIN rating_changes r ON r.game_id = g.id AND r.account_id=g.account_id WHERE g.account_id = ?
     AND outcome IS ${unfinished ? "NULL" : "NOT NULL"} ${own ? "" : "AND round >= 2"}
     ORDER BY updated_at DESC, g.id LIMIT ? OFFSET ?`).bind(id, limit + 1, offset);
@@ -228,7 +229,7 @@ async function resume(db, id, user) {
   const [, game, turns] = await db.batch([
     db.prepare("UPDATE games SET api_write_id = ? WHERE id = ? AND account_id = ? AND api_revision IS NULL AND outcome IS NULL")
       .bind(writer, id, user.id),
-    db.prepare("SELECT header, opponent, map_name AS map, human_seat AS seat, api_revision AS revision, outcome FROM games WHERE id = ? AND account_id = ? AND second_account_id IS NULL")
+    db.prepare("SELECT header, opponent, map_name AS map, human_seat AS seat, api_revision AS revision, outcome, hosted_bot FROM games WHERE id = ? AND account_id = ? AND second_account_id IS NULL")
       .bind(id, user.id),
     db.prepare("SELECT t.seq, t.revision, t.data FROM turns t JOIN games g ON g.id = t.game_id WHERE g.id = ? AND g.account_id = ? AND g.outcome IS NULL ORDER BY t.seq")
       .bind(id, user.id),
@@ -236,6 +237,8 @@ async function resume(db, id, user) {
   const row = game.results[0];
   if (!row) return json({ error: "Game not found." }, 404);
   if (row.outcome) return json({ error: "This game has finished.", finished: true }, 409);
+  // A game against a hosted bot is played as a match, which the page opens instead.
+  if (row.hosted_bot != null) return json({ error: "This game is played as a match.", match: id }, 409);
   return json({ id, map: row.map, opponent: row.opponent, seat: row.seat, revision: row.revision,
     writer: row.revision == null ? writer : null, header: JSON.parse(row.header),
     lastSeq: turns.results.at(-1)?.seq || 0,
@@ -245,9 +248,12 @@ async function resume(db, id, user) {
 
 async function replay(db, id) {
   // Read the header, turns, and optional result from one consistent snapshot.
+  // A game the site referees between two sides that each see only their own,
+  // against a person or a hosted bot, shows no replay until it has finished.
+  const shown = "((second_account_id IS NULL AND hosted_bot IS NULL) OR outcome IS NOT NULL)";
   const [games, turns] = await db.batch([
-    db.prepare("SELECT header, result FROM games WHERE id = ? AND (second_account_id IS NULL OR outcome IS NOT NULL)").bind(id),
-    db.prepare("SELECT data FROM turns WHERE game_id = ? AND EXISTS (SELECT 1 FROM games WHERE id=turns.game_id AND (second_account_id IS NULL OR outcome IS NOT NULL)) ORDER BY seq").bind(id),
+    db.prepare("SELECT header, result FROM games WHERE id = ? AND " + shown).bind(id),
+    db.prepare("SELECT data FROM turns WHERE game_id = ? AND EXISTS (SELECT 1 FROM games WHERE id=turns.game_id AND " + shown + ") ORDER BY seq").bind(id),
   ]);
   const game = games.results[0];
   if (!game) return json({ error: "Game not found" }, 404);
@@ -276,6 +282,11 @@ export default {
         return user ? json({ key: await revealApiKey(env, user.id) }) : unauthorized();
       }
       if (path === "/api/bots") return json({ bots: [] });
+      if (path === "/api/hosted" && request.method === "GET") return await hostedBots(env);
+      if (path === "/api/hosted/games" && request.method === "POST") {
+        const user = await currentUser(env.DB, request);
+        return user ? await startHosted(env, user, await bodyOf(request)) : unauthorized();
+      }
       if (path === "/api/leaderboard/accounts" && request.method === "GET") {
         const map = url.searchParams.get("map") ?? "islets";
         if (!Object.hasOwn(ranked.names, map)) return json({ error: "Choose Islets or Micro." }, 400);

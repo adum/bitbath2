@@ -10,7 +10,8 @@ const gamePath = new RegExp("^/games/("+uuid+")(/turns|/resign|/draw)?$");
 const json = (data, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 const error = (message, status) => json({ error: message }, status);
 const columns = "id, opponent, map_name AS map, human_seat AS seat, round, outcome, started_at AS startedAt, updated_at AS updatedAt, api_revision AS revision, opponent_elo AS opponentElo";
-const owned = " FROM games WHERE account_id = ? AND second_account_id IS NULL";
+// A game against a hosted bot is played as a match (site/challenges.mjs), not with these.
+const owned = " FROM games WHERE account_id = ? AND second_account_id IS NULL AND hosted_bot IS NULL";
 
 async function signingKey(secret) {
   if (!secret) throw new Error("Missing API signing secret");
@@ -30,10 +31,10 @@ async function authenticate(env, request) {
 }
 function summary(row) {
   const { id, opponent, map, seat, round, outcome, startedAt, updatedAt, revision } = row;
-  return { id, source: row.multiplayer ? "human" : revision == null ? "browser" : "api", opponent, map, seat, round, outcome,
+  return { id, source: row.multiplayer ? "human" : row.hosted ? "hosted" : revision == null ? "browser" : "api", opponent, map, seat, round, outcome,
     status: outcome ? "finished" : "in_progress", rated: row.opponentElo != null, opponentElo: row.multiplayer ? null : row.opponentElo,
-    startedAt, updatedAt, revision, replayUrl: row.multiplayer && !outcome ? null : "/api/games/" + id + "/replay",
-    ...(row.multiplayer ? {yourTurn:row.active_seat === seat} : {}) };
+    startedAt, updatedAt, revision, replayUrl: (row.multiplayer || row.hosted) && !outcome ? null : "/api/games/" + id + "/replay",
+    ...(row.multiplayer || row.hosted ? {yourTurn:row.active_seat === seat} : {}) };
 }
 function details(row) {
   const game = summary(row);
@@ -56,7 +57,7 @@ async function list(db, accountId, params) {
   const offset = Number(params.get("offset") ?? 0);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0)
     return error("Use limit 1–100 and a nonnegative offset.", 400);
-  const { results } = await db.prepare("SELECT " + columns + ",multiplayer,active_seat FROM " + participants + " WHERE account_id=? ORDER BY updated_at DESC, id LIMIT ? OFFSET ?")
+  const { results } = await db.prepare("SELECT " + columns + ",multiplayer,hosted,active_seat FROM " + participants + " WHERE account_id=? ORDER BY updated_at DESC, id LIMIT ? OFFSET ?")
     .bind(accountId, limit + 1, offset).all();
   return json({ games: results.slice(0, limit).map(summary), nextOffset: results.length > limit ? offset + limit : null });
 }
@@ -171,11 +172,12 @@ export async function playerApi(env, request, url) {
   if (path === "/games" && request.method === "GET") return list(env.DB, user.id, url.searchParams);
   if (path === "/games/current" && request.method === "GET") {
     const source = url.searchParams.get("source");
-    if (source && !["api", "browser", "human"].includes(source)) return error("source must be api, browser or human.", 400);
-    const filter = source === "api" ? " AND api_revision IS NOT NULL AND NOT multiplayer" : source === "browser" ? " AND api_revision IS NULL" : source === "human" ? " AND multiplayer" : "";
-    const latest = await env.DB.prepare("SELECT id,multiplayer FROM "+participants+" WHERE account_id=? AND outcome IS NULL"+filter+" ORDER BY updated_at DESC,id LIMIT 1").bind(user.id).first();
+    if (source && !["api", "browser", "human", "hosted"].includes(source)) return error("source must be api, browser, human or hosted.", 400);
+    const filter = source === "api" ? " AND api_revision IS NOT NULL AND NOT multiplayer AND NOT hosted" : source === "browser" ? " AND api_revision IS NULL" :
+      source === "human" ? " AND multiplayer" : source === "hosted" ? " AND hosted" : "";
+    const latest = await env.DB.prepare("SELECT id,multiplayer,hosted FROM "+participants+" WHERE account_id=? AND outcome IS NULL"+filter+" ORDER BY updated_at DESC,id LIMIT 1").bind(user.id).first();
     if (!latest) return json({game:null});
-    if (latest.multiplayer) return humanGame(env,user,latest.id,url.searchParams);
+    if (latest.multiplayer || latest.hosted) return humanGame(env,user,latest.id,url.searchParams);
     const row = await env.DB.prepare(full + " AND id=?").bind(user.id,latest.id).first();
     return json({ game: row ? details(row) : null });
   }

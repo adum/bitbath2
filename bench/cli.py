@@ -93,6 +93,11 @@ def cmd_uploads(args):
     run(args)
 
 
+def cmd_host(args):
+    from .host import run
+    run(args)
+
+
 def main():
     parser = argparse.ArgumentParser(description="The Bitbath bot-building benchmark.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -252,6 +257,19 @@ def main():
                    help="seeds an upload plays the field on, both ways round: the season's first N. A higher N "
                         "than before also plays the uploads already rated on the seeds they're missing (default: 5)")
     p.set_defaults(run=cmd_uploads)
+
+    p = commands.add_parser("host", help="play the Islets season's bots and its guests from this PC, in the games "
+                                         "people start against them on the site's Play page")
+    p.add_argument("--site", help="the site (default: the one used last, or the hosted site)")
+    p.add_argument("--season", help="the Islets season whose bots to host (default: the one web/islets-standings.js shows)")
+    p.add_argument("--new-token", action="store_true",
+                   help="ask for the runner token again, and keep the new one in place of the old")
+    p.add_argument("--bot", action="append", default=[], metavar="NAME",
+                   help="host only this bot, of the season's or its guests; repeatable (default: all of them)")
+    p.add_argument("--jobs", type=int, default=4, help="bots' turns to play at once (default: 4)")
+    p.add_argument("--cpus", default="6", help="CPUs for the bots' container (default: 6)")
+    p.add_argument("--memory", default="12g", help="memory for the bots' container (default: 12g)")
+    p.set_defaults(run=cmd_host)
 
     args = parser.parse_args()
     try:

@@ -22,7 +22,7 @@ from unittest import mock
 import argparse
 import types
 
-from bench import arena, bwrap, cli, gpu, guests, kit, sandbox, signin, tracks, uploads
+from bench import arena, bwrap, cli, gpu, guests, host, kit, sandbox, signin, tracks, uploads
 from bench.arena import chosen_names, clear_seasons, other_seasons, reference_files, sealed_entries
 from bench.harnesses import (AGY_ACCOUNT_HOSTS, GOOGLE_TOKENS, Harness, activity, error_message, failure_kind,
                              load_keys, usage_records)
@@ -1200,6 +1200,181 @@ class ArenaProgress(unittest.TestCase):
         # isn't an upload.
         self.assertEqual(lines, ["up-v1: Elo 1650 (95% interval 1590..1711), #3 of 5 bots, "
                                  "from 190 games: 120 won, 69 lost, 1 drawn"])
+
+
+class ScriptedProgram:
+    """A hosted bot's program for the tests: it says each line of its script
+    after the seconds given with it, or stops at None, and hears what it's sent."""
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.heard = []
+        self.process = types.SimpleNamespace(stdin=types.SimpleNamespace(close=lambda: None),
+                                             wait=lambda timeout=None: 0, poll=lambda: None, kill=lambda: None)
+
+    def send(self, lines):
+        self.heard.extend(lines)
+
+    def read(self, seconds):
+        import queue
+        import time
+        if not self.script:
+            time.sleep(max(0.0, seconds))
+            raise queue.Empty
+        delay, line = self.script[0]
+        if delay > seconds:
+            time.sleep(max(0.0, seconds))
+            self.script[0] = (delay - max(0.0, seconds), line)
+            raise queue.Empty
+        time.sleep(delay)
+        self.script.pop(0)
+        return line
+
+    def stderr(self):
+        return "thread 'main' panicked"
+
+
+class ScriptedReferee:
+    """This PC's copy of the engine, for the tests: every order is OK."""
+
+    def __init__(self, *_):
+        pass
+
+    def load(self, setup, checkpoint):
+        pass
+
+    def init(self, player):
+        return ["INIT", "READY?"]
+
+    def turn(self, time_ms, bank_ms):
+        return [f"TIME {time_ms} {bank_ms}", "GO"]
+
+    def order(self, line):
+        return ["OK"]
+
+    def close(self):
+        pass
+
+
+class HostedSite:
+    """The site, for the tests: a hosted game in which it's always the bot's turn."""
+
+    def __init__(self):
+        self.sent = []
+
+    def call(self, path, data=None, raw=False):
+        if data is None:
+            return {"game": {"botTurn": True, "revision": 7, "round": 3}, "setup": ["RULE time_bank_ms 5000"],
+                    "checkpoint": "cp"}
+        self.sent.append((path.rsplit("/", 1)[-1], data))
+        if path.endswith("/resign"):
+            return {"game": {"outcome": "loss", "round": 3,
+                             "result": {"winner": 1, "reason": data["reason"], "round": 3}}}
+        return {"game": {"outcome": None}, "rejected": 0}
+
+
+class Hosting(unittest.TestCase):
+    def host(self, site=None):
+        bot = {"name": "crashy", "label": "Crashy", "kind": "guest", "about": "", "rating": None, "language": "rust",
+               "run": "crashy", "build": None, "group": 2001, "directory": "/workspace/host/bots/crashy"}
+        played = host.Host(None, site or HostedSite(), {"crashy": bot}, mock.Mock(), "container", None)
+        played.built["crashy"] = True
+        return played
+
+    def test_names_bots_as_the_site_does(self):
+        self.assertEqual(host.label("claude-opus-5-5"), "Claude Opus 5.5")
+        self.assertEqual(host.label("gpt-6-astra-4h"), "GPT\u20116 Astra 4h")
+        self.assertEqual(host.label("deepseek-v4-1-flash-8h"), "DeepSeek V4.1 Flash 8h")
+
+    def test_reads_a_bots_commands_from_its_manifest(self):
+        manifest = b'# a bot\nrun = "python bot.py --name \\"x\\""  # its command\nbuild = \'sh build.sh\'\n'
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w") as tar:
+            info = tarfile.TarInfo("./bot.toml")
+            info.size = len(manifest)
+            tar.addfile(info, io.BytesIO(manifest))
+        self.assertEqual(host.manifest(archive.getvalue()), ('python bot.py --name "x"', "sh build.sh"))
+        self.assertEqual(host.language('python bot.py --name "x"', "sh build.sh"), "python")
+        self.assertEqual(host.language("target/release/bot", "cargo build --release --offline"), "rust")
+
+    def test_keeps_the_clock_as_the_arena_does(self):
+        clock = host.Clock(host.rules_of(["RULE time_bank_ms 5000", "RULE time_increment_ms 1000",
+                                          "RULE time_keep_pct 50", "RULE time_bank_cap_ms 6000"]))
+        self.assertEqual(clock.available(), 6000)
+        clock.spend(200)
+        self.assertEqual(clock.bank, 5400)
+        clock.spend(3000)
+        self.assertEqual(clock.bank, 3400)
+        for _ in range(10):
+            clock.spend(0)
+        self.assertEqual(clock.bank, 6000)
+
+    def test_plays_a_turn_against_its_own_engine(self):
+        game = host.Game({"id": "g1", "bot": "crashy", "seat": 2, "player": "Ana"})
+        game.referee = ScriptedReferee()
+        game.program = ScriptedProgram([(0, "M 1 2 3"), (0, "D thinking"), (0, "END 3")])
+        orders, _, problem = self.host().turn(game, ["TURN 3", "GO"], 6000)
+        self.assertEqual((orders, problem), (["M 1 2 3"], None))
+        self.assertEqual(game.program.heard, ["TURN 3", "GO", "OK"])
+
+    def test_a_program_that_stops_mid_turn_crashed(self):
+        game = host.Game({"id": "g1", "bot": "crashy", "seat": 2, "player": "Ana"})
+        game.referee = ScriptedReferee()
+        game.program = ScriptedProgram([(0, "M 1 2 3"), (0, None)])
+        orders, _, problem = self.host().turn(game, ["GO"], 6000)
+        self.assertEqual(orders, ["M 1 2 3"])
+        self.assertEqual(problem, ("crash", "thread 'main' panicked"))
+
+    def test_orders_after_the_clock_are_late_and_a_turn_never_ended_hung(self):
+        game = host.Game({"id": "g1", "bot": "crashy", "seat": 2, "player": "Ana"})
+        game.referee = ScriptedReferee()
+        game.program = ScriptedProgram([(0.3, "M 1 2 3"), (0, "END 3")])
+        with mock.patch.object(host, "SLACK", 0.05), mock.patch.object(host, "LATE", 1.0):
+            orders, used, problem = self.host().turn(game, ["GO"], 10)
+            self.assertEqual((orders, problem), ([], None))
+            self.assertIn("ERR late the turn is over", game.program.heard)
+            self.assertLess(used, 0.3)
+            game.program = ScriptedProgram([])
+            with mock.patch.object(host, "LATE", 0.05):
+                orders, _, problem = self.host().turn(game, ["GO"], 10)
+        self.assertEqual(problem[0], "hang")
+
+    def test_a_bot_that_crashes_three_turns_in_a_row_gives_the_game_up(self):
+        site = HostedSite()
+        played = self.host(site)
+        summary = {"id": "g1234567890", "bot": "crashy", "seat": 2, "player": "Ana", "botTurn": True}
+        played.games[summary["id"]] = host.Game(summary)
+        said = []
+        start = lambda game, bot, rules: setattr(game, "program", ScriptedProgram([(0, "M 1 2 3"), (0, None)]))
+        with mock.patch.object(host, "Referee", ScriptedReferee), mock.patch.object(host, "say", said.append), \
+                mock.patch.object(played, "start_program", start):
+            for _ in range(3):
+                played.play(summary)
+        self.assertEqual([kind for kind, _ in site.sent], ["turns", "turns", "turns", "resign"])
+        self.assertEqual(site.sent[0][1]["orders"], ["M 1 2 3"])
+        self.assertEqual(site.sent[-1][1]["reason"], "crash")
+        self.assertNotIn(summary["id"], played.games)
+        self.assertIn("(3 of 3 turns in a row)", said[2])
+        self.assertTrue(said[-1].startswith("g1234567 is over in round 3: Ana won (crash)"))
+
+    def test_a_turn_that_goes_wrong_on_this_side_is_said_once_and_tried_again_later(self):
+        site = HostedSite()
+        played = self.host(site)
+        summary = {"id": "g1234567890", "bot": "crashy", "seat": 2, "player": "Ana", "botTurn": True}
+        game = played.games[summary["id"]] = host.Game(summary)
+        said = []
+
+        class Broken(ScriptedReferee):
+            def load(self, setup, checkpoint):
+                raise sandbox.BenchmarkError("this PC's copy of the engine: no bb_restore")
+
+        with mock.patch.object(host, "Referee", Broken), mock.patch.object(host, "say", said.append):
+            played.play(summary)
+            played.play(summary)
+        self.assertEqual(len(said), 1)
+        self.assertIn("Trying its turn again every 30 s", said[0])
+        self.assertGreater(game.retry, 0)
+        self.assertEqual(site.sent, [])
 
 
 if __name__ == "__main__":

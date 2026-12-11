@@ -1,4 +1,5 @@
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { sql } from "drizzle-orm";
 
 export const accounts = sqliteTable("accounts", {
   id: text("id").primaryKey(),
@@ -39,8 +40,24 @@ export const games = sqliteTable("games", {
   apiWriteId: text("api_write_id"),
   secondAccountId: text("second_account_id").references(() => accounts.id),
   activeSeat: integer("active_seat"),
+  // A game against a bot that the arena's PC hosts (site/hosted.mjs): the
+  // bot's name there. The site referees it as it does a match between
+  // people, and the PC plays the bot's turns.
+  hostedBot: text("hosted_bot"),
 }, (g) => [index("games_recent").on(g.updatedAt), index("games_account_recent").on(g.accountId, g.updatedAt, g.id),
-  index("games_second_recent").on(g.secondAccountId, g.updatedAt), index("games_opponent_recent").on(g.opponent, g.updatedAt)]);
+  index("games_second_recent").on(g.secondAccountId, g.updatedAt), index("games_opponent_recent").on(g.opponent, g.updatedAt),
+  index("games_hosted").on(g.hostedBot, g.updatedAt).where(sql`hosted_bot IS NOT NULL`),
+  // The PC asks for these every few seconds, so they are read on their own.
+  index("games_hosted_open").on(g.hostedBot).where(sql`hosted_bot IS NOT NULL AND outcome IS NULL`)]);
+
+// The PC that hosts bots for the Play page, as it last said: the bots it can
+// play, as JSON, and when it said so. It says so every minute while it runs,
+// and its bots are offered while it has said so in the last three.
+export const hosts = sqliteTable("hosts", {
+  id: text("id").primaryKey(),
+  bots: text("bots").notNull(),
+  seenAt: integer("seen_at").notNull(),
+});
 
 // Only pending invitations live here. Acceptance creates a game with the same id.
 export const challenges = sqliteTable("challenges", {

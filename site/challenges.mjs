@@ -1,5 +1,5 @@
 import { Match, maps } from "./game-runtime.mjs";
-import { settleHumanRatings } from "./ratings.mjs";
+import { settleHumanRatings, settleRating } from "./ratings.mjs";
 import Kit from "../web/kit.js";
 import ranked from "../web/ranked-maps.js";
 
@@ -9,12 +9,13 @@ const gone = () => error("This invitation is no longer pending.", 409);
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 // A game has one replay and one row, but appears on both humans' records.
+// `hosted` marks a game against a bot that the arena's PC plays (site/hosted.mjs).
 export const participants = `(SELECT id, account_id, player_name, opponent, map_name, human_seat, round,
   outcome, updated_at, started_at, opponent_elo, second_account_id IS NOT NULL AS multiplayer, active_seat, api_revision,
-  second_account_id AS opponent_id FROM games
+  second_account_id AS opponent_id, hosted_bot IS NOT NULL AS hosted FROM games
   UNION ALL SELECT id, second_account_id, opponent, player_name, map_name, 2, round,
   CASE outcome WHEN 'win' THEN 'loss' WHEN 'loss' THEN 'win' ELSE outcome END, updated_at, started_at,
-  opponent_elo, 1, active_seat, api_revision, account_id FROM games WHERE second_account_id IS NOT NULL)`;
+  opponent_elo, 1, active_seat, api_revision, account_id, 0 FROM games WHERE second_account_id IS NOT NULL)`;
 const challengeRows = `SELECT c.*, a.name AS senderName, b.name AS recipientName FROM challenges c
   JOIN accounts a ON a.id=c.sender JOIN accounts b ON b.id=c.recipient`;
 
@@ -33,18 +34,50 @@ function visibleBoard(match, setup, seat) {
   return board;
 }
 
+/**
+ * Saves a move in a game the site referees: the match's new state, the turns
+ * it played, and when it ends, the result and the ratings. A row's outcome is
+ * that of the player whose seat is human_seat: the first account's in a match
+ * between people, and the person's in a game against a hosted bot. False if
+ * another move was saved first.
+ */
+export async function saveMatch(db, row, header, match) {
+  const result = match.result, next = match.snapshot(), write = crypto.randomUUID();
+  const outcome = !result ? null : result.winner === 0 ? "draw" : result.winner === row.human_seat ? "win" : "loss";
+  const active = result ? null : match.state.turn.player;
+  const writes = [db.prepare(`UPDATE games SET api_revision=api_revision+1, api_write_id=?, api_state=?,
+    round=?, active_seat=?, outcome=?, result=?, updated_at=? WHERE id=? AND api_revision=? AND outcome IS NULL RETURNING id`)
+    .bind(write,next,match.state.turn.round,active,outcome,result ? JSON.stringify(result) : null,Date.now(),row.id,row.api_revision)];
+  for (const [seq,turn] of match.turns) writes.push(db.prepare(`INSERT INTO turns(game_id,seq,revision,data)
+    SELECT id,?,?,? FROM games WHERE id=? AND api_write_id=? ON CONFLICT(game_id,seq)
+    DO UPDATE SET revision=excluded.revision,data=excluded.data`).bind(seq,row.api_revision+2,JSON.stringify(turn),row.id,write));
+  // A hosted bot keeps the rating it has in the arena, so only the person's changes.
+  if (result && header.rated) writes.push(row.hosted_bot != null ? settleRating(db,row.id,row.account_id) : settleHumanRatings(db,row.id,write));
+  if (!(await db.batch(writes))[0].results.length) return false;
+  Object.assign(row,{outcome,result:result ? JSON.stringify(result) : null,api_revision:row.api_revision+1,active_seat:active,round:match.state.turn.round});
+  return true;
+}
+
+/**
+ * A game a person plays on the Play page with the site as referee: a match
+ * against another person, or a game against a bot the arena's PC hosts. Each
+ * seat sees only its own view of the board.
+ */
 export async function humanGame(env, user, id, params, body, action = "turns") {
   const db = env.DB;
-  const row = await db.prepare(`SELECT * FROM games WHERE id=? AND second_account_id IS NOT NULL
+  const row = await db.prepare(`SELECT * FROM games WHERE id=? AND (second_account_id IS NOT NULL OR hosted_bot IS NOT NULL)
     AND (account_id=? OR second_account_id=?)`).bind(id,user.id,user.id).first();
   if (!row) return error("Game not found.", 404);
-  const seat = row.account_id === user.id ? 1 : 2;
+  // The first account plays human_seat: seat 1 against a person, either against a hosted bot.
+  const own = row.account_id === user.id, hosted = row.hosted_bot != null;
+  const seat = own ? row.human_seat : 2;
   const header = JSON.parse(row.header);
   const state = JSON.parse(row.api_state);
-  const describe = () => ({id, source:"human", map:row.map_name, seat, opponent:seat === 1 ? row.opponent : row.player_name,
+  const describe = () => ({id, source:hosted ? "hosted" : "human", map:row.map_name, seat, opponent:own ? row.opponent : row.player_name,
+    ...(hosted ? {bot:row.hosted_bot} : {}),
     round:row.round, rated:!!header.rated, revision:row.api_revision, activeSeat:row.active_seat,
-    yourTurn:row.active_seat === seat, drawOffer:row.outcome ? null : state.drawOffer ?? null, status:row.outcome ? "finished" : "in_progress",
-    outcome:seat === 1 || row.outcome === "draw" || !row.outcome ? row.outcome : row.outcome === "win" ? "loss" : "win",
+    yourTurn:row.active_seat === seat, drawOffer:row.outcome || hosted ? null : state.drawOffer ?? null, status:row.outcome ? "finished" : "in_progress",
+    outcome:own || row.outcome === "draw" || !row.outcome ? row.outcome : row.outcome === "win" ? "loss" : "win",
     result:row.result ? JSON.parse(row.result) : null, replayUrl:row.outcome ? "/api/games/"+id+"/replay" : null});
   if (body === undefined && params?.get("since") === String(row.api_revision)) return new Response(null,{status:204,headers:{"Cache-Control":"no-store"}});
   if (row.outcome) return body === undefined ? json({game:describe()}) : error("This game has finished.",409);
@@ -53,6 +86,7 @@ export async function humanGame(env, user, id, params, body, action = "turns") {
   if (body === undefined) return json({game:describe(), header, board:visibleBoard(match,header.setup,seat)});
   if (!body || body.revision !== row.api_revision) return error("The game has changed. Refresh the board.",409);
   let replies = [];
+  if (action === "draw" && hosted) return error("A hosted bot can't offer or take a draw.",409);
   if (action === "draw") {
     if (body.decision === "offer" && !state.drawOffer) state.drawOffer = seat;
     else if ((body.decision === "withdraw" && state.drawOffer === seat) ||
@@ -74,19 +108,8 @@ export async function humanGame(env, user, id, params, body, action = "turns") {
     if (orders.length + match.state.turn.orders.length > 256) return error("End this turn before sending more orders.",400);
     replies = match.play(orders,endTurn);
   }
-  const result = match.result, next = match.snapshot(), write = crypto.randomUUID();
-  const outcome = result ? ["draw","win","loss"][result.winner] : null;
-  const active = result ? null : match.state.turn.player;
-  const writes = [db.prepare(`UPDATE games SET api_revision=api_revision+1, api_write_id=?, api_state=?,
-    round=?, active_seat=?, outcome=?, result=?, updated_at=? WHERE id=? AND api_revision=? AND outcome IS NULL RETURNING id`)
-    .bind(write,next,match.state.turn.round,active,outcome,result ? JSON.stringify(result) : null,Date.now(),id,row.api_revision)];
-  for (const [seq,turn] of match.turns) writes.push(db.prepare(`INSERT INTO turns(game_id,seq,revision,data)
-    SELECT id,?,?,? FROM games WHERE id=? AND api_write_id=? ON CONFLICT(game_id,seq)
-    DO UPDATE SET revision=excluded.revision,data=excluded.data`).bind(seq,row.api_revision+2,JSON.stringify(turn),id,write));
-  if (result && header.rated) writes.push(settleHumanRatings(db,id,write));
-  if (!(await db.batch(writes))[0].results.length) return error("The game has changed. Refresh the board.",409);
-  Object.assign(row,{outcome,result:result ? JSON.stringify(result) : null,api_revision:row.api_revision+1,active_seat:active,round:match.state.turn.round});
-  return json({game:describe(),replies,board:result ? null : visibleBoard(match,header.setup,seat)});
+  if (!await saveMatch(db,row,header,match)) return error("The game has changed. Refresh the board.",409);
+  return json({game:describe(),replies,board:row.outcome ? null : visibleBoard(match,header.setup,seat)});
 }
 
 async function accept(env, user, id) {
@@ -124,11 +147,11 @@ async function accept(env, user, id) {
  */
 export async function currentGames(db, accountId) {
   const {results} = await db.prepare(`SELECT id,opponent,opponent_id AS opponentId,map_name AS map,round,
-    updated_at AS updatedAt,opponent_elo IS NOT NULL AS rated,multiplayer,
-    CASE WHEN multiplayer THEN active_seat=human_seat END AS yourTurn FROM `+participants+`
+    updated_at AS updatedAt,opponent_elo IS NOT NULL AS rated,multiplayer,hosted,
+    CASE WHEN multiplayer OR hosted THEN active_seat=human_seat END AS yourTurn FROM `+participants+`
     WHERE account_id=? AND outcome IS NULL ORDER BY multiplayer DESC,yourTurn DESC,updated_at DESC,id LIMIT 100`).bind(accountId).all();
-  return json({games:results.map(g => ({...g,rated:!!g.rated,multiplayer:!!g.multiplayer,
-    yourTurn:g.multiplayer ? !!g.yourTurn : null}))});
+  return json({games:results.map(g => ({...g,rated:!!g.rated,multiplayer:!!g.multiplayer,hosted:!!g.hosted,
+    yourTurn:g.multiplayer || g.hosted ? !!g.yourTurn : null}))});
 }
 
 export async function challengeApi(env,user,request,url,bodyOf) {

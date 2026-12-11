@@ -2270,14 +2270,18 @@
     }
     render() {
       super.render();
-      $("draw-match").hidden = false;
+      // A hosted bot can't offer or take a draw.
+      $("draw-match").hidden = !!this.hosted;
       $("decline-draw").hidden = !this.drawOffer || this.drawOffer === this.human;
       $("draw-match").textContent = !this.drawOffer ? "Offer draw" : this.drawOffer === this.human ? "Withdraw draw offer" : "Accept draw";
       $("draw-match").disabled = $("decline-draw").disabled = $("resign-match").disabled = !!this.sending;
-      if (!this.myTurn() && !this.piloting) $("play-status").textContent = this.sending ? "Saving…" : "Waiting for "+this.botName+" · round "+this.position.round;
+      if (!this.myTurn() && !this.piloting) $("play-status").textContent = this.sending ? "Saving…"
+        : this.hosted && this.hostOnline === false ? "Waiting for " + this.botName + ": the PC it runs on is off, and the game goes on when it's back"
+        : "Waiting for "+this.botName+" · round "+this.position.round;
     }
     close() {
       clearInterval(this.timer);
+      clearInterval(this.hostTimer);
       window.removeEventListener("focus",this.onFocus);
       document.removeEventListener("visibilitychange",this.onFocus);
       $("draw-match").hidden = $("decline-draw").hidden = $("resign-match").hidden = $("notify-turns-label").hidden = true;
@@ -2299,12 +2303,21 @@
     }
     game.world = new Kit.World(data.header.setup);
     game.human = data.game.seat; game.botName = data.game.opponent;
+    // A bot the arena's PC hosts: its turns take a few seconds, and only while the PC is on.
+    game.hosted = data.game.source === "hosted";
     game.position = data.board; game.revision=data.game.revision; game.busy=!data.game.yourTurn;
     game.drawOffer=data.game.drawOffer;
     if (!await V.openLive(data.header,game)) throw new Error($("error").textContent);
     current=game;
     game.onFocus=()=>game.refresh();
-    game.timer=setInterval(game.onFocus,4000);
+    game.timer=setInterval(game.onFocus,game.hosted ? 2000 : 4000);
+    if (game.hosted) {
+      const check=()=>fetch("/api/hosted",{cache:"no-store"}).then(r=>r.ok ? r.json() : null).then(d=>{
+        if (d && !game.closed) { game.hostOnline=d.online; game.update(); }
+      }).catch(()=>{});
+      check();
+      game.hostTimer=setInterval(check,30000);
+    }
     window.addEventListener("focus",game.onFocus);
     document.addEventListener("visibilitychange",game.onFocus);
     $("resign-match").hidden=false;
@@ -2337,6 +2350,10 @@
     });
     const saved = await response.json();
     if (!response.ok) {
+      if (saved.match) {
+        location.replace("play.html?match=" + encodeURIComponent(saved.match));
+        return;
+      }
       if (saved.finished) {
         location.replace("play.html?position=latest&replay=" + encodeURIComponent("/api/games/" + id + "/replay"));
         return;
@@ -2429,6 +2446,7 @@
   async function start(options) {
     const session = await PlayerAccount.requireUser();
     const requested = opponents.find((b) => b.id === options.bot);
+    if (requested?.hosted) return startHosted(requested, options, session);
     const map = initialMap(options.map, requested);
     const kind = requested || defaultOpponent(map);
     const official = Object.hasOwn(RankedMaps.names, map.id);
@@ -2491,6 +2509,26 @@
     return game;
   }
 
+  /**
+   * Starts a game against a bot the arena's PC hosts. The site keeps it and
+   * referees it, and the page opens it as a match.
+   * @param {any} kind @param {{map: string, human: number, seed: number, rated?: boolean}} options @param {any} session
+   */
+  async function startHosted(kind, options, session) {
+    if (session.local) throw new Error("Hosted bots play on the hosted site.");
+    if (options.map !== "islets") throw new Error(kind.name + " plays only Islets.");
+    const response = await fetch("/api/hosted/games", {
+      method: "POST", headers: { Authorization: "Bearer " + session.token, "Content-Type": "application/json" },
+      body: JSON.stringify({ bot: kind.hostedId, seat: options.human === 2 ? 2 : 1, seed: options.seed, rated: !!options.rated && kind.elo != null }),
+    });
+    const data = await response.json();
+    if (response.status === 401) PlayerAccount.invalidate(session.token);
+    if (!response.ok) throw new Error(data.error || "Could not start the game.");
+    location.assign("play.html?match=" + encodeURIComponent(data.id));
+    // The page opens the match in its place.
+    await new Promise(() => {});
+  }
+
   // The new game dialog.
 
   /**
@@ -2520,10 +2558,11 @@
 
   /** What sort of bot one is, for the opponent list: "Reference bot · Python", say, or "LLM entry · C++". @param {any} kind */
   function botType(kind) {
-    const sort = kind.guest ? "Guest" : { reference: "Reference bot", sample: "Sample bot", entry: "LLM entry" }[/** @type {string} */ (kind.kind)];
+    const sort = kind.guest || kind.hostKind === "guest" ? "Guest" : { reference: "Reference bot", sample: "Sample bot", entry: "LLM entry" }[/** @type {string} */ (kind.kind)];
     const language = kind.language ? LANGUAGES[kind.language] || V.capitalize(kind.language) : "";
     const disk = kind.id.startsWith("disk:") ? (sort ? "on disk" : "On disk") : "";
-    return [sort, language, disk].filter(Boolean).join(" · ");
+    const hosted = kind.hosted ? (sort ? "on the arena's PC" : "On the arena's PC") : "";
+    return [sort, language, disk, hosted].filter(Boolean).join(" · ");
   }
 
   /**
@@ -2693,15 +2732,18 @@
     $("rating-label").hidden = $("rating-hint").hidden = /** @type {HTMLElement} */ ($("rated-match").closest(".rating-choice")).hidden = local;
     $("new-game").classList.toggle("local", local);
     const official = !local && Object.hasOwn(RankedMaps.names, map.id);
+    // A hosted bot with no rating yet plays only unrated games.
+    const kind = opponents.find((b) => b.id === pickedOpponent());
+    const unrated = !!kind?.hosted && kind.elo == null;
     const rated = $("rated-match");
-    rated.disabled = !official;
-    rated.checked = official && preferRated;
+    rated.disabled = !official || unrated;
+    rated.checked = official && !unrated && preferRated;
     $("unrated-match").checked = !rated.checked;
     const mine = PlayerAccount.session?.ratings?.[map.id];
     const personal = mine ? "Your " + map.name + " Elo: " + mine.elo.toLocaleString() + ". " : "";
-    $("rating-hint").textContent = official
-      ? personal + (rated.checked ? "The result counts toward your " + map.name + " rating." : "This game won't change your rating.")
-      : "Unrated map. Rated play is available on Islets and Micro.";
+    $("rating-hint").textContent = !official ? "Unrated map. Rated play is available on Islets and Micro."
+      : unrated ? kind.name + " has no rating yet, so games against it are unrated."
+      : personal + (rated.checked ? "The result counts toward your " + map.name + " rating." : "This game won't change your rating.");
   }
   for (const id of ["unrated-match", "rated-match"]) $(id).addEventListener("change", () => {
     preferRated = $("rated-match").checked;
@@ -2720,8 +2762,9 @@
   /**
    * Lists the opponents that can play the map picked, each with its rating
    * there, and picks one of them if the one picked can't. The bots built in
-   * come first, then the ones on disk, each weakest first, and the ones
-   * without a rating after those, in the index's order.
+   * come first, then the ones on disk, then the ones the arena's PC hosts,
+   * each weakest first, and the ones without a rating after those, in the
+   * index's order.
    */
   function offerOpponents() {
     const map = pickedMap();
@@ -2744,7 +2787,7 @@
       shown.title = guest ? "Guest rating, from the guests' own table" : "";
       const input = /** @type {HTMLInputElement} */ (row.querySelector("input"));
       row.hidden = input.disabled = !fits(kind.id);
-      order.push([row, kind.id.startsWith("disk:") ? 1 : 0, number ? Number(number) : Infinity, opponents.indexOf(kind)]);
+      order.push([row, kind.hosted ? 2 : kind.id.startsWith("disk:") ? 1 : 0, number ? Number(number) : Infinity, opponents.indexOf(kind)]);
     }
     // Two without a rating compare as NaN, which falls through to their places in the list.
     order.sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[3] - b[3]);
@@ -2796,6 +2839,55 @@
         }
         // Labels them with their ratings, and hides the ones that can't play the map picked.
         offerOpponents();
+      })
+      .catch(() => {});
+    offerHosted();
+  }
+
+  /**
+   * The bots the arena's PC hosts, while it's on (README: Hosted bots): the
+   * season's and its guests, which play Islets from that PC. The site keeps
+   * these games, and the page plays them as matches. The bots the page can
+   * run itself it runs itself.
+   */
+  function offerHosted() {
+    const islets = MAPS.find((m) => m.id === "islets");
+    fetch("/api/hosted", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((/** @type {any} */ data) => {
+        if (!data?.online || !islets) return;
+        for (const b of data.bots) {
+          if (opponents.some((o) => o.id === b.id && canPlayMap(o, islets))) continue;
+          const season = ISLETS_STANDINGS.rows.some((/** @type {any} */ r) => r.bot === b.id);
+          const item = {
+            id: "hosted:" + b.id,
+            hosted: true,
+            hostedId: b.id,
+            hostKind: b.kind,
+            kind: b.kind,
+            language: b.language || undefined,
+            name: b.label,
+            about: [b.about, "It runs on the PC that holds the arena, so each of its turns takes a few seconds, and it plays only while that PC is on."].filter(Boolean).join(" "),
+            rules: ["strategic"],
+            maps: ["islets"],
+            // The season's bots have their ratings in the standings, and a guest has the one from the guests' table.
+            rated: season ? b.id : null,
+            guest: season || b.elo == null ? null : { rating: b.elo, interval: b.interval, version: b.id, games: b.games ?? 0, others: [] },
+            elo: b.elo,
+            command: "hosted on the arena's PC",
+            create: null,
+          };
+          opponents.push(item);
+          opponentRow(item);
+        }
+        offerOpponents();
+        // A link from a bot's page may ask for one of them.
+        const asked = opponents.find((b) => b.id === query.get("bot"));
+        if (asked?.hosted && canPlayMap(asked, pickedMap())) {
+          pickOpponent(asked.id);
+          describe();
+          showPickedOpponent();
+        }
       })
       .catch(() => {});
   }

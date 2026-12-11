@@ -36,7 +36,8 @@
     cell(String(Math.max(1, game.round)));
     cell(date.format(game.updatedAt));
     const resume = own && !game.outcome;
-    if (game.multiplayer && !game.outcome) {
+    // A match, or a game against a bot the arena's PC hosts, shows no board to others until it ends.
+    if ((game.multiplayer || game.hosted) && !game.outcome) {
       if (own) {
         const open = el("a",game.yourTurn ? "Play your turn" : "View game");
         open.href = "play.html?match=" + encodeURIComponent(game.id);

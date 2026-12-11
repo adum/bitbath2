@@ -232,6 +232,21 @@
     $("people").replaceChildren(wrap);
   }
 
+  /**
+   * Whether the arena's PC hosts the bot for the Play page just now: then
+   * people can play it there while the PC is on (README: Hosted bots).
+   */
+  async function hosted() {
+    if (micro) return false;
+    try {
+      const response = await fetch("/api/hosted", { cache: "no-store" });
+      const data = response.ok ? await response.json() : null;
+      return !!data?.online && data.bots.some(b => b.id === id);
+    } catch {
+      return false;
+    }
+  }
+
   async function load() {
     if (!id) {
       $("status").textContent = "No bot is named in the address.";
@@ -240,6 +255,7 @@
     const indexed = (typeof BitbathBotIndex === "undefined" ? [] : BitbathBotIndex.bots).find(b => b.id === id);
     const request = games(indexed);
     request.catch(() => {});
+    const hosting = hosted();
     const bots = await leaderboard();
     const bot = bots.get(id);
     const elsewhere = (micro ? ISLETS_STANDINGS : MICRO_STANDINGS).rows.some(r => r.bot === id);
@@ -251,6 +267,12 @@
       return;
     }
     header(bot, indexed, bots);
+    // A bot the page can't run itself may be one the arena's PC hosts.
+    const playable = !!indexed?.play_page || await hosting;
+    if (playable && !indexed?.play_page) {
+      $("play-bot").href = "play.html?" + new URLSearchParams({ bot: "hosted:" + id, map: "islets" });
+      $("play-bot").hidden = false;
+    }
     if (!bot) {
       $("status").textContent = "This bot isn't on the " + mapName + " leaderboard" +
         (elsewhere ? ", but it is on the " + (micro ? "Islets" : "Micro") + " one." : ".");
@@ -287,7 +309,7 @@
         ? "The Micro season's games weren't kept, so only its standing is here."
         : "None of its games in " + data.season + " are on the site yet. The arena's runner sends them.";
     }
-    people(data.people, Boolean(bot && indexed?.play_page));
+    people(data.people, Boolean(bot && playable));
   }
 
   load().catch(() => { $("status").textContent = "Couldn't load this bot. Try again."; });

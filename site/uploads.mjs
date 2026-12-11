@@ -5,6 +5,7 @@
 // and posts the ratings back. Nothing here runs a bot.
 import standings from "../web/islets-standings.js";
 import { addGames, publishedGames } from "./arena.mjs";
+import { hostRunner } from "./hosted.mjs";
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const error = (message, status) => json({ error: message }, status);
@@ -128,6 +129,7 @@ async function table(env) {
 
 // The runner's side. It authenticates with BITBATH_RUNNER_TOKEN, a secret set
 // in the deployment (as BITBATH_KEY_SECRET is) and in the runner's settings.
+// The PC that hosts bots for the Play page (site/hosted.mjs) uses it too.
 
 async function queue(env, url) {
   const wanted = (url.searchParams.get("status") || "waiting").split(",").filter(s => STATUSES.has(s));
@@ -191,6 +193,7 @@ export async function uploadsApi(env, request, url, currentUser) {
     if (!env.BITBATH_RUNNER_TOKEN) return error("No runner is set up: set BITBATH_RUNNER_TOKEN.", 503);
     if (request.headers.get("Authorization") !== "Bearer " + env.BITBATH_RUNNER_TOKEN) return error("Runner token required.", 401);
     const [, , , what, id, part] = path.split("/");
+    if (what === "host") return hostRunner(env, request, path.split("/").slice(4), limit => body(request, limit));
     if (what === "uploads" && !id && method === "GET") return queue(env, url);
     if (what === "uploads" && uuid.test(id ?? "") && part === "archive" && method === "GET") return archive(env, id);
     if (what === "uploads" && uuid.test(id ?? "") && !part && method === "POST") return setStatus(env, id, request);
