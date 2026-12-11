@@ -311,6 +311,14 @@ The engine talks to two *players* over the protocol in §6. All three modes use 
   - **stderr** goes into the replay's turn records, as the runner's does.
 - **Afterwards:** a finished game is a replay like any other. It can be stepped through with both sides in view, and saved as a `.bbr` file.
 
+**A model playing by hand (pilot).** `python benchmark.py play` puts a model in a player's seat.
+
+- **A player like any other:** the harness is a bot process that speaks §6. The runner starts it, and gives its seat a time of its own for a turn in place of the clock (§7).
+- **What the model gets:** the rules and the map once, from the init message, and a report each turn, from the turn message. It keeps nothing from one turn to the next but the notes it leaves itself.
+- **Orders:** the model calls tools, and the harness turns them into the orders of §6.4. "Move to x,y", where a unit can go, and what an attack would do are the harness's, made with the Python kit from what the player's own messages say.
+- **In place of the clock:** each turn has a budget of replies, tokens, and seconds. A turn that runs out ends with the orders given so far.
+- **No code:** the model writes none and runs none.
+
 **Conveniences belong outside the engine.** "Move to x,y", standing orders, and auto-explore go in the kit library, the UI, or the LLM harness. This keeps engine orders atomic and the rules unambiguous.
 
 **Mode 3 sketch:**
@@ -492,6 +500,13 @@ The clock is Fischer-style with partial banking.
 - **Hang:** a bot forfeits after `hang_turns` turns in a row end without its `END`. This counts the turn that ran out of time and each missed turn after it.
 - **Kill:** the engine kills a bot only if it crashes, exceeds its memory cap, or hangs. Killing a bot for a single timeout would wipe its memory for the rest of the game.
 - **Pondering** is allowed in v1: a bot may keep computing during the opponent's turn. Tournaments should give each bot its own CPU core (§11).
+
+**A seat off the clock.** `bitbath play --time1 <seconds>`, or `--time2`, gives that player the same time for every turn, with no bank, in place of the clock above. It is for a player whose orders come by hand, from a person or a model (§5).
+
+- **The other player** keeps the rules' clock.
+- **`TIME`** gives that seat its time for the turn and a bank of 0.
+- **Missed deadlines** are handled as above. The seat's time is its deadline.
+- **The replay** records it as `turn_ms` in the header's entry for that player, and a Redo of the game gives the seat the same time again.
 
 ## 8. Debugging and replays
 

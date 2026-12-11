@@ -259,10 +259,12 @@ fn play_job(job: &Job, opts: &Options) -> Result<Record, String> {
                 play::Player {
                     name: name1.clone(),
                     command: command1.clone(),
+                    turn_ms: None,
                 },
                 play::Player {
                     name: name2.clone(),
                     command: command2.clone(),
+                    turn_ms: None,
                 },
             ],
             map_source: format!("seed:{}", job.seed),

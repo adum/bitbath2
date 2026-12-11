@@ -17,6 +17,9 @@ const MAX_STDERR_PER_TURN: usize = 8 * 1024;
 pub struct Player {
     pub name: String,
     pub command: String,
+    /// What this player gets for every turn, with no bank, in place of the
+    /// rules' clock (SPEC §7): for a player whose orders come by hand.
+    pub turn_ms: Option<u64>,
 }
 
 pub struct Options {
@@ -62,6 +65,8 @@ impl Stats {
 
 struct Seat {
     bot: Option<Bot>,
+    /// The player's own time for a turn, if it has one (`Player::turn_ms`).
+    turn_ms: Option<u64>,
     bank_ms: u64,
     /// The round whose `END` hasn't arrived yet.
     pending_end: Option<u32>,
@@ -150,7 +155,13 @@ pub fn play(mut game: Game, opts: &Options) -> Result<Finished, String> {
         "map": opts.map_source,
         "seed": opts.seed,
         "setup": game.setup_lines(true),
-        "players": opts.players.iter().map(|p| json!({"name": p.name, "command": p.command})).collect::<Vec<_>>(),
+        "players": opts.players.iter().map(|p| {
+            let mut player = json!({"name": p.name, "command": p.command});
+            if let Some(ms) = p.turn_ms {
+                player["turn_ms"] = json!(ms);
+            }
+            player
+        }).collect::<Vec<_>>(),
         "started": unix_time(),
     }))?;
 
@@ -169,7 +180,8 @@ pub fn play(mut game: Game, opts: &Options) -> Result<Finished, String> {
         .ok();
         seats.push(Seat {
             bot,
-            bank_ms: c.time_bank_ms as u64,
+            turn_ms: p.turn_ms,
+            bank_ms: if p.turn_ms.is_some() { 0 } else { c.time_bank_ms as u64 },
             pending_end: None,
             silent: 0,
             stats: Stats::default(),
@@ -313,11 +325,32 @@ fn init(game: &mut Game, seats: &mut [Seat], c: &Constants, replay: &mut ReplayW
     Ok(())
 }
 
+/// The part of a turn's time that isn't the bank: the rules' increment, or
+/// all of the time of a player that has its own (SPEC §7).
+fn increment_of(turn_ms: Option<u64>, c: &Constants) -> u64 {
+    turn_ms.unwrap_or(c.time_increment_ms as u64)
+}
+
+/// The bank after a turn that took `used` ms. A player with a time of its
+/// own banks nothing, so every turn gives it that time again.
+fn bank_after(turn_ms: Option<u64>, bank_ms: u64, used: u64, c: &Constants) -> u64 {
+    if turn_ms.is_some() {
+        return 0;
+    }
+    let increment = increment_of(turn_ms, c);
+    if used <= increment {
+        let saved = (increment - used) * c.time_keep_pct as u64 / 100;
+        (bank_ms + saved).min(c.time_bank_cap_ms as u64)
+    } else {
+        bank_ms.saturating_sub(used - increment)
+    }
+}
+
 /// Plays the current player's turn. Returns the record and, if the bot
 /// forfeits, the reason.
 fn run_turn(game: &mut Game, seat: &mut Seat, c: &Constants) -> (TurnRecord, Option<&'static str>) {
     let start = Instant::now();
-    let increment = c.time_increment_ms as u64;
+    let increment = increment_of(seat.turn_ms, c);
     let available = seat.bank_ms + increment;
     let deadline = start + Duration::from_millis(available);
     let mut rec = TurnRecord {
@@ -454,12 +487,7 @@ fn run_turn(game: &mut Game, seat: &mut Seat, c: &Constants) -> (TurnRecord, Opt
     rec.used_ms = used;
     seat.stats.think_ms += used;
     seat.stats.max_think_ms = seat.stats.max_think_ms.max(used);
-    if used <= increment {
-        let saved = (increment - used) * c.time_keep_pct as u64 / 100;
-        seat.bank_ms = (seat.bank_ms + saved).min(c.time_bank_cap_ms as u64);
-    } else {
-        seat.bank_ms = seat.bank_ms.saturating_sub(used - increment);
-    }
+    seat.bank_ms = bank_after(seat.turn_ms, seat.bank_ms, used, c);
 
     let mut forfeit = None;
     if let Some((reason, what)) = crashed {
@@ -506,6 +534,29 @@ fn print_status(game: &Game, opts: &Options) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_player_with_its_own_time_gets_it_every_turn_and_banks_none() {
+        let c = bitbath_engine::Rules::default().c;
+        let (increment, keep, cap) = (
+            c.time_increment_ms as u64,
+            c.time_keep_pct as u64,
+            c.time_bank_cap_ms as u64,
+        );
+        // The rules' clock: part of the unused increment is banked, up to the
+        // cap, and time over the increment comes out of the bank.
+        assert_eq!(increment_of(None, &c), increment);
+        assert_eq!(bank_after(None, 0, 0, &c), (increment * keep / 100).min(cap));
+        assert_eq!(bank_after(None, cap, 0, &c), cap);
+        assert_eq!(bank_after(None, 700, increment + 500, &c), 200);
+        assert_eq!(bank_after(None, 700, increment + 5000, &c), 0);
+        // Its own time: ten minutes a turn, however long the last one took.
+        let own = Some(600_000);
+        assert_eq!(increment_of(own, &c), 600_000);
+        for used in [0, 1000, 600_000] {
+            assert_eq!(bank_after(own, 0, used, &c), 0);
+        }
+    }
 
     #[test]
     fn a_game_that_leaves_nothing_leaves_no_directory() {

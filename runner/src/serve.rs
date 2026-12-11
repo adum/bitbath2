@@ -590,6 +590,8 @@ impl Server {
             players.push(play::Player {
                 name: if name.is_empty() { offer.name.clone() } else { name },
                 command: command_run,
+                // The same match again: a player that had its own time has it again.
+                turn_ms: player["turn_ms"].as_u64(),
             });
         }
         let Ok(players) = <[play::Player; 2]>::try_from(players) else {

@@ -330,6 +330,25 @@ python benchmark.py arena --track islets --guest otter-2
 - **Results.** The guests' games go to `arena/<season>/guests/`: a `games.jsonl` with the season's own games and every guest's, the ratings of all of them in `ratings.json` and `ratings.txt`, the replays of the guests' games, and `guests.json`, which names the guests. The season's own `games.jsonl`, `ratings.json`, and `arena.json` have no guest in them, and neither have the standings that `bench/leaderboard.py` exports from those. A season's date is that of its own last game, so a run that only plays guests leaves those standings as they are. An arena without `--guest` leaves the season's `guests/` as it is, so after a season grows, name the guests again to have them play its new bots. A season's guests are deleted with it.
 - **What a guest's rating means.** How strong the bot is on that field, and no more. A guest wasn't built under the benchmark's conditions: nothing limits the time, the tools, or the opponents and seeds it was tried on. So its rating doesn't stand beside the entries' as a result for whoever built it.
 
+### A model playing by hand
+
+`play` has a model play a game itself, where the rest of the benchmark has it build a bot. The model is told the rules and the map, gets a report at the start of each of its turns, and gives its orders by calling tools. It is a pilot: one game of Islets against a reference bot, with no rating yet.
+
+```bash
+python benchmark.py play --model gpt-6-luna --against naval
+python benchmark.py play --model scripted --against naval --rounds 30
+python benchmark.py play --list
+```
+
+- **No Docker.** The built runner plays the game on this machine, against one of the track's reference bots from `bots/`. The model writes no code and runs none, and it sees only its own side of the game, so there is nothing to sandbox. `play` refuses a runner, or a built opponent, that is older than its source.
+- **What the model is told.** Once, the rules with this game's numbers and the whole map. Each turn, a report: what the enemy did, its cities and units, the enemy units in view, the notes it left itself last turn, and the orders it gave then. It remembers nothing else from one turn to the next.
+- **Its tools.** `orders` gives orders in words: `move 3 to 5,2`, `attack 3 17`, `capture 3`, `build 0 infantry`, `load 4`, `unload 4`. A move to a hex more than a turn away goes as far toward it as the unit can. `reach`, `route`, `forecast`, and `look` answer what the Play page shows a person: where a unit can go, how far off a hex is, what an attack would do, and what stands where. They show nothing the player can't see. `end_turn` ends the turn and takes the notes for the next one.
+- **Time.** The model's seat is off the rules' clock, and the opponent keeps it. In the clock's place a turn has a budget: 8 replies, 16,000 tokens of output with the reasoning counted, and 600 seconds. `--turn-replies`, `--turn-tokens`, and `--turn-seconds` change them. When one runs out the turn ends, and the orders given so far stand.
+- **The model.** An OpenAI model over the Responses API, with `OPENAI_API_KEY` from the environment or from `~/.bitbath/keys.env`. Two small requests check that the model answers before a game starts. `--effort` sets its reasoning effort. `--model scripted` plays by a few fixed rules with no model, to try the harness out.
+- **Cost.** `play` counts the tokens and prices them from the list in [bench/models.py](bench/models.py), or from `--prices`. `--max-cost` gives a game up once it has cost that much. `--rounds` cuts a game short, which is cheaper, though it is no longer the track's game.
+- **The record.** `plays/<game>/` holds `play.json`, with what was played, the result, the totals, and the cost, beside the replay, the briefing, and every turn and reply in `turns.jsonl` and `calls.jsonl`. `plays/` isn't committed. `play --list` lists the games.
+- **Games that don't count.** A game is void unless it ended by the rules with the player keeping up. It is void if the model's API failed for more than 15 minutes, if the game reached its cost limit, if either side crashed, or if the model's seat ran out of time. `play.json` says why.
+
 ### Uploaded bots
 
 Players can upload Islets bots to the hosted site and have them rated against the season's field. Each version is a guest, which a runner on the machine that holds the arena adds and plays.
@@ -398,7 +417,7 @@ bots/           Reference and sample bots, index.json, what's known about each, 
 tests/vectors/  Golden test vectors shared by the engine and kits.
 configs/        Rule presets.
 scripts/        Viewer build and server, the bots' ratings, and the test vector generator.
-bench/          The benchmark: its tracks and their starter kits, the containers, model runs, the arena, and the uploads runner and bot host.
+bench/          The benchmark: its tracks and their starter kits, the containers, model runs, the arena, the uploads runner and bot host, and a model playing by hand.
 benchmark.py    The benchmark's command line.
 containers/     The benchmark image, the training image for runs with a GPU, and the seccomp profile for Claude Code's sandbox.
 ```
@@ -409,6 +428,7 @@ containers/     The benchmark image, the training image for runs with a GPU, and
 cargo test --workspace
 python kits/python/test_bitbath.py
 python -m unittest bench.test_bench
+python -m unittest bench.test_play
 python tests/test_bot_index.py
 node --test tests/autopilot.test.cjs
 ```

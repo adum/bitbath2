@@ -22,6 +22,9 @@ Usage:
       --set <key>=<value>              one rule override; repeatable
       --replay <file>                  where to write the replay (default: in runs/)
       --memory-mb <n>                  memory cap per bot, 0 for none (default: 2048)
+      --time1 <secs>, --time2 <secs>   seconds that player gets for every turn, with no
+                                       bank, in place of the rules' clock: for a player
+                                       whose orders come by hand, from a person or a model
       --quiet                          print only the result
   bitbath tournament --bot <name>=<command> --bot <name>=<command> ... [options]
       Plays every pair of bots on every map, twice with the sides swapped,
@@ -259,6 +262,14 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
+/// A player's own time for a turn, `--time1` or `--time2`, in milliseconds.
+fn turn_time(option: &str, seconds: &str) -> Result<u64, String> {
+    match seconds.parse::<u64>() {
+        Ok(s) if s > 0 => Ok(s.saturating_mul(1000)),
+        _ => Err(format!("bad {option} '{seconds}': give whole seconds, at least 1")),
+    }
+}
+
 fn cmd_play(args: &[String]) -> Result<(), String> {
     let a = Args::parse(
         args,
@@ -272,6 +283,8 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
             "--set",
             "--replay",
             "--memory-mb",
+            "--time1",
+            "--time2",
         ],
         &["--quiet"],
     )?;
@@ -280,6 +293,8 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
     }
     let p1 = a.get("--p1").ok_or("missing --p1 <command>")?;
     let p2 = a.get("--p2").ok_or("missing --p2 <command>")?;
+    let turn_ms = |option: &str| a.get(option).map(|s| turn_time(option, s)).transpose();
+    let (time1, time2) = (turn_ms("--time1")?, turn_ms("--time2")?);
     let rules = load_rules(a.get("--config"), &a.all("--set"))?;
     let (game, map_source, seed) = load_game(a.get("--map"), rules)?;
     let run_dir = new_run_dir(&map_source)?;
@@ -296,10 +311,12 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
             play::Player {
                 name: a.get("--name1").map(String::from).unwrap_or_else(|| default_name(p1)),
                 command: p1.into(),
+                turn_ms: time1,
             },
             play::Player {
                 name: a.get("--name2").map(String::from).unwrap_or_else(|| default_name(p2)),
                 command: p2.into(),
+                turn_ms: time2,
             },
         ],
         map_source,
@@ -454,6 +471,7 @@ fn cmd_check(args: &[String]) -> Result<(), String> {
         players: ["first", "second"].map(|name| play::Player {
             name: name.into(),
             command: dir.clone(),
+            turn_ms: None,
         }),
         map_source,
         seed,

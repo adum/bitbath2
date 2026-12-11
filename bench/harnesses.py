@@ -28,6 +28,23 @@ HARNESSES = ("claude", "codex", "opencode", "agy")
 KEYS_FILE = Path.home() / ".bitbath" / "keys.env"
 
 
+def keys_file(path=KEYS_FILE):
+    """The names and values a keys file sets, in its order."""
+    try:
+        lines = Path(path).read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return []
+    except UnicodeError:
+        raise BenchmarkError(f"{path} isn't plain text: save it as UTF-8") from None
+    pairs = []
+    for line in lines:
+        name, equals, value = line.strip().partition("=")
+        name, value = name.removeprefix("export ").strip(), value.strip().strip("\"'")
+        if equals and name and not name.startswith("#"):
+            pairs.append((name, value))
+    return pairs
+
+
 def load_keys(path=KEYS_FILE):
     """Takes the providers' keys that the environment doesn't hold from the
     keys file. Only the names a harness reads are taken, so the file sets
@@ -35,17 +52,7 @@ def load_keys(path=KEYS_FILE):
     harness reads."""
     known = {name for _, names in PROVIDERS.values() for name in names}
     taken, unknown = [], []
-    try:
-        lines = Path(path).read_text(encoding="utf-8-sig").splitlines()
-    except OSError:
-        return taken, unknown
-    except UnicodeError:
-        raise BenchmarkError(f"{path} isn't plain text: save it as UTF-8") from None
-    for line in lines:
-        name, equals, value = line.strip().partition("=")
-        name, value = name.removeprefix("export ").strip(), value.strip().strip("\"'")
-        if not equals or not name or name.startswith("#"):
-            continue
+    for name, value in keys_file(path):
         if name not in known:
             unknown.append(name)
         elif value and not os.environ.get(name):

@@ -98,6 +98,11 @@ def cmd_host(args):
     run(args)
 
 
+def cmd_play(args):
+    from .play import play
+    play(args)
+
+
 def main():
     parser = argparse.ArgumentParser(description="The Bitbath bot-building benchmark.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -270,6 +275,12 @@ def main():
     p.add_argument("--cpus", default="6", help="CPUs for the bots' container (default: 6)")
     p.add_argument("--memory", default="12g", help="memory for the bots' container (default: 12g)")
     p.set_defaults(run=cmd_host)
+
+    p = commands.add_parser("play", help="have a model play a game itself, giving its orders by hand, against a "
+                                         "reference bot")
+    from .play import add_arguments
+    add_arguments(p)
+    p.set_defaults(run=cmd_play)
 
     args = parser.parse_args()
     try:

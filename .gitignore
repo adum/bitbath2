@@ -4,6 +4,7 @@
 /entries/
 /guests/
 /arena/
+/plays/
 /web/bitbath_wasm.js
 /web/bot-index.js
 /web/pyodide-*/
