@@ -40,6 +40,10 @@ async function currentUser(db, request) {
     .bind(hash, Date.now()).first();
 }
 
+// A name as it is kept and compared: one space wherever it has spaces, none
+// at its ends, and its accented letters each in one piece.
+const named = text => text.normalize("NFC").replace(/\s+/g, " ").trim();
+
 async function account(db, action, request) {
   if (action === "me" && request.method === "GET") {
     const user = await currentUser(db, request);
@@ -61,14 +65,14 @@ async function account(db, action, request) {
   try { body = await request.json(); } catch { return json({ error: "Expected JSON." }, 400); }
   const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
   const password = body?.password;
-  const name = typeof body?.name === "string" ? body.name.trim() : "";
+  const name = typeof body?.name === "string" ? named(body.name) : "";
   // A login says who it is by the account's name or its email. A page from
   // before it could be a name sends it as the email.
   const who = typeof body?.login === "string" ? body.login.trim() : typeof body?.email === "string" ? body.email.trim() : "";
   if (typeof password !== "string" || !password.length) return json({ error: "Enter a password." }, 400);
   if (action === "register") {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 || !name || name.length > 48)
-      return json({ error: "Enter a name, a valid email, and a password." }, 400);
+      return json({ error: "Enter a username, a valid email, and a password." }, 400);
   } else if (!who || who.length > 254) {
     return json({ error: "Enter your username or email, and your password." }, 400);
   }
@@ -88,15 +92,20 @@ async function account(db, action, request) {
     user = { id: crypto.randomUUID(), name, email };
     const salt = random(16);
     const derived = await hashPassword(password, salt, 100000);
-    writes.push(db.prepare("INSERT INTO accounts (id, name, email, password_hash) VALUES (?, ?, ?, ?) ON CONFLICT(email) DO NOTHING")
-      .bind(user.id, name, email, ["pbkdf2-sha512", 100000, salt, derived].join("$")));
+    // A name is one account's, whatever its capitals, as an email is. The
+    // first statement says which of the two another account already has.
+    writes.push(db.prepare(`SELECT EXISTS (SELECT 1 FROM accounts WHERE email = ?) AS email,
+      EXISTS (SELECT 1 FROM accounts WHERE name = ? COLLATE NOCASE) AS name`).bind(email, name));
+    writes.push(db.prepare(`INSERT INTO accounts (id, name, email, password_hash) SELECT ?, ?, ?, ?
+      WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE name = ? COLLATE NOCASE) ON CONFLICT(email) DO NOTHING`)
+      .bind(user.id, name, email, ["pbkdf2-sha512", 100000, salt, derived].join("$"), name));
   } else {
     // The account whose email it is, or else the one account of that name,
-    // whatever its capitals. Names aren't unique, and a name that several
-    // accounts have can't say which of them it is.
+    // whatever its capitals. A database from before names were one account's
+    // each may hold a name that several have, which can't say which it is.
     const { results: found } = await db.prepare(`SELECT id, name, email, password_hash FROM accounts
       WHERE email = ? OR name = ? COLLATE NOCASE ORDER BY email = ? DESC LIMIT 2`)
-      .bind(who.toLowerCase(), who, who.toLowerCase()).all();
+      .bind(who.toLowerCase(), named(who), who.toLowerCase()).all();
     const row = found[0]?.email === who.toLowerCase() || found.length === 1 ? found[0] : null;
     if (!row && found.length)
       return json({ error: "More than one account has that username. Log in with your email." }, 409);
@@ -108,7 +117,11 @@ async function account(db, action, request) {
   writes.push(db.prepare("INSERT INTO sessions (token_hash, account_id, expires) SELECT ?, id, ? FROM accounts WHERE id = ? RETURNING account_id")
     .bind(tokenDigest, now + 30 * 86400000, user.id));
   const result = await db.batch(writes);
-  if (!result.at(-1).results.length) return json({ error: "That email is already registered." }, 409);
+  if (!result.at(-1).results.length) {
+    if (action === "login") return json({ error: "Username, email or password is incorrect." }, 401);
+    return json({ error: result[1].results[0].email ? "That email is already registered."
+      : "That username is taken. Choose another." }, 409);
+  }
   return json({ token, user }, action === "register" ? 201 : 200);
 }
 

@@ -7,7 +7,9 @@ export const accounts = sqliteTable("accounts", {
   description: text("description").notNull().default(""),
   email: text("email").notNull().unique(),
   passwordHash: text("password_hash").notNull(),
-});
+  // A name is one account's, whatever its capitals: a login gives it in place
+  // of the email. The database folds the letters A to Z and no others.
+}, (a) => [uniqueIndex("accounts_name_unique").on(sql`${a.name} COLLATE NOCASE`)]);
 
 export const sessions = sqliteTable("sessions", {
   tokenHash: text("token_hash").primaryKey(),

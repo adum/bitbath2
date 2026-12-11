@@ -130,10 +130,10 @@ test("human invitations, private turns and two-sided map ratings", async () => {
 
 
 // Exercise the Worker's D1 statements and transactions against SQLite.
-function localDatabase(withGuests = false) {
+function localDatabase(withGuests = false, wanted = () => true) {
   const db = new DatabaseSync(":memory:");
   const migrations = new URL("./drizzle/", import.meta.url);
-  for (const file of readdirSync(migrations).filter(n => n.endsWith(".sql")).sort()) {
+  for (const file of readdirSync(migrations).filter(n => n.endsWith(".sql")).sort().filter(wanted)) {
     db.exec(readFileSync(new URL(file, migrations), "utf8"));
     if (withGuests && file.startsWith("0000")) {
       db.exec("INSERT INTO games VALUES ('old', 'Guest', 'Naval', 'Islets', 1, 1, 2, 3, '{}', NULL, NULL)");
@@ -141,6 +141,7 @@ function localDatabase(withGuests = false) {
     }
   }
   return {
+    exec(sql) { db.exec(sql); },
     prepare(sql) {
       const stmt = db.prepare(sql);
       return {
@@ -215,7 +216,8 @@ test("retries, partial games, and replay views preserve one result per match", a
   assert.equal(registration.status, 201);
   assert.equal(registration.headers.get("Set-Cookie"), null);
   const account = await registration.json();
-  const other = await (await post("account/register", { ...details, email: "other@example.test" })).json();
+  assert.equal((await post("account/register", { ...details, email: "other@example.test" })).status, 409);
+  const other = await (await post("account/register", { ...details, name: "Alina", email: "other@example.test" })).json();
   assert.notEqual(account.user.id, other.user.id);
   assert.equal((await post("account/register", { ...details, email: "alice@example.test" })).status, 409);
   assert.equal((await post("account/login", { ...details, password: "wrong" })).status, 401);
@@ -255,7 +257,7 @@ test("retries, partial games, and replay views preserve one result per match", a
   assert.deepEqual(saved[2].orders, ["M 3 4"]);
   const before = await score();
   assert.equal(before.players.length, 2);
-  assert.ok(before.players.every(p => p.name === "Alice" && p.games === 1));
+  assert.deepEqual(before.players.map(p => [p.name, p.games]).sort(), [["Alice", 1], ["Alina", 1]]);
   assert.deepEqual(before.recent, []);
   const opening = await get("games/" + guest + "/replay");
   assert.deepEqual((await opening.text()).trim().split("\n").map(l => JSON.parse(l).type), ["header", "init"]);
@@ -469,7 +471,8 @@ test("a login takes the account's name or its email", async () => {
     const me = await worker.fetch(new Request(url + "me", { headers: { Authorization: "Bearer " + answer.token } }), env);
     assert.deepEqual((await me.json()).user, alice, who);
   }
-  assert.deepEqual((await login({ login: "bob stone", password: "b's" }))[1].user, bob);
+  for (const who of ["bob stone", "BOB   Stone", "\tbob\u00a0stone\n"])
+    assert.deepEqual((await login({ login: who, password: "b's" }))[1].user, bob, JSON.stringify(who));
   // A page from before sends it as the email, and a name there is a name.
   assert.deepEqual((await login({ email: "alice@example.test", password: "a's" }))[1].user, alice);
   assert.deepEqual((await login({ email: "Alice", password: "a's" }))[1].user, alice);
@@ -487,15 +490,6 @@ test("a login takes the account's name or its email", async () => {
   for (const data of [{ login: "Alice" }, { login: "Alice", password: "" }, { login: "Alice", password: 7 }])
     assert.deepEqual(await login(data), [400, { error: "Enter a password." }]);
 
-  // A name that two accounts have can't say which of them it is, with either password. Each still has its email.
-  const twin = await register("ALICE", "twin@example.test", "t's");
-  assert.notEqual(twin.id, alice.id);
-  for (const password of ["a's", "t's", "neither"])
-    assert.deepEqual(await login({ login: "alice", password }),
-      [409, { error: "More than one account has that username. Log in with your email." }]);
-  assert.deepEqual((await login({ login: "alice@example.test", password: "a's" }))[1].user, alice);
-  assert.deepEqual((await login({ login: "twin@example.test", password: "t's" }))[1].user, twin);
-
   // An account named like another account's email doesn't get in its way: an email is its own account's.
   const mallory = await register("bob@example.test", "mallory@example.test", "m's");
   assert.deepEqual((await login({ login: "bob@example.test", password: "b's" }))[1].user, bob);
@@ -505,6 +499,126 @@ test("a login takes the account's name or its email", async () => {
   // Registering still takes an email, and nothing else in its place.
   for (const email of ["Dan", "", undefined]) {
     const response = await post("register", { name: "Dan", email, login: "dan@example.test", password: "d's" });
-    assert.deepEqual([response.status, await response.json()], [400, { error: "Enter a name, a valid email, and a password." }]);
+    assert.deepEqual([response.status, await response.json()], [400, { error: "Enter a username, a valid email, and a password." }]);
   }
+
+  // An account that is gone by the time its session is made gets the usual answer.
+  const prepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = sql => {
+    const statement = prepare(sql);
+    if (!sql.startsWith("SELECT id, name, email, password_hash FROM accounts")) return statement;
+    const all = statement.all.bind(statement);
+    statement.all = () => {
+      const found = all();
+      for (const table of ["sessions", "accounts"]) prepare("DELETE FROM " + table).all();
+      return found;
+    };
+    return statement;
+  };
+  assert.deepEqual(await login({ login: "Alice", password: "a's" }), wrong);
+  assert.equal(prepare("SELECT count(*) AS n FROM accounts").first().n, 0);
+});
+
+test("a name is one account's", async () => {
+  const env = { DB: localDatabase() };
+  const url = "https://bitbath.test/api/account/";
+  const post = (path, data) => worker.fetch(new Request(url + path, { method: "POST", body: JSON.stringify(data) }), env);
+  const register = async (name, email, password = "x") => {
+    const response = await post("register", { name, email, password });
+    const answer = await response.json();
+    return [response.status, answer.error ?? answer.user];
+  };
+  const login = async (who, password = "x") => (await (await post("login", { login: who, password })).json()).user;
+  const count = () => env.DB.prepare("SELECT count(*) AS n FROM accounts").first().n;
+  const [, alice] = await register("Alice", "alice@example.test");
+  const [, bob] = await register("Bob Stone", "bob@example.test");
+
+  // Registering refuses a name that another account has, whatever its capitals and however its spaces are typed.
+  for (const name of ["Alice", "ALICE", " alice ", "bob stone", "BOB   STONE", "Bob\tStone", "Bob\u00a0Stone\n"])
+    assert.deepEqual(await register(name, "new@example.test"), [409, "That username is taken. Choose another."], JSON.stringify(name));
+  // A taken email says so, with a name that is free and with one that is taken.
+  for (const name of ["Zed", "alice"])
+    assert.deepEqual(await register(name, " ALICE@example.test"), [409, "That email is already registered."], name);
+  assert.equal(count(), 2);
+  assert.equal(await login("new@example.test"), undefined);
+
+  // A free name is kept with one space wherever it had spaces, and found however they are typed.
+  const [made, fresh] = await register("  New \t  Player\n", "new@example.test");
+  assert.deepEqual([made, fresh], [201, { id: fresh.id, name: "New Player", email: "new@example.test" }]);
+  for (const who of ["New Player", "new   player", "\tNEW\u00a0PLAYER "])
+    assert.deepEqual(await login(who), fresh, JSON.stringify(who));
+  assert.deepEqual([await login("alice"), await login("BOB STONE")], [alice, bob]);
+
+  // An accented letter typed in two pieces is the same name as in one. Its capital makes another name:
+  // the database folds the letters A to Z and no others.
+  const [, zoe] = await register("Zoe\u0308", "zoe@example.test");
+  assert.equal(zoe.name, "Zo\u00eb");
+  assert.deepEqual(await register("zoe\u0308", "zoe2@example.test"), [409, "That username is taken. Choose another."]);
+  assert.deepEqual(await login("ZOe\u0308"), zoe);
+  const [status, capital] = await register("ZO\u00cb", "zo@example.test");
+  assert.deepEqual([status, capital.name], [201, "ZO\u00cb"]);
+  assert.deepEqual([await login("zo\u00eb"), await login("zo\u00cb")], [zoe, capital]);
+  assert.equal(count(), 5);
+
+  // A name of spaces alone is none, and 48 characters is the most.
+  for (const name of ["", "  \t ", undefined, 7, "n".repeat(49)])
+    assert.deepEqual(await register(name, "dan@example.test"), [400, "Enter a username, a valid email, and a password."]);
+  assert.equal((await register(" " + "n".repeat(48) + " ", "dan@example.test"))[0], 201);
+  // The database's own rule stands behind the server's.
+  assert.throws(() => env.DB.prepare("INSERT INTO accounts (id, name, email, password_hash) VALUES ('x', 'aLiCe', 'x@example.test', 'x')").all(),
+    /UNIQUE constraint failed/);
+});
+
+test("names that accounts shared, before a name was one account's", async () => {
+  // A database as it was before the migration that makes a name one account's.
+  const env = { DB: localDatabase(false, file => !file.startsWith("0009")) };
+  const url = "https://bitbath.test/api/account/";
+  const post = (path, data) => worker.fetch(new Request(url + path, { method: "POST", body: JSON.stringify(data) }), env);
+  const login = async (who, password) => {
+    const response = await post("login", { login: who, password });
+    const answer = await response.json();
+    return [response.status, answer.error ?? answer.user.id];
+  };
+  const { user: alice } = await (await post("register", { name: "Alice", email: "alice@example.test", password: "a's" })).json();
+  const { user: bob } = await (await post("register", { name: "Bob", email: "bob@example.test", password: "b's" })).json();
+  // Others took Alice's name then, in their own capitals. Here they have Alice's password, and their own ids and emails.
+  const copy = (id, name) => env.DB.prepare(`INSERT INTO accounts (id, name, email, password_hash)
+    SELECT ?, ?, ?, password_hash FROM accounts WHERE id = ?`).bind(id, name, id + "@example.test", alice.id).all();
+  copy("twin-0123456789", "ALICE");
+  copy("trio-0123456789", "alice");
+  const long = "L".repeat(47) + "g";
+  copy("long-one-0123", long);
+  copy("long-two-0123", long.toLowerCase());
+
+  // Such a name can't say which account it is, with any password. Each account still has its email.
+  for (const password of ["a's", "neither"])
+    assert.deepEqual(await login("alice", password), [409, "More than one account has that username. Log in with your email."]);
+  assert.deepEqual(await login("alice@example.test", "a's"), [200, alice.id]);
+  assert.deepEqual(await login("twin-0123456789@example.test", "a's"), [200, "twin-0123456789"]);
+  assert.deepEqual(await login("bob", "b's"), [200, bob.id]);
+  // Registering refuses a taken name without the database's help.
+  const again = await post("register", { name: "bob", email: "bob2@example.test", password: "b's" });
+  assert.deepEqual([again.status, await again.json()], [409, { error: "That username is taken. Choose another." }]);
+
+  // The migration leaves the name with the first to register, and gives each later one a name of its own.
+  const migration = readFileSync(new URL("./drizzle/0009_unique_names.sql", import.meta.url), "utf8");
+  env.DB.exec(migration);
+  const names = Object.fromEntries(env.DB.prepare("SELECT id, name FROM accounts").all().results.map(a => [a.id, a.name]));
+  assert.deepEqual(names, {
+    [alice.id]: "Alice", [bob.id]: "Bob", "twin-0123456789": "ALICE twin-012", "trio-0123456789": "alice trio-012",
+    "long-one-0123": long, "long-two-0123": "l".repeat(39) + " long-two",
+  });
+  assert.equal(names["long-two-0123"].length, 48);
+  assert.deepEqual(await login("alice", "a's"), [200, alice.id]);
+  assert.deepEqual(await login("Alice Twin-012", "a's"), [200, "twin-0123456789"]);
+  assert.deepEqual(await login(long.toUpperCase(), "a's"), [200, "long-one-0123"]);
+  // From then on the database itself refuses a second account of a name.
+  assert.throws(() => copy("late-0123456789", "aLiCe"), /UNIQUE constraint failed/);
+  assert.equal(env.DB.prepare("SELECT count(*) AS n FROM accounts").first().n, 6);
+
+  // On a database with no shared name, it changes no name.
+  const clean = localDatabase(false, file => !file.startsWith("0009"));
+  clean.exec("INSERT INTO accounts (id, name, email, password_hash) VALUES ('a', 'Ana', 'a@example.test', 'x'), ('b', 'Ben', 'b@example.test', 'x')");
+  clean.exec(migration);
+  assert.deepEqual(clean.prepare("SELECT name FROM accounts ORDER BY id").all().results.map(a => a.name), ["Ana", "Ben"]);
 });

@@ -77,7 +77,7 @@ const PlayerAccount = (() => {
     dialog.className = "account-dialog";
     dialog.setAttribute("aria-labelledby", "account-title");
     dialog.innerHTML = '<div class="account-head"><h2 id="account-title"></h2><button type="button" class="account-close" aria-label="Close">×</button></div>' +
-      '<form class="account-form"><label>Name<input name="name" autocomplete="nickname" maxlength="48"></label>' +
+      '<form class="account-form"><label>Username<input name="name" autocomplete="nickname" maxlength="48"></label>' +
       '<label>Email<input name="email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" required></label>' +
       '<label>Password<input name="password" type="password" required></label><button class="account-submit"></button></form>' +
       '<p class="account-status" role="status"></p><button type="button" class="account-toggle"></button>';
