@@ -1585,6 +1585,7 @@
     const orders = $("orders");
     if (!turn || secretTurn) {
       orders.replaceChildren();
+      $("turn-orders").replaceChildren();
       $("orders-count").textContent = secretTurn ? "The opponent's orders are hidden" : "No orders yet";
       v.listTurn = -1;
     } else {
@@ -1595,6 +1596,7 @@
         let rejected = 0;
         orders.replaceChildren();
         const words = orderWords(turn, ti);
+        if (fog) v.play.renderOrders(list, words);
         list.forEach((/** @type {string} */ o, /** @type {number} */ j) => {
           const result = v.info.results[first + j] || "";
           if (result.startsWith("ERR")) rejected++;
@@ -1615,7 +1617,7 @@
         }
         const then = auto.length ? count(auto.length, "capture") + " as the turn ended" : "";
         $("orders-count").textContent = list.length
-          ? (list.length === 1 ? "" : "All ") + count(list.length, "order") + (rejected ? ", " + rejected + " rejected" : "") + (then ? ", then " + then : "")
+          ? (fog ? "Order codes" : (list.length === 1 ? "" : "All ") + count(list.length, "order")) + (rejected ? ", " + rejected + " rejected" : "") + (then ? ", then " + then : "")
           : then ? "No orders, and " + then : "No orders";
         v.listTurn = ti;
         v.listAuto = auto;
@@ -1623,10 +1625,16 @@
       const cur = v.pos - 1 - first;
       Array.from(orders.children).forEach((/** @type {HTMLElement} */ row, /** @type {number} */ j) => {
         row.classList.toggle("current", j === cur);
-        if (j === cur) row.scrollIntoView({ block: "nearest" });
+        if (!fog && j === cur) row.scrollIntoView({ block: "nearest" });
       });
     }
     $("orders-box").hidden = !!fog && !orders.childElementCount;
+    if (fog) {
+      const total = turn && !secretTurn ? turn.orders?.length || 0 : 0;
+      const label = v.play.position ? "Online match" : secretTurn ? "Opponent moving" : total ? count(total, "order") : "No orders yet";
+      $("order-count").textContent = label;
+      $("turn-info").textContent = v.play.position ? "Order history is available in the finished replay." : label;
+    }
     const line = v.pos > 0 ? v.replay.script[v.pos - 1] : "";
     $("reply").textContent = line.startsWith("O ") && !secretTurn ? line.slice(2) + "\n→ " + st.reply.join("\n→ ") : "";
 
@@ -1638,12 +1646,12 @@
         notes.append(el("h2", "Debug text"), el("pre", texts.join("\n"), "mono"));
       }
     }
-    if (turn && turn.stderr) {
+    if (!secretTurn && turn && turn.stderr) {
       const d = document.createElement("details");
       d.append(el("summary", "stderr (" + turn.stderr.length + " bytes)"), el("pre", turn.stderr, "mono"));
       notes.append(d);
     }
-    if (turn && turn.note) notes.append(el("pre", turn.note, "mono"));
+    if (!secretTurn && turn && turn.note) notes.append(el("pre", turn.note, "mono"));
     if (v.pos === v.steps && v.replay.result) {
       const stats = v.replay.result.stats || [];
       notes.append(el("h2", "Result"));
@@ -2454,14 +2462,21 @@
   // shows a replay shows the game so far. While it is being played, the
   // human sees it through their fog of war, always at its latest step.
 
+  /** In play the map name opens the same navigation used by New game and replays. */
+  function syncGameMenu() {
+    $("game-menu").popover = fogged() && $("new-game").hidden ? "auto" : null;
+  }
+
   /** Fits the page to what is shown: a replay, or a game being played. */
   function syncMode() {
     const fog = fogged();
     $("arena").classList.toggle("live", !!fog);
     $("arena").classList.toggle("played", !!v.play);
+    syncGameMenu();
     // Share one fog-aware comparison table. Live games open it from the
     // score in the header; a replay keeps it beside the board.
     if (fog) {
+      $("turn-dialog").append($("turn-review"));
       $("score-dialog").append($("standings"));
       $("score-info").textContent = $("matchup").textContent;
       $("supply-help").hidden = !v.info.supply;
@@ -2474,9 +2489,13 @@
         name.replaceChildren(sw, p === fog ? "You" : playerName(p));
       }
     } else {
+      for (const dialog of document.querySelectorAll("dialog.live-dialog[open]")) /** @type {HTMLDialogElement} */ (dialog).close();
+      $("turn-orders").replaceChildren();
+      v.listTurn = -1;
       $("help-dialog").close();
       $("score-dialog").close();
       $("turn-title").after($("standings"));
+      $("standings").after($("turn-review"));
     }
     // The army chart needs the timeline that a current bitbath_wasm.js adds,
     // and would give away the opponent's strength during a game.
@@ -2632,7 +2651,13 @@
     menu.addEventListener("change", () => byMouse && menu.blur());
   }
 
-  for (const [button, id] of [["rules-button", "rules"], ["help-button", "help-dialog"], ["live-score", "score-dialog"]]) {
+  $("game-menu").addEventListener("click", (e) => {
+    if ($("game-menu").matches(":popover-open") && /** @type {Element} */ (e.target).closest("button, a, .file-input")) $("game-menu").hidePopover();
+  });
+  for (const [button, id] of [
+    ["rules-button", "rules"], ["help-button", "help-dialog"], ["live-score", "score-dialog"],
+    ["pilot-settings", "pilot-dialog"], ["this-turn", "turn-dialog"], ["play-last", "last-dialog"],
+  ]) {
     const dialog = $(id);
     $(button).onclick = () => dialog.showModal();
     // A click on the backdrop lands on the dialog itself.
@@ -2647,7 +2672,7 @@
     // button just clicked is redrawn away, so those keys are the board's too.
     const here = target === document.body || target === document.documentElement || $("arena").contains(target);
     // Nor while New game is open in the board's place, or a dialog over it.
-    if (!v.replay || !here || document.querySelector("dialog[open]") || !$("new-game").hidden) return;
+    if (!v.replay || !here || document.querySelector("dialog[open], #game-menu:popover-open") || !$("new-game").hidden) return;
     // A box to type in keeps every key. A menu keeps the keys it is chosen
     // from with, but not the arrows left and right, which it has no need of.
     // A slider or a checkbox keeps none of the replay's keys: on the turn
@@ -2804,8 +2829,8 @@
 
   // For play.js, tests and embedding: window.bitbathViewer.open(text).
   /** @type {any} */ (window).bitbathViewer = {
-    refreshHover: updateHover,
-    open: openText, syncMode, state: v, setPos, $, el, engine, openLive, append, finishLive, animateTo, draw, drawPreview, updateSide, STEP_MS,
+    refreshHover: updateHover, redrawAll,
+    open: openText, syncMode, syncGameMenu, state: v, setPos, $, el, engine, openLive, append, finishLive, animateTo, draw, drawPreview, updateSide, STEP_MS,
     center, hexPath, polyline, arrow, centers, playerColor, cssVar, visibleTo, shown, capitalize,
   };
 })();

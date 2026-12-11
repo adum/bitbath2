@@ -234,9 +234,8 @@
     fast: { order: 0, slide: 200, turn: 200, rest: 30 },
   };
 
-  /** The name of the speed chosen for the autopilot, and whether its section is open. Both are kept in this browser. */
+  /** The speed chosen for the autopilot is kept in this browser. */
   let pilotSpeedName = "normal";
-  let pilotOpen = false;
 
   /** The speed chosen for the autopilot. */
   const pilotSpeed = () => PILOT_SPEEDS[pilotSpeedName] || PILOT_SPEEDS.normal;
@@ -303,6 +302,7 @@
       this.human = human;
       this.bot = bot;
       this.botName = botName;
+      this.mapName = "";
       this.recording = null;
       this.turnNumber = 0;
       /** Set by the viewer when the game has ended. */ this.over = false;
@@ -346,7 +346,9 @@
       /** The units whose tasks handed them back this turn, with why. @type {Map<number, string>} */ this.handedBack = new Map();
       /** The units the human gave orders to this turn: their tasks wait for the next. @type {Set<number>} */ this.handled = new Set();
       /** The units whose tasks have had their go this turn. @type {Set<number>} */ this.tasksDone = new Set();
-      /** The slot of a unit's task being picked on the map. @type {{unit: number, slot: string} | null} */ this.picking = null;
+      /** A route being edited is separate from the saved task until Save.
+       * @type {{unit: number, slot: string, task: string, slots: Record<string, any>} | null} */
+      this.picking = null;
       /** The kind of marker being put on the map, or "". */ this.marking = "";
     }
 
@@ -489,6 +491,7 @@
     /** The autopilot starts a turn of the human's afresh, and plays it if it is running, or else the units with tasks, if they act at the start. */
     freshTurn() {
       this.plan = null;
+      $("inspector").scrollTop = 0;
       this.balked.clear();
       this.piloted = 0;
       this.handled.clear();
@@ -696,6 +699,9 @@
 
     /** @param {{hex: number[], unit: number | null} | null} sel */
     select(sel) {
+      this.picking = null;
+      this.marking = "";
+      $("inspector").scrollTop = 0;
       this.sel = sel;
       this.problem = "";
       this.update();
@@ -704,12 +710,25 @@
       V.draw();
     }
 
+    /** Recenter only if a selection would be off the board.
+     * @param {number[]} hex @param {number | null} id */
+    inspect(hex, id) {
+      const [x, y] = V.center(...hex);
+      const { w, h, size } = v.geo;
+      if (x < size || x > w - size || y < size || y > h - size) {
+        v.pan[0] += w / 2 - x;
+        v.pan[1] += h / 2 - y;
+        V.redrawAll();
+      }
+      this.select({ hex, unit: id });
+    }
+
     /** Picks the next unit with something left to do. */
     nextUnit() {
       if (!this.myTurn() || !this.ready.length) return;
-      const now = this.sel && this.sel.unit !== null ? this.sel.unit : -1;
-      const id = this.ready.find((x) => x > now) || this.ready[0];
-      this.select({ hex: this.kit.view.units.get(id).hex, unit: id });
+      const now = this.sel?.unit ?? -1;
+      const id = this.ready.find((x) => x > now) ?? this.ready[0];
+      this.inspect(this.kit.view.units.get(id).hex, id);
     }
 
     capture() {
@@ -816,9 +835,13 @@
         if (dirs !== undefined && (shift || !mine.length)) return this.order("M " + unit.id + " " + dirs);
       }
       if (!mine.length) return this.select({ hex, unit: null });
-      // Clicking a stack again goes through its units.
-      const at = this.sel && this.sel.hex[0] === hex[0] && this.sel.hex[1] === hex[1] ? mine.findIndex((/** @type {any} */ u) => u.id === /** @type {any} */ (this.sel).unit) : -1;
-      const pick = at >= 0 ? mine[(at + 1) % mine.length] : mine.find((/** @type {any} */ u) => this.ready.includes(u.id)) || mine[0];
+      // On a friendly city, show the garrison and builds first. Repeated
+      // clicks cycle through the stack and back to the city.
+      const same = this.sel && this.sel.hex[0] === hex[0] && this.sel.hex[1] === hex[1];
+      const at = same ? mine.findIndex((/** @type {any} */ u) => u.id === this.sel?.unit) : -1;
+      const city = view.cityAt(hex);
+      if (city?.owner === this.human && (!same || at === mine.length - 1)) return this.select({ hex, unit: null });
+      const pick = at >= 0 || city?.owner === this.human ? mine[(at + 1) % mine.length] : mine.find((/** @type {any} */ u) => this.ready.includes(u.id)) || mine[0];
       this.select({ hex, unit: pick.id });
     }
 
@@ -844,7 +867,8 @@
       const city = this.sel && this.kit ? this.kit.view.cityAt(this.sel.hex) : null;
       const unit = this.unit();
       if (key === "Escape" && (this.picking || this.marking)) this.stopPointing();
-      else if (key === "E" || key === "Enter") this.finishTurn();
+      else if (this.picking) return;
+      else if (key === "E" || key === "Enter") this.requestEnd();
       else if (key === "N" || key === "Tab") this.nextUnit();
       else if (key === "H") this.suggest();
       else if (key === "Y" && this.plan) this.accept();
@@ -907,6 +931,9 @@
       closeMenu();
       const steps = this.foresee();
       this.plan = steps.length ? steps : null;
+      this.marking = "";
+      this.picking = null;
+      $("inspector").scrollTop = 0;
       this.sel = null;
       this.problem = steps.length ? "" : "The autopilot has nothing to suggest this turn.";
       this.update();
@@ -1029,6 +1056,7 @@
      */
     async finishTurn() {
       if (!this.myTurn()) return;
+      this.marking = "";
       const due = this.dueTasks();
       if (due.length) {
         const how = await this.runTasks();
@@ -1053,45 +1081,26 @@
       return last ? last + " " + when : when;
     }
 
-    /** Gives a unit a task, or takes its task away with "". @param {number} id @param {string} task */
-    assign(id, task) {
-      if (task) this.tasks.assignments[id] = { task, slots: {} };
+    /** Save both endpoints at once. Cancelling an edit leaves the active task intact.
+     * @param {number} id @param {string} task @param {Record<string, any>} slots */
+    assign(id, task, slots) {
+      if (task) this.tasks.assignments[id] = { task, slots };
       else delete this.tasks.assignments[id];
       this.handedBack.delete(id);
       this.taskStatus.delete(id);
-      if (this.picking && this.picking.unit === id) this.picking = null;
-      this.saveTasks();
-      this.update();
-      V.draw();
-    }
-
-    /** Points a slot of a unit's task at a place, or leaves it to the autopilot with null. @param {number} id @param {string} slot @param {any} ref */
-    setSlot(id, slot, ref) {
-      const job = this.tasks.assignments[id];
-      if (!job) return;
-      job.slots = job.slots || {};
-      if (ref) job.slots[slot] = ref;
-      else delete job.slots[slot];
-      this.handedBack.delete(id);
-      this.taskStatus.delete(id);
-      this.saveTasks();
-      this.update();
-      V.draw();
-    }
-
-    /** Starts picking a slot of a unit's task on the map. @param {number} id @param {string} slot */
-    startPicking(id, slot) {
-      this.picking = { unit: id, slot };
-      this.marking = "";
       this.problem = "";
-      this.render();
+      this.plan = null;
+      this.saveTasks();
+      this.update();
       V.draw();
     }
 
     /** Starts putting markers of a kind on the map, or stops if that kind was being put. @param {string} kind */
     startMarking(kind) {
       this.marking = this.marking === kind ? "" : kind;
+      if (!this.piloting) this.plan = null;
       this.picking = null;
+      $("inspector").scrollTop = 0;
       this.problem = "";
       this.render();
       V.draw();
@@ -1099,33 +1108,31 @@
 
     /** Stops picking a slot, or putting markers. */
     stopPointing() {
+      const draft = this.picking;
       this.picking = null;
       this.marking = "";
       this.problem = "";
       this.render();
       V.draw();
+      if (draft) this.editTask(draft.unit, draft.task, draft.slots);
     }
 
-    /** The task and slot being picked, if they're still there. */
+    /** The slot being picked belongs to the draft, even for a new task. */
     pickedSlot() {
-      const job = this.picking && this.tasks.assignments[this.picking.unit];
-      const task = job && Pilot.MANIFEST.tasks[job.task];
-      return task && this.picking ? task.slots[this.picking.slot] || null : null;
+      return this.picking && Pilot.MANIFEST.tasks[this.picking.task]?.slots[this.picking.slot];
     }
 
-    /** A click on the map while a slot is being picked: the slot takes what is there, if it can. @param {number[] | null} hex */
+    /** @param {number[] | null} hex */
     pickAt(hex) {
-      const picking = /** @type {{unit: number, slot: string}} */ (this.picking);
       const slot = this.pickedSlot();
-      if (!slot || !hex) return this.stopPointing();
+      if (!this.picking || !slot || !hex) return this.stopPointing();
       const ref = this.refAt(hex, slot.takes);
       if (!ref) {
-        this.problem = "That isn't " + this.takesWords(slot.takes) + ". Click one, or press Esc.";
+        this.problem = "Choose " + this.takesWords(slot.takes) + " on the map.";
         return this.render();
       }
-      this.picking = null;
-      this.problem = "";
-      this.setSlot(picking.unit, picking.slot, ref);
+      this.picking.slots[this.picking.slot] = ref;
+      this.stopPointing();
     }
 
     /** A click on the map while markers are being put: one goes on the hex, or the one there comes off. @param {number[] | null} hex */
@@ -1217,85 +1224,126 @@
       return "Click " + this.takesWords(slot.takes) + " on the map.";
     }
 
-    /** The autopilot section's tasks: when they act, a button for each kind of marker, and each unit with a task, with what it last said. */
+    /** Show assignments in settings as well as the unit roster. */
     renderTasks() {
-      const box = $("pilot-tasks");
-      box.hidden = !pilotOpen || this.over;
-      if (box.hidden) return;
-      /** @type {HTMLSelectElement} */ ($("task-timing")).value = taskTiming;
-      for (const b of $("marker-tools").querySelectorAll("button")) b.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (b).dataset.marker === this.marking));
+      $("pilot-tasks").hidden = !this.world.supply && !this.hasTasks();
+      $("task-timing").value = taskTiming;
+      for (const b of $("marker-tools").querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.marker === this.marking));
       const list = $("task-list");
       list.replaceChildren();
-      const ids = Object.keys(this.tasks.assignments).map(Number).sort((a, b) => a - b);
-      for (const id of ids) {
-        const job = this.tasks.assignments[id];
-        const u = this.kit && this.kit.view.units.get(id);
-        const row = /** @type {HTMLButtonElement} */ (el("button", "", "task-row" + (this.handedBack.has(id) ? " back" : "")));
-        row.type = "button";
-        row.disabled = !u;
-        row.title = "Pick it on the map";
-        row.onclick = () => u && this.select({ hex: u.hex, unit: id });
-        row.append(el("b", this.unitName(id)), el("span", Pilot.MANIFEST.tasks[job.task]?.label || job.task));
-        // The selected unit already shows its task status with the route.
-        if (this.sel?.unit !== id) row.append(el("small", this.taskWords(id)));
+      for (const [key, job] of Object.entries(this.tasks.assignments)) {
+        const id = Number(key);
+        const u = this.kit?.view.units.get(id);
+        if (!u) continue;
+        const row = el("button", "", "task-row" + (this.handedBack.has(id) ? " back" : ""));
+        row.append(el("b", this.unitName(id)), el("span", Pilot.MANIFEST.tasks[job.task]?.label || job.task), el("small", this.taskWords(id)));
+        row.onclick = () => {
+          $("pilot-dialog").close();
+          this.inspect(u.hex, id);
+        };
         list.append(row);
       }
     }
 
-    /**
-     * The card's part for the task of the unit picked: a menu of the tasks
-     * for its type; for the task chosen, each slot with what it points at
-     * and a button to pick it on the map; and what the task last said.
-     * @param {(cls: string, ...kids: (Node | string)[]) => HTMLElement} part @param {any} unit
-     */
-    fillTask(part, unit) {
+    /** The dialog and the map edit the same draft. Only offer this seat's known locations.
+     * @param {number} id @param {string} task @param {Record<string, any>} slots */
+    editTask(id, task, slots) {
+      const view = this.kit.view;
+      const unit = view.units.get(id);
+      if (!unit || unit.owner !== this.human || this.closed || this.over) return;
+      const dialog = $("task-dialog");
+      const editor = $("task-editor");
+      editor.replaceChildren();
+      $("task-heading").textContent = this.unitName(id);
+      const select = (/** @type {string} */ label) => {
+        const row = el("div", "", "task-field");
+        const menu = /** @type {HTMLSelectElement} */ (el("select", ""));
+        const field = el("label", "");
+        field.append(el("b", label), menu);
+        row.append(field);
+        editor.append(row);
+        return menu;
+      };
       const type = this.kit.unitType(unit);
-      const offered = Object.entries(Pilot.MANIFEST.tasks).filter(([, t]) => type[t.units]);
-      const job = this.tasks.assignments[unit.id];
-      if (!offered.length && !job) return;
-      const sec = part("sel-task");
-      const head = el("label", "", "sel-title");
-      const menu = /** @type {HTMLSelectElement} */ (el("select", ""));
-      menu.append(new Option("None", ""));
-      for (const [id, t] of offered) menu.append(new Option(t.label, id));
-      if (job && !offered.some(([id]) => id === job.task)) menu.append(new Option(job.task, job.task));
-      menu.value = job ? job.task : "";
-      menu.title = "What the autopilot has this unit do every turn";
-      menu.onchange = () => this.assign(unit.id, menu.value);
-      head.append(el("b", "Autopilot task"), menu);
-      sec.append(head);
-      const task = job && Pilot.MANIFEST.tasks[job.task];
-      if (!task) return;
-      sec.append(el("div", task.about, "sel-hint"));
-      for (const [name, slot] of Object.entries(task.slots)) {
-        const ref = job.slots && job.slots[name];
-        const row = el("div", "", "sel-slot");
-        const picking = !!this.picking && this.picking.unit === unit.id && this.picking.slot === name;
-        const choose = el("button", picking ? "Click the map" : "Pick", picking ? "primary" : "");
-        choose.title = "Click " + this.takesWords(slot.takes) + " on the map for it. Esc cancels.";
-        choose.onclick = () => (picking ? this.stopPointing() : this.startPicking(unit.id, name));
-        row.append(el("b", slot.label), el("span", ref ? this.refName(ref) : "Auto · " + slot.any, ref ? "" : "sel-any"), choose);
-        if (ref) {
-          const clear = el("button", "✕");
-          clear.title = "Leave it to the autopilot: " + slot.any;
-          clear.setAttribute("aria-label", "Clear " + slot.label);
-          clear.onclick = () => this.setSlot(unit.id, name, null);
-          row.append(clear);
-        }
-        sec.append(row);
+      const taskMenu = select("Task");
+      taskMenu.append(new Option("None", ""));
+      for (const [key, info] of Object.entries(Pilot.MANIFEST.tasks)) {
+        if (type[info.units]) taskMenu.append(new Option(info.label, key));
       }
-      const picking = this.picking && this.picking.unit === unit.id ? task.slots[this.picking.slot] : null;
-      if (picking) sec.append(el("div", "Click " + this.takesWords(picking.takes) + " on the map for " + picking.label + ", or press Esc.", "sel-hint"));
-      else sec.append(el("div", this.taskWords(unit.id), "sel-hint" + (this.handedBack.has(unit.id) ? " sel-warn" : "")));
+      taskMenu.value = task;
+      taskMenu.onchange = () => this.editTask(id, taskMenu.value, {});
+      const info = Pilot.MANIFEST.tasks[task];
+      if (info) {
+        editor.append(el("div", info.about, "muted"));
+        for (const [name, slot] of Object.entries(info.slots)) {
+          const menu = select(slot.label);
+          menu.append(new Option("Auto · " + slot.any, ""));
+          const add = (/** @type {any} */ ref) => menu.append(new Option(this.refName(ref), JSON.stringify(ref)));
+          for (const kind of slot.takes) {
+            if (kind === "site") for (const s of view.sites) add({ site: s.id });
+            if (kind === "city") for (const c of view.myCities()) add({ city: c.id });
+            if (kind.startsWith("marker:")) for (const m of this.tasks.markers) if (m.kind === kind.slice(7)) add({ marker: m.id });
+          }
+          if (slots[name]) {
+            const value = JSON.stringify(slots[name]);
+            if (!Array.from(menu.options).some(o => o.value === value)) add(slots[name]);
+            menu.value = value;
+          }
+          menu.onchange = () => {
+            if (menu.value) slots[name] = JSON.parse(menu.value);
+            else delete slots[name];
+          };
+          const pick = el("button", "Pick");
+          pick.setAttribute("aria-label", "Pick " + slot.label + " on the map");
+          pick.onclick = () => {
+            this.picking = { unit: id, slot: name, task, slots };
+            this.marking = "";
+            this.problem = "";
+            $("inspector").scrollTop = 0;
+            dialog.close();
+            this.render();
+            V.draw();
+            $("canvas").focus({ preventScroll: true });
+          };
+          menu.parentElement?.after(pick);
+        }
+      }
+      const save = el("button", info ? "Save route" : "Save", "primary");
+      save.onclick = () => {
+        dialog.close();
+        if (this.kit.view.units.get(id)?.owner === this.human && !this.closed && !this.over) this.assign(id, task, slots);
+      };
+      editor.append(save);
+      if (!dialog.open) dialog.showModal();
+      else taskMenu.focus();
     }
 
-    /**
-     * The autopilot's tasks on the map: the markers; a badge on each unit
-     * with a task, amber with a ! once it's handed back, and faded while
-     * the human has it for the turn; the places the picked unit's task
-     * points at; and, while a slot is being picked, what it could take.
-     * @param {CanvasRenderingContext2D} ctx
-     */
+    /** @param {HTMLElement} box @param {any} unit */
+    fillTask(box, unit) {
+      const type = this.kit.unitType(unit);
+      const offered = Object.keys(Pilot.MANIFEST.tasks).find(key => type[Pilot.MANIFEST.tasks[key].units]);
+      const job = this.tasks.assignments[unit.id];
+      if (!offered && !job) return;
+      const info = job && Pilot.MANIFEST.tasks[job.task];
+      const section = el("div", "", "sel-sec sel-task");
+      const edit = el("button", job ? "Edit" : "Assign task", "sel-link");
+      edit.setAttribute("aria-haspopup", "dialog");
+      edit.onclick = () => this.editTask(unit.id, job?.task || offered || "", { ...job?.slots });
+      const title = el("div", "", "sel-title");
+      title.append(el("b", info?.label || "Autopilot"), edit);
+      section.append(title);
+      if (info) {
+        const ends = Object.entries(info.slots).map(([name, slot]) => job.slots?.[name] ? this.refName(job.slots[name]) : V.capitalize(slot.any));
+        const route = el("div", "", "sel-title route");
+        route.append(el("span", ends.join(" → ")));
+        if (!Object.keys(job.slots || {}).length) route.append(el("small", "Auto"));
+        section.append(route, el("div", this.taskWords(unit.id), "sel-hint" + (this.handedBack.has(unit.id) ? " sel-warn" : "")));
+      }
+      box.append(section);
+    }
+
+    /** Markers, task badges, routes and places eligible for a map pick.
+     * @param {CanvasRenderingContext2D} ctx */
     drawTasks(ctx) {
       if (this.over || !this.kit) return;
       const s = v.geo.size;
@@ -1780,7 +1828,7 @@
     fillPlan(box) {
       const sec = el("div", "", "sel-sec sel-plan");
       const head = el("div", "", "sel-title");
-      head.append(el("b", this.piloting ? "Orders being given" : "Suggested orders"), el("span", String(this.plan.length)));
+      head.append(el("strong", this.piloting ? "Giving orders" : "Suggested orders"), el("span", String(this.plan.length), "muted"));
       const list = el("ol", "", "plan-list");
       for (const step of this.plan) {
         const [main, detail] = this.planText(step);
@@ -1800,7 +1848,7 @@
         };
         list.append(row);
       }
-      sec.append(head, list);
+      sec.append(head, el("div", planWords(this.plan), "sel-hint"), list);
       box.append(sec);
     }
 
@@ -2291,99 +2339,210 @@
       }
     }
 
-    // The controls on the side panel.
-
+    // In play, only the inspector between the turn and Autopilot sections scrolls.
     render() {
       const mine = this.myTurn();
       const result = v.replay.result;
+      if (!this.mapName) {
+        const { width, height, supply } = this.world;
+        const map = MAPS.find(m => {
+          const [w, h] = mapSize(m);
+          return width === w && height === h && !!supply === (m.rules === "strategic");
+        });
+        this.mapName = map?.name || "Game";
+      }
+      $("map-name").textContent = this.mapName;
+      $("map-info").textContent = this.mapName + " · " + this.world.width + " × " + this.world.height + " · " + v.replay.header.map;
       let status = this.botName + " is moving…";
       if (this.over && result) status = !result.winner ? "Draw" : (result.winner === this.human ? "You won by " : "You lost by ") + result.reason;
-      else if (this.piloting) status = this.auto ? "The autopilot is playing your turn…" : "The autopilot is giving the orders…";
-      else if (mine) status = "Your turn · round " + v.state.round + " of " + this.world.c.round_limit;
+      else if (this.piloting) status = this.auto ? "Autopilot playing" : "Giving orders…";
+      else if (mine) status = "Your turn";
       $("play-status").textContent = status;
+      $("play-round").textContent = this.over ? "" : "Round " + v.state.round + " / " + this.world.c.round_limit;
       this.announce();
-      // The autopilot's section. Its heading row carries what matters now,
-      // open or not: Accept and a dismiss for a suggestion, Pause while it
-      // plays. The buttons that start it show while it isn't playing.
-      const suggesting = mine && !!this.plan;
-      $("pilot").hidden = this.over;
-      $("pilot-toggle").setAttribute("aria-expanded", String(pilotOpen));
-      $("pilot-body").hidden = !pilotOpen || !!this.auto;
-      $("pilot-accept").hidden = $("pilot-dismiss").hidden = !suggesting;
-      $("pilot-pause").hidden = !this.auto;
-      const state = this.auto || suggesting ? "" : this.piloting ? "Giving orders…" : pilotOpen ? "" : "Off";
-      $("pilot-state").textContent = state;
-      $("pilot-state").hidden = !state;
-      $("suggest-label").textContent = suggesting ? "Hide" : "Suggest";
-      $("pilot-suggest").disabled = $("pilot-turn").disabled = !mine;
-      this.renderTasks();
-      let note = "";
-      if (this.over) note = (this.failNote ? this.failNote + " " : "") + "Step through the game below, or save it as a replay.";
-      else if (this.problem) note = this.problem;
-      else if (this.picking) note = this.pickingNote();
-      else if (this.marking) note = "Click hexes to put " + (Pilot.MANIFEST.markers[this.marking]?.label || this.marking) + " markers on or off.";
-      else if (mine && this.plan) note = "The autopilot suggests " + planWords(this.plan) + ".";
-      else if (mine) {
-        note = this.ready.length + (this.ready.length === 1 ? " unit ready" : " units ready");
-        const busy = Object.keys(this.tasks.assignments).filter((id) => this.onTask(Number(id))).length;
-        if (busy) note += " · " + busy + (busy === 1 ? " on a task" : " on tasks");
-      }
-      $("play-note").textContent = $("play-note").title = note;
-      $("play-note").classList.toggle("warn", !this.over && !!this.problem);
       $("end-turn").hidden = $("next-unit").hidden = this.over;
       $("save-replay").hidden = $("play-again").hidden = !this.over;
-      $("selection").hidden = this.over;
-      $("end-turn").disabled = !mine;
-      $("next-unit").disabled = !mine || !this.ready.length;
+      $("end-turn").disabled = !mine || !!this.picking;
+      $("next-unit").disabled = !mine || !this.ready.length || !!this.picking;
+      $("selection").hidden = $("pilot").hidden = $("history").hidden = this.over;
+      const note = $("play-note");
+      note.replaceChildren();
+      note.classList.toggle("warn", !this.over && !!this.problem);
+      if (this.over) {
+        note.textContent = (this.failNote ? this.failNote + " " : "") + "Step through the game below, or save it as a replay.";
+        return;
+      }
+      if (this.picking || this.marking) {
+        const done = el("button", this.marking ? "Done" : "Cancel", "sel-link");
+        done.onclick = () => this.stopPointing();
+        note.append(el("span", this.problem || (this.picking ? this.pickingNote() : "Click hexes to add or remove markers.")), done);
+      } else if (this.problem) note.textContent = this.problem;
+      if (this.problem) $("inspector").scrollTop = 0;
+
+      const suggesting = mine && !!this.plan;
+      $("pilot-suggest").hidden = $("pilot-turn").hidden = $("pilot-run").hidden = suggesting || !!this.auto;
+      $("pilot-suggest").disabled = $("pilot-turn").disabled = !mine || !!this.picking;
+      $("pilot-run").disabled = $("pilot-accept").disabled = !!this.picking;
+      $("pilot-accept").hidden = $("pilot-dismiss").hidden = !suggesting;
+      $("pilot-pause").hidden = !this.auto;
+      $("pilot-settings").disabled = !!this.picking;
+      this.renderTasks();
+      this.renderHistory();
+      this.renderSelection(mine);
+    }
+
+    /** A live order points to its subject on the current board. It never rewinds the game.
+     * @param {string[]} orders @param {string[]} words */
+    renderOrders(orders, words) {
+      const list = $("turn-orders");
+      list.replaceChildren();
+      orders.forEach((order, i) => {
+        const subject = Pilot.subject(order);
+        const [description, detail] = words[i].split("\n");
+        const row = el("button", description);
+        if (detail) row.append(el("small", detail));
+        row.onclick = () => {
+          const id = Number(subject.slice(1));
+          const view = this.kit.view;
+          const city = subject[0] === "C";
+          const target = city ? view.cities[id] : view.units.get(id);
+          if (!target || target.owner !== this.human) {
+            row.append(el("small", "No longer under your control."));
+            row.disabled = true;
+            return;
+          }
+          $("turn-dialog").close();
+          this.inspect(target.hex, city ? null : id);
+        };
+        list.append(row);
+      });
+    }
+
+    /** Never infer opponent orders from the replay. Use this seat's damage report. */
+    renderHistory() {
       const tally = $("play-tally");
       tally.replaceChildren();
+      const totals = [];
       for (const [label, n, bad] of this.tally) {
         if (!n) continue;
         const cell = el("span", "", bad ? "bad" : "good");
         cell.append(el("b", String(n)), " " + label);
         tally.append(cell);
+        totals.push(cell.textContent);
       }
       const log = $("play-log");
       log.replaceChildren();
       for (const line of this.log) log.append(el("div", line));
-      // A site changing hands or a unit starving can have a log but no combat tally.
-      $("quiet-turn").hidden = !!(this.log.length || tally.childElementCount);
-      $("play-last").hidden = this.over || (!this.log.length && (!this.tally.length || (this.human === 1 && v.state.round === 1)));
-      this.renderSelection(mine);
+      const first = this.human === 1 && v.state.round === 1;
+      const quiet = first ? "Yet to move" : this.tally.length ? "No damage or losses" : "No report yet";
+      const summary = totals.join(" · ") || (this.log.length ? this.log.length + (this.log.length === 1 ? " event" : " events") : quiet);
+      $("quiet-turn").textContent = this.log.length || totals.length ? "" : quiet;
+      $("last-heading").textContent = this.botName + "’s last turn";
+      $("last-player").textContent = this.botName;
+      $("last-result").textContent = summary;
+      $("play-last").title = summary;
+      $("play-last").classList.toggle("has-events", !!(this.log.length || totals.length));
     }
 
-    /**
-     * What is on the hex picked, and the orders that can be given there, as
-     * a card of up to four parts: the place, the units on it, what the unit
-     * picked can do, and what the city can build. It is as tall as what it
-     * holds, so nothing in it scrolls.
-     * @param {boolean} mine whether the human can give orders
-     */
+    /** @param {boolean} mine */
     renderSelection(mine) {
       const box = $("selection");
-      // Redrawing removes the button that was just clicked or tabbed to.
-      // The focus it had goes to the row of the unit picked, or to the
-      // board, so someone using the keyboard keeps their place.
       const focused = box.contains(document.activeElement);
+      box.inert = !!this.picking;
       box.replaceChildren();
-      // With nothing picked, the autopilot's orders, while it has some on show.
-      const planned = !this.sel && !!this.kit && !this.over && !!this.plan && this.plan.length > 0;
-      box.classList.toggle("empty", !planned && (!this.sel || !this.kit));
-      if (planned) {
+      if (!this.kit) return;
+      if (!this.sel && this.plan?.length) {
         this.fillPlan(box);
-        if (focused) $("canvas").focus({ preventScroll: true });
-        return;
+      } else if (!this.sel) {
+        this.fillRoster(box, mine);
+      } else {
+        this.fillSelection(box, mine);
       }
-      if (!this.sel || !this.kit) {
-        box.append(el("div", "Select a unit to act or a city to build."));
-        if (focused) $("canvas").focus({ preventScroll: true });
-        return;
-      }
-      this.fillSelection(box, mine);
-      if (focused) /** @type {HTMLElement} */ (box.querySelector(".sel-unit.chosen") || $("canvas")).focus({ preventScroll: true });
+      if (focused) $("canvas").focus({ preventScroll: true });
     }
 
-    /** The parts of the selection card. @param {HTMLElement} box @param {boolean} mine */
+    /** @param {any} unit @param {number} [size] */
+    token(unit, size = 23) {
+      const type = this.kit.unitType(unit);
+      return BitbathPieces.icon({ code: type.code, name: type.name, naval: type.naval }, V.playerColor(unit.owner), size);
+    }
+
+    /** @param {any} u */
+    hungry(u) {
+      const c = this.world.c;
+      return this.world.supply && u.rations < HUNGRY_TURNS * (c.eat_base + c.eat_move + c.eat_attack);
+    }
+
+    /** One compact row in a roster or stack. Show exceptional states even when unselected.
+     * @param {any} u @param {boolean} [stack] */
+    unitRow(u, stack = false) {
+      const own = u.owner === this.human;
+      const type = this.kit.unitType(u);
+      const ready = own && this.ready.includes(u.id);
+      const row = el(own ? "button" : "div", "", "sel-unit" + (u.carrier && stack ? " aboard" : ""));
+      const text = el("span", "", "unit-text");
+      text.append(el("span", this.unitName(u.id)));
+      const extra = [];
+      if (!own || u.hp < type.max_hp) extra.push(u.hp + " HP");
+      if (u.fort) extra.push("dug in " + u.fort);
+      if (u.carrier) extra.push("aboard " + u.carrier);
+      if (this.world.supply && (!own || this.hungry(u))) extra.push(u.rations + " rations");
+      if (type.carry && (u.wheat || u.bread)) extra.push(cargoWords(u));
+      if (type.transport) extra.push(this.kit.view.passengers(u).length + " aboard");
+      if (extra.length) text.append(el("small", extra.join(" · "), this.hungry(u) ? "hungry" : ""));
+      let status = !own ? "Enemy" : u.fresh ? "New" : u.acted ? "Done" : u.mp + " MP";
+      if (own && this.onTask(u.id)) status = this.tasks.assignments[u.id].task === "gather" ? "Gathering" : "On task";
+      if (own && this.handedBack.has(u.id)) status = "Needs orders";
+      row.append(this.token(u), text, el("span", status, ready ? "ready" : "muted"));
+      if (own) {
+        row.onclick = () => this.inspect(u.hex, u.id);
+        if (this.tasks.assignments[u.id]) row.title = this.taskWords(u.id);
+        else if (u.fresh) row.title = "Available next turn";
+      }
+      return row;
+    }
+
+    /** @param {HTMLElement} box @param {boolean} mine */
+    fillRoster(box, mine) {
+      const view = this.kit.view;
+      const units = /** @type {any[]} */ (view.myUnits());
+      const ready = new Set(this.ready);
+      const rank = (/** @type {any} */ u) => ready.has(u.id) ? 0 : this.onTask(u.id) ? 1 : 2;
+      units.sort((a, b) => rank(a) - rank(b) || a.id - b.id);
+      const busy = units.filter(u => this.onTask(u.id)).length;
+      const summary = mine ? ready.size + " ready" + (busy ? " · " + busy + (busy === 1 ? " on a task" : " on tasks") : "") : units.length + " total";
+      const title = el("div", "", "sel-title");
+      title.append(el("strong", "Units"), el("span", summary, "muted"));
+      const list = el("div", "", "sel-list");
+      for (const u of units) list.append(this.unitRow(u));
+      if (!units.length) list.append(el("div", "Select a city to build a unit.", "sel-hint"));
+      box.append(title, list);
+      // City shortcuts also work for a garrison hidden under a stack.
+      const cities = view.myCities();
+      if (!cities.length) return;
+      const towns = el("div", "", "sel-sec sel-list");
+      towns.append(el("b", "Cities"));
+      for (const city of cities) {
+        const row = el("button", "", "sel-unit");
+        const label = "City " + city.id + (this.world.supply && this.world.isPort(city.hex) ? " · Port" : "");
+        const stock = this.world.supply ? city.bread.toLocaleString() + " bread" : city.built ? "Built" : "Inspect";
+        row.append(this.cityIcon(this.human), el("span", label), el("span", stock, "muted"));
+        row.onclick = () => this.inspect(city.hex, null);
+        towns.append(row);
+      }
+      box.append(towns);
+    }
+
+    /** @param {number} owner */
+    cityIcon(owner) {
+      const icon = el("span", "⌂", "city-icon");
+      icon.style.background = owner ? V.playerColor(owner) : "var(--neutral)";
+      icon.setAttribute("aria-hidden", "true");
+      return icon;
+    }
+
+    /** Show one subject in detail. Everything else on the hex remains selectable.
+     * @param {HTMLElement} box @param {boolean} mine */
     fillSelection(box, mine) {
       const kit = this.kit;
       const view = kit.view;
@@ -2395,94 +2554,74 @@
       const unit = this.unit();
       const supply = world.supply;
       const seen = V.visibleTo(hex[0], hex[1], this.human);
+      const terrain = world.terrain(hex);
+      const here = view.unitsAt(hex);
+      const place = city ? "City " + city.id : site ? "Site " + site.id : V.capitalize(terrain.name);
       const num = (/** @type {number} */ n) => n.toLocaleString();
-      const whose = (/** @type {number} */ p) => (!p ? "neutral" : p === this.human ? "yours" : this.botName + "'s");
-      /** A part of the card. @param {string} cls @param {...(Node | string)} kids */
-      const part = (cls, ...kids) => {
+      const coords = "(" + hex.join(", ") + ")";
+      const part = (/** @type {string} */ cls) => {
         const sec = el("div", "", "sel-sec " + cls);
-        sec.append(...kids);
         box.append(sec);
         return sec;
       };
-      /** A button whose key is shown on it. @param {string} text @param {string} key @param {() => void} run @param {string} cls */
+      /** @param {string} text @param {string} key @param {() => void} run @param {string} cls */
       const action = (text, key, run, cls) => {
         const b = el("button", text, cls);
         b.append(el("kbd", key));
         b.onclick = run;
         return b;
       };
-      // Each unit and each thing to build shows its token as on the board, so the symbols explain themselves.
-      const token = (/** @type {any} */ type, /** @type {number} */ owner, /** @type {number} */ px) => {
-        const info = v.info.units[type.code];
-        return BitbathPieces.icon({ code: type.code, name: type.name, naval: !!info && info.flags.split(",").includes("naval") }, V.playerColor(owner), px);
-      };
 
-      // The place: its name, whose it is, and what it holds.
-      const terrain = world.terrain(hex);
-      const name = el("div", "", "sel-name");
-      name.append(el("b", city ? "City " + city.id : site ? "Site " + site.id : V.capitalize(terrain.name)));
-      const facts = ["(" + hex[0] + "," + hex[1] + ")"];
-      if (city) facts.push(whose(city.owner));
-      if (city && supply && world.isPort(hex)) facts.push("port");
-      if (site) facts.push("no owner", "grows " + site.output + " a round");
-      if (!city && !site) facts.push("defense " + terrain.defense + "%");
-      name.append(el("span", facts.join(" · ")));
-      const head = part("sel-head", name);
-      /** What the place holds, as a number over its unit. @param {number} n @param {string} of */
-      const stock = (n, of) => {
-        const s = el("div", "", "sel-stock");
-        s.append(el("b", num(n)), el("span", of));
-        head.append(s);
-      };
-      if (city && supply && seen) stock(city.bread, "bread");
-      else if (site && seen) stock(site.wheat, "of " + num(site.cap) + " wheat");
-      else if (city && !supply && city.owner === this.human) stock(view.gold, "gold");
+      const title = el("div", "", "sel-title");
+      const name = el("strong", unit ? this.unitName(unit.id) : place);
+      if (unit) title.append(this.token(unit, 25));
+      else if (city) title.append(this.cityIcon(city.owner));
+      const back = el("button", "All units", "sel-link");
+      back.onclick = () => this.showRoster();
+      title.append(name, back);
+      box.append(title);
 
-      // The units, each transport followed by the units aboard it.
-      const here = view.unitsAt(hex);
-      const listed = here.filter((/** @type {any} */ u) => !u.carrier).flatMap((/** @type {any} */ u) => [u].concat(here.filter((/** @type {any} */ p) => p.carrier === u.id)));
-      const hungry = HUNGRY_TURNS * ((c.eat_base || 0) + (c.eat_move || 0) + (c.eat_attack || 0));
-      if (listed.length) {
-        const list = part("sel-units");
-        for (const u of listed) {
-          const type = kit.unitType(u);
-          const own = u.owner === this.human;
-          const ready = own && this.ready.includes(u.id);
-          const cls = "sel-unit" + (unit && unit.id === u.id ? " chosen" : "") + (own && !ready ? " spent" : "") + (u.carrier ? " aboard" : "");
-          const row = own ? el("button", "", cls) : el("div", "", cls + " enemy");
-          if (own) row.onclick = () => this.select({ hex, unit: u.id });
-          const top = el("div", "", "sel-top");
-          const state = !own ? "enemy" : u.fresh ? "new" : u.acted ? "done" : u.mp + " mp";
-          top.append(el("b", V.capitalize(type.name)), el("span", state, "sel-pill" + (ready ? " ready" : "")));
-          if (own && u.fresh) row.title = "Built this turn: it can move and act from your next turn.";
-          const bar = el("div", "", "sel-bar");
-          const fill = el("span", "");
-          const frac = Math.max(0, Math.min(1, u.hp / type.max_hp));
-          fill.style.width = 100 * frac + "%";
-          fill.style.background = frac > 0.6 ? "#3fb950" : frac > 0.3 ? "#e3b341" : "#f85149";
-          bar.append(fill);
-          // The hit points, and what else there is to know: digging in, and with supply on, food, cargo and who is aboard.
-          const tags = el("div", "", "sel-tags");
-          /** @param {string} text @param {string} [cls] */
-          const tag = (text, cls) => {
-            if (tags.childNodes.length) tags.append(" · ");
-            tags.append(cls ? el("span", text, cls) : text);
-          };
-          tag(u.hp + " hp");
-          if (u.fort) tag("dug in " + u.fort);
-          if (supply) tag(u.rations + " rations", u.rations < hungry ? "hungry" : "");
-          if (type.carry) tag([u.wheat ? num(u.wheat) + " wheat" : "", u.bread ? num(u.bread) + " bread" : ""].filter(Boolean).join(", ") || "empty");
-          if (type.transport) tag(view.passengers(u).length + " of " + (c.passengers_max || 0) + " aboard");
-          if (u.carrier) tag("aboard");
-          const main = el("div", "", "sel-main");
-          main.append(top, bar, tags);
-          row.append(token(type, u.owner, 24), main);
-          list.append(row);
-        }
+      const metrics = el("div", "", "sel-metrics");
+      /** @param {string | number} n @param {string} label @param {boolean} [warn] */
+      const metric = (n, label, warn) => {
+        const item = el("div", "");
+        item.append(el("b", typeof n === "number" ? num(n) : n, warn ? "hungry" : ""), el("span", label));
+        metrics.append(item);
+      };
+      const facts = [];
+      const own = city?.owner === this.human;
+      if (unit) {
+        const type = kit.unitType(unit);
+        metric(unit.hp, "HP");
+        if (supply) metric(unit.rations, "Rations", this.hungry(unit));
+        if (type.carry) {
+          if (unit.bread && unit.wheat) metric(unit.bread + unit.wheat, "Cargo");
+          else if (unit.bread) metric(unit.bread, "Bread");
+          else metric(unit.wheat, "Wheat");
+        } else if (type.transport) metric(view.passengers(unit).length + " / " + c.passengers_max, "Aboard");
+        else metric(unit.mp, "Movement");
+        if (!supply) metric(type.range_min === type.range_max ? type.range_max : type.range_min + "–" + type.range_max, "Range");
+        if (type.transport || type.carry) facts.push(unit.mp + " MP");
+        if (unit.fresh) facts.push("Built this turn");
+        else if (unit.acted) facts.push("Action finished");
+        else if (this.ready.includes(unit.id)) facts.push("Ready");
+        else if (!unit.mp) facts.push("Movement finished");
+        if (unit.fort) facts.push("Dug in " + unit.fort);
+        if (unit.carrier) facts.push("Aboard " + this.unitName(unit.carrier));
+        if (type.carry && unit.bread && unit.wheat) facts.push(cargoWords(unit));
+      } else if (city) {
+        if (supply && seen) metric(city.bread, "Bread");
+        else if (!supply && own) metric(view.gold, "Gold");
+        if (seen) metric(here.length, "Units");
+        if (own && mine) metric(city.built ? 0 : 1, "Build left");
+        if (seen && city.progress) facts.push("Capture " + city.progress + " / " + c.capture_points);
+      } else if (site && seen) {
+        metric(site.wheat, "Wheat");
+        metric(site.cap, "Capacity");
+        metric("+" + site.output, "Per round");
       }
-
-      // The autopilot's task for the unit picked.
-      if (unit && unit.owner === this.human) this.fillTask(part, unit);
+      if (metrics.childElementCount) box.append(metrics);
+      if (facts.length) box.append(el("div", facts.join(" · "), "sel-hint"));
 
       // What the unit picked can do here besides moving and attacking, which are clicks on the map.
       if (unit && mine) {
@@ -2519,34 +2658,124 @@
         }
       }
 
-      // What the city can build: a tile for each unit type, with its key.
-      if (city && city.owner === this.human && mine) {
-        const types = /** @type {any[]} */ (Object.values(world.unitTypes));
-        const whys = types.map((type) => this.cantBuild(city, type));
-        const build = part("sel-build");
-        const title = el("div", "", "sel-title");
-        title.append(el("b", "Build"), el("span", !city.built ? "one unit a turn" : this.takenThisTurn(city) ? "captured this turn" : "done for this turn"));
-        const grid = el("div", "", "sel-grid");
-        // The default game's five types fit one row.
-        if (types.length <= 5) grid.style.gridTemplateColumns = "repeat(" + types.length + ", minmax(0, 1fr))";
-        types.forEach((type, i) => {
-          const b = el("button", "", "sel-tile");
-          b.onclick = () => this.build(city, type.code);
-          b.disabled = !!whys[i];
-          b.title = (whys[i] ? whys[i] + " " : "") + V.capitalize(type.name) + ": move " + type.move + ", vision " + type.vision + ", range " + (type.range_min === type.range_max ? type.range_min : type.range_min + "–" + type.range_max) + ". Key " + type.code + ".";
-          b.append(el("kbd", type.code), token(type, this.human, 24), el("span", V.capitalize(type.name)), el("b", String(type.cost)));
-          grid.append(b);
-        });
-        if (whys.every(Boolean)) {
-          // Keep costs and shortcuts available, but lead with why building is blocked.
-          const cheapest = types.reduce((a, b) => (b.cost < a.cost ? b : a));
-          const details = el("details", "");
-          const summary = el("summary", "");
-          summary.append(el("b", "Build"), " · " + whys[types.indexOf(cheapest)]);
-          details.append(summary, grid);
-          build.append(details);
-        } else build.append(title, grid);
+      if (unit) this.fillTask(box, unit);
+
+      const context = part("sel-place");
+      const line = el("div", "", "sel-title");
+      if (unit && city) {
+        const inspect = el("button", place, "sel-link");
+        inspect.onclick = () => this.select({ hex, unit: null });
+        line.append(inspect);
+      } else if (unit) line.append(el("b", place));
+      else if (city) line.append(el("b", here.length ? "Garrison" : "City"));
+      else line.append(el("b", coords));
+      const owner = city && (!city.owner ? "Neutral" : own ? "Your city" : this.botName);
+      const info = [];
+      if (city) {
+        line.append(el("span", owner + (supply && world.isPort(hex) ? " · Port" : ""), "muted"));
+        info.push(coords);
+        if (unit && seen && supply) info.push(num(city.bread) + " bread");
+        if (unit && own && mine && Object.values(world.unitTypes).some(t => !this.cantBuild(city, t))) info.push("Select city to build");
+      } else if (site) {
+        if (unit && seen) line.append(el("span", num(site.wheat) + " / " + num(site.cap) + " wheat", "muted"));
+        if (unit) info.push(coords);
+        if (unit || !seen) info.push("+" + site.output + " per round");
+      } else {
+        line.append(el("span", "Defense " + terrain.defense + "%", "muted"));
+        if (unit) info.push(coords);
+        if (terrain.move_cost > 0) info.push("Move " + terrain.move_cost);
+        if (supply && terrain.naval_move_cost > 0) info.push("Naval move " + terrain.naval_move_cost);
+        if (terrain.vision_bonus > 0) info.push("Vision +" + terrain.vision_bonus);
       }
+      if (!seen) info.push("Out of sight");
+      context.append(line);
+      if (info.length) context.append(el("div", info.join(" · "), "sel-hint"));
+      // Keep passengers grouped with their ship, including when the ship itself is selected.
+      for (const u of here) {
+        if (u.carrier) continue;
+        if (u !== unit) context.append(this.unitRow(u, true));
+        if (kit.unitType(u).transport) for (const passenger of view.passengers(u)) {
+          if (passenger !== unit) context.append(this.unitRow(passenger, true));
+        }
+      }
+      if (!unit && own && mine) this.fillBuild(part("sel-build"), city);
+    }
+
+    /** Put affordable builds first and keep the rest available with their reasons.
+     * @param {HTMLElement} section @param {any} city */
+    fillBuild(section, city) {
+      const types = /** @type {any[]} */ (Object.values(this.world.unitTypes));
+      const available = el("div", "", "sel-grid");
+      const other = el("details", "");
+      const summary = el("summary", "");
+      other.append(summary);
+      const currency = this.world.supply ? "bread" : "gold";
+      for (const type of types) {
+        const why = this.cantBuild(city, type);
+        const name = V.capitalize(type.name);
+        const cost = type.cost + " " + currency;
+        if (why) {
+          const row = el("div", "", "blocked");
+          row.append(el("b", name + " · " + cost), el("div", why));
+          other.append(row);
+          continue;
+        }
+        const button = el("button", "", "sel-tile");
+        button.setAttribute("aria-haspopup", "dialog");
+        const range = type.range_min === type.range_max ? type.range_max : type.range_min + "–" + type.range_max;
+        const specs = "Move " + type.move + " · Vision " + type.vision + " · Range " + range;
+        button.title = specs + " · Key " + type.code;
+        button.append(el("span", name), el("span", String(type.cost)), el("kbd", type.code));
+        button.onclick = () => {
+          const balance = this.world.supply ? city.bread : this.kit.view.gold;
+          this.confirmAction("Build " + name + "?", "City " + city.id + " · " + cost + " · " + (balance - type.cost) + " left", specs, "Build", () => {
+            const live = this.kit.view.cityAt(city.hex);
+            if (live?.owner === this.human) this.build(live, type.code);
+          });
+        };
+        available.append(button);
+      }
+      const title = el("div", "", "sel-title");
+      title.append(el("b", "Build"), el("span", "Cost in " + currency, "muted"));
+      section.append(title);
+      if (available.childElementCount) section.append(available);
+      const blocked = types.length - available.childElementCount;
+      if (!blocked) return;
+      const cheapest = types.reduce((a, b) => b.cost < a.cost ? b : a);
+      summary.textContent = available.childElementCount ? blocked + " unavailable" : this.cantBuild(city, cheapest);
+      section.append(other);
+    }
+
+    showRoster() {
+      if (!this.piloting) this.plan = null;
+      this.select(null);
+    }
+
+    /** @param {string} title @param {string} message @param {string} detail
+     * @param {string} label @param {() => void} run @param {boolean} [review] */
+    confirmAction(title, message, detail, label, run, review = false) {
+      if (!this.myTurn()) return;
+      const dialog = $("action-dialog");
+      $("action-title").textContent = title;
+      $("action-info").replaceChildren(el("div", message), el("small", detail, "muted"));
+      $("action-confirm").textContent = label;
+      $("action-confirm").onclick = () => {
+        dialog.close();
+        if (this.myTurn()) run();
+      };
+      $("action-cancel").textContent = review ? "Review units" : "Cancel";
+      $("action-cancel").onclick = () => {
+        dialog.close();
+        if (review) this.showRoster();
+      };
+      dialog.showModal();
+    }
+
+    requestEnd() {
+      const n = this.ready.length;
+      if (!n) return this.finishTurn();
+      this.confirmAction("End turn?", n + (n === 1 ? " unit can still act." : " units can still act."),
+        this.dueTasks().length ? "Assigned tasks will run before the turn ends." : "", "End turn", () => this.finishTurn(), true);
     }
   }
 
@@ -2824,18 +3053,19 @@
       // A hosted bot can't offer or take a draw.
       $("draw-match").hidden = !!this.hosted;
       $("decline-draw").hidden = !this.drawOffer || this.drawOffer === this.human;
+      $("draw-alert").hidden = $("decline-draw").hidden;
       $("draw-match").textContent = !this.drawOffer ? "Offer draw" : this.drawOffer === this.human ? "Withdraw draw offer" : "Accept draw";
       $("draw-match").disabled = $("decline-draw").disabled = $("resign-match").disabled = !!this.sending;
       if (!this.myTurn() && !this.piloting) $("play-status").textContent = this.sending ? "Saving…"
         : this.hosted && this.hostOnline === false ? "Waiting for " + this.botName + ": the PC it runs on is off, and the game goes on when it's back"
-        : "Waiting for "+this.botName+" · round "+this.position.round;
+        : "Waiting for " + this.botName;
     }
     close() {
       clearInterval(this.timer);
       clearInterval(this.hostTimer);
       window.removeEventListener("focus",this.onFocus);
       document.removeEventListener("visibilitychange",this.onFocus);
-      $("draw-match").hidden = $("decline-draw").hidden = $("resign-match").hidden = $("notify-turns-label").hidden = true;
+      $("draw-alert").hidden = $("draw-match").hidden = $("decline-draw").hidden = $("resign-match").hidden = $("notify-turns-label").hidden = true;
       super.close();
     }
   }
@@ -3696,6 +3926,7 @@
     if (!choosing()) titleBefore = document.title;
     $("new-game").hidden = false;
     $("arena").classList.add("choosing");
+    V.syncGameMenu();
     document.title = "New game | Bitbath";
     $("new-game").scrollTop = 0;
     $("new-game-title").focus({ preventScroll: true });
@@ -3709,6 +3940,7 @@
     if (!choosing()) return;
     $("new-game").hidden = true;
     $("arena").classList.remove("choosing");
+    V.syncGameMenu();
     if (document.title === "New game | Bitbath") document.title = titleBefore;
     $("arena").focus({ preventScroll: true });
   }
@@ -3778,11 +4010,11 @@
       updateStart();
     }
   };
-  $("end-turn").onclick = () => current && current.finishTurn();
+  $("end-turn").onclick = () => current?.requestEnd();
   $("next-unit").onclick = () => current && current.nextUnit();
   $("pilot-suggest").onclick = () => current && current.suggest();
   $("pilot-accept").onclick = () => current && current.accept();
-  $("pilot-turn").onclick = () => current && current.playTurn();
+  $("pilot-turn").onclick = () => current?.confirmAction("Play turn?", "Autopilot will give the remaining orders and end your turn.", "", "Play turn", () => current?.playTurn());
   $("pilot-run").onclick = $("pilot-pause").onclick = () => current && current.toggleAuto();
   $("pilot-dismiss").onclick = () => current && current.plan && current.dismiss();
   // An order of the autopilot's list stops being shown alone once the pointer leaves the card.
@@ -3791,14 +4023,10 @@
     current.planHover = null;
     V.draw();
   });
-  $("pilot-toggle").onclick = () => {
-    pilotOpen = !pilotOpen;
-    keepPilot("bitbath.autopilot.open", pilotOpen ? "1" : "");
-    if (current) current.render();
-  };
   /** Marks the speed chosen in the section's switch. @param {string} name */
   const pickPilotSpeed = (name) => {
     pilotSpeedName = name;
+    $("pilot-speed-name").textContent = V.capitalize(name);
     for (const b of $("pilot-speed").querySelectorAll("button")) b.setAttribute("aria-checked", String(b.dataset.speed === name));
   };
   for (const b of $("pilot-speed").querySelectorAll("button")) {
@@ -3810,9 +4038,8 @@
   try {
     const speed = localStorage.getItem("bitbath.autopilot");
     if (speed && PILOT_SPEEDS[speed]) pickPilotSpeed(speed);
-    pilotOpen = localStorage.getItem("bitbath.autopilot.open") === "1";
   } catch (e) {
-    // A browser that keeps nothing starts with the section closed, at the normal speed.
+    // Without local storage the speed starts at normal.
   }
   // The section's tasks: when units with tasks act, and a button for each kind of marker.
   $("task-timing").onchange = () => {
@@ -3826,7 +4053,10 @@
     b.dataset.marker = kind;
     b.title = marker.about + " Click hexes to put them on the map, or one to take it off. Esc stops.";
     b.setAttribute("aria-pressed", "false");
-    b.onclick = () => current && !current.over && current.startMarking(kind);
+    b.onclick = () => {
+      $("pilot-dialog").close();
+      if (current && !current.over) current.startMarking(kind);
+    };
     $("marker-tools").append(b);
   }
   $("save-replay").onclick = () => {

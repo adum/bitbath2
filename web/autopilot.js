@@ -96,8 +96,8 @@ var BitbathAutopilot = (function () {
     name: "Built-in autopilot",
     tasks: {
       gather: {
-        label: "Gather resources",
-        about: "Shuttles wheat on this island.",
+        label: "Gather wheat",
+        about: "Shuttle wheat from a site to a city on this island.",
         badge: "G",
         units: "carry",
         slots: {
