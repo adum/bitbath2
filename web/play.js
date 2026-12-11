@@ -256,6 +256,18 @@
   /** The color of the orders the autopilot suggests: one that no player, terrain or trail has. */
   const PILOT_COLOR = "#c05cf0";
 
+  // Tasks (Pilot.MANIFEST): what the human tells the autopilot to have some
+  // units do every turn, and the markers they put on the map for it. Each
+  // game's are kept in this browser, under the game's id.
+  const TASKS_KEY = "bitbath.tasks.";
+  /** When units with tasks act in the human's turn: "start" or "end". It's kept in this browser. */
+  let taskTiming = "start";
+  try {
+    if (localStorage.getItem("bitbath.tasks.timing") === "end") taskTiming = "end";
+  } catch (e) {
+    // A browser that keeps nothing: they act at the start.
+  }
+
   /** A turn's planned orders in words, such as "5 moves, 2 attacks and 1 build". @param {{op: string}[]} steps */
   function planWords(steps) {
     const names = { M: "move", A: "attack", C: "capture", B: "build", L: "load", U: "unload" };
@@ -326,6 +338,16 @@
       /** How many of this turn's orders it gave. */ this.piloted = 0;
       /** The order of the plan pointed at in the card's list: the map shows it alone. @type {any} */ this.planHover = null;
       /** The turn the banner last announced, as its number and player: see announce(). */ this.announced = "";
+      // Tasks: see Pilot.MANIFEST.
+      /** The human's tasks by unit id, their markers, and the id the next marker gets. @type {{assignments: Record<string, {task: string, slots?: any}>, markers: {id: number, kind: string, q: number, r: number}[], next: number}} */
+      this.tasks = { assignments: {}, markers: [], next: 1 };
+      /** The key they were last kept under in this browser: see tasksKey(). */ this.tasksFor = "";
+      /** What each unit's task last said it was doing, by id. @type {Map<number, string>} */ this.taskStatus = new Map();
+      /** The units whose tasks handed them back this turn, with why. @type {Map<number, string>} */ this.handedBack = new Map();
+      /** The units the human gave orders to this turn: their tasks wait for the next. @type {Set<number>} */ this.handled = new Set();
+      /** The units whose tasks have had their go this turn. @type {Set<number>} */ this.tasksDone = new Set();
+      /** The slot of a unit's task being picked on the map. @type {{unit: number, slot: string} | null} */ this.picking = null;
+      /** The kind of marker being put on the map, or "". */ this.marking = "";
     }
 
     // Turns.
@@ -464,12 +486,18 @@
       this.freshTurn();
     }
 
-    /** The autopilot starts a turn of the human's afresh, and plays it if it is running. */
+    /** The autopilot starts a turn of the human's afresh, and plays it if it is running, or else the units with tasks, if they act at the start. */
     freshTurn() {
       this.plan = null;
       this.balked.clear();
       this.piloted = 0;
+      this.handled.clear();
+      this.handedBack.clear();
+      this.tasksDone.clear();
+      // Next unit and the tasks' words start afresh too.
+      this.update();
       if (this.auto === "run") sleep(pilotSpeed().rest).then(() => this.auto === "run" && this.autoTurn());
+      else if (taskTiming === "start" && this.hasTasks()) sleep(pilotSpeed().rest).then(() => !this.auto && this.runTasks());
     }
 
     /** Puts the opponent's last turn into words, from the turn message's LOG lines. @param {string[][]} logs */
@@ -610,6 +638,7 @@
       closeMenu();
       // What the autopilot suggested was for the turn as it stood.
       this.plan = null;
+      this.handle(line);
       this.show(line, this.send(line));
     }
 
@@ -626,6 +655,7 @@
       closeMenu();
       this.plan = null;
       const move = "M " + unit.id + " " + dirs;
+      this.handle(move);
       const reply = this.send(move);
       const t = (reply[reply.length - 1] || "").split(/\s+/);
       if (t[0] !== "OK" || Number(t[1]) !== plan.from[0] || Number(t[2]) !== plan.from[1]) return this.show(move, reply);
@@ -751,6 +781,8 @@
      */
     click(hex, x, y, shift) {
       if (menuWasOpen || !this.kit) return;
+      if (this.picking) return this.pickAt(hex);
+      if (this.marking) return this.markAt(hex);
       if (!hex) return this.select(null);
       const view = this.kit.view;
       const unit = this.unit();
@@ -787,6 +819,7 @@
      */
     context(hex, x, y) {
       if (menuWasOpen || !this.kit) return;
+      if (this.picking || this.marking) return this.stopPointing();
       const on = (/** @type {any} */ t) => !!hex && t.q === hex[0] && t.r === hex[1];
       const can = hex && this.unit() && this.myTurn() && (this.reach.has(this.world.index(hex)) || this.targets.some(on) || this.chase.some((p) => on(p.t)));
       if (can) this.click(hex, x, y, true);
@@ -799,7 +832,8 @@
       const key = e.key.length === 1 ? e.key.toUpperCase() : e.key;
       const city = this.sel && this.kit ? this.kit.view.cityAt(this.sel.hex) : null;
       const unit = this.unit();
-      if (key === "E" || key === "Enter") this.endTurn();
+      if (key === "Escape" && (this.picking || this.marking)) this.stopPointing();
+      else if (key === "E" || key === "Enter") this.finishTurn();
       else if (key === "N" || key === "Tab") this.nextUnit();
       else if (key === "H") this.suggest();
       else if (key === "Y" && this.plan) this.accept();
@@ -822,10 +856,28 @@
       return v.engine.seek(v.steps);
     }
 
-    /** The orders the autopilot would give for the rest of this turn, from what the human sees. @returns {any[]} */
+    /** The orders the autopilot would give for the rest of this turn, from what the human sees: the units with tasks do them, and it plays the rest. @returns {any[]} */
     foresee() {
+      return this.planFor("all").steps;
+    }
+
+    /**
+     * The autopilot's plan for the rest of this turn, from what the human
+     * sees: for the whole turn, or for the units with tasks alone.
+     * @param {"all" | "tasks"} mode @param {boolean} [report] whether to take in what the tasks say about their units: the orders are about to be given
+     * @param {Iterable<number>} [paused] the units whose tasks wait: by default, those the human has given orders to this turn
+     */
+    planFor(mode, report, paused = this.handled) {
       const view = Kit.View.fromState(this.world, this.board(), this.human);
-      return Pilot.plan(this.world, view, this.balked).steps;
+      const planned = Pilot.plan(this.world, view, this.balked, { mode, assignments: this.tasks.assignments, markers: this.tasks.markers, paused });
+      if (report) {
+        for (const [id, text] of planned.status) this.taskStatus.set(id, text);
+        for (const [id, why] of planned.handBack) {
+          this.handedBack.set(id, why);
+          this.taskStatus.delete(id);
+        }
+      }
+      return planned;
     }
 
     /**
@@ -856,6 +908,476 @@
       this.plan = null;
       this.render();
       V.draw();
+    }
+
+    // Tasks: units the autopilot plays every turn, as the human told it (Pilot.MANIFEST).
+
+    /** Whether any unit has a task. */
+    hasTasks() {
+      return Object.keys(this.tasks.assignments).length > 0;
+    }
+
+    /** Whether a unit is left to its task this turn: it has one, the task hasn't handed it back, and the human hasn't given it orders. @param {number} id */
+    onTask(id) {
+      return !!this.tasks.assignments[id] && !this.handedBack.has(id) && !this.handled.has(id);
+    }
+
+    /** The units whose tasks are still to have their go this turn: not those the human has given orders to. */
+    dueTasks() {
+      return Object.keys(this.tasks.assignments).map(Number).filter((id) => !this.tasksDone.has(id) && !this.handled.has(id));
+    }
+
+    /** An order of the human's own: a unit with a task is the human's for the rest of the turn. @param {string} line */
+    handle(line) {
+      const subject = Pilot.subject(line);
+      if (subject[0] === "U") this.handled.add(Number(subject.slice(1)));
+    }
+
+    /** Where this game's tasks are kept in this browser, once the game has an id. */
+    tasksKey() {
+      return this.recording && this.recording.id ? TASKS_KEY + this.recording.id : "";
+    }
+
+    /** Takes up the tasks kept for this game, once it has an id. Any given before then are kept under it. */
+    loadTasks() {
+      const key = this.tasksKey();
+      if (!key || key === this.tasksFor) return;
+      this.tasksFor = key;
+      let saved = null;
+      try {
+        saved = JSON.parse(localStorage.getItem(key) || "null");
+      } catch (e) {
+        // Nothing kept, or nothing readable.
+      }
+      if (saved && saved.assignments && Array.isArray(saved.markers)) this.tasks = { assignments: saved.assignments, markers: saved.markers, next: saved.next || 1 };
+      else this.saveTasks();
+    }
+
+    /** Keeps this game's tasks and markers in this browser. */
+    saveTasks() {
+      const key = this.tasksKey();
+      if (!key) return;
+      const none = !this.hasTasks() && !this.tasks.markers.length;
+      try {
+        if (none) localStorage.removeItem(key);
+        else localStorage.setItem(key, JSON.stringify(this.tasks));
+      } catch (e) {
+        // A browser that keeps nothing: they last as long as the page.
+      }
+    }
+
+    /** Lets go of the tasks of units that are gone. */
+    pruneTasks() {
+      const view = Kit.View.fromState(this.world, this.board(), this.human);
+      let gone = false;
+      for (const id of Object.keys(this.tasks.assignments)) {
+        const u = view.units.get(Number(id));
+        if (u && u.owner === this.human) continue;
+        delete this.tasks.assignments[id];
+        gone = true;
+      }
+      if (gone) this.saveTasks();
+    }
+
+    /**
+     * The units whose tasks are due do them: the autopilot plans their
+     * orders alone and gives them, planning again from where an order
+     * showed something new. Each task has one go a turn: at its start or
+     * end, as the human chose, or at the end of the turn it was given in.
+     * The units it hands back are the human's, and it says so.
+     * @returns {Promise<string>} how it went, as pilot() says, "handed back" if it handed a unit back, or "none" with nothing to do
+     */
+    async runTasks() {
+      if (!this.myTurn()) return "none";
+      this.pruneTasks();
+      const due = this.dueTasks();
+      if (!due.length) return "none";
+      const paused = new Set([...this.handled, ...this.tasksDone]);
+      for (const id of due) this.tasksDone.add(id);
+      const before = new Set(this.handedBack.keys());
+      let how = "none";
+      for (let again = 0; again < PILOT_PLANS; again++) {
+        const steps = this.planFor("tasks", true, paused).steps;
+        if (!steps.length) break;
+        how = await this.pilot(steps, false);
+        if (how !== "changed") break;
+      }
+      if (how === "over" || how === "failed") return how;
+      const back = Array.from(this.handedBack.keys()).filter((id) => !before.has(id));
+      if (back.length === 1) this.problem = this.unitName(back[0]) + " is back from its task: " + this.handedBack.get(back[0]);
+      else if (back.length) this.problem = back.length + " units are back from their tasks. Next unit (N) goes to them.";
+      this.update();
+      V.draw();
+      return back.length ? "handed back" : how;
+    }
+
+    /**
+     * The human ends the turn, after the tasks still due this turn have
+     * their go. One that hands its unit back keeps the turn open, for the
+     * human to see to; ending the turn again leaves it as it is.
+     */
+    async finishTurn() {
+      if (!this.myTurn()) return;
+      const due = this.dueTasks();
+      if (due.length) {
+        const how = await this.runTasks();
+        if (how === "handed back") {
+          const back = due.filter((id) => this.handedBack.has(id));
+          this.problem = (back.length === 1 ? this.unitName(back[0]) + " is back from its task" : back.length + " units are back from their tasks") + ". End turn to go on.";
+          return this.render();
+        }
+        if (how === "over" || how === "failed" || !this.myTurn()) return;
+      }
+      this.endTurn();
+    }
+
+    /** What a unit's task is doing, or will do, in words. @param {number} id */
+    taskWords(id) {
+      const why = this.handedBack.get(id);
+      if (why) return "Handed back to you: " + why;
+      if (this.handled.has(id)) return "You gave it orders this turn, so its task waits for your next.";
+      const last = this.taskStatus.get(id);
+      if (this.tasksDone.has(id)) return last || (taskTiming === "end" ? "It acts when you end your next turn." : "It acts at the start of your next turn.");
+      const when = taskTiming === "end" ? "It acts when you end the turn." : "It acts when you end this turn, then at the start of each of yours.";
+      return last ? last + " " + when : when;
+    }
+
+    /** Gives a unit a task, or takes its task away with "". @param {number} id @param {string} task */
+    assign(id, task) {
+      if (task) this.tasks.assignments[id] = { task, slots: {} };
+      else delete this.tasks.assignments[id];
+      this.handedBack.delete(id);
+      this.taskStatus.delete(id);
+      if (this.picking && this.picking.unit === id) this.picking = null;
+      this.saveTasks();
+      this.update();
+      V.draw();
+    }
+
+    /** Points a slot of a unit's task at a place, or leaves it to the autopilot with null. @param {number} id @param {string} slot @param {any} ref */
+    setSlot(id, slot, ref) {
+      const job = this.tasks.assignments[id];
+      if (!job) return;
+      job.slots = job.slots || {};
+      if (ref) job.slots[slot] = ref;
+      else delete job.slots[slot];
+      this.handedBack.delete(id);
+      this.taskStatus.delete(id);
+      this.saveTasks();
+      this.update();
+      V.draw();
+    }
+
+    /** Starts picking a slot of a unit's task on the map. @param {number} id @param {string} slot */
+    startPicking(id, slot) {
+      this.picking = { unit: id, slot };
+      this.marking = "";
+      this.problem = "";
+      this.render();
+      V.draw();
+    }
+
+    /** Starts putting markers of a kind on the map, or stops if that kind was being put. @param {string} kind */
+    startMarking(kind) {
+      this.marking = this.marking === kind ? "" : kind;
+      this.picking = null;
+      this.problem = "";
+      this.render();
+      V.draw();
+    }
+
+    /** Stops picking a slot, or putting markers. */
+    stopPointing() {
+      this.picking = null;
+      this.marking = "";
+      this.problem = "";
+      this.render();
+      V.draw();
+    }
+
+    /** The task and slot being picked, if they're still there. */
+    pickedSlot() {
+      const job = this.picking && this.tasks.assignments[this.picking.unit];
+      const task = job && Pilot.MANIFEST.tasks[job.task];
+      return task && this.picking ? task.slots[this.picking.slot] || null : null;
+    }
+
+    /** A click on the map while a slot is being picked: the slot takes what is there, if it can. @param {number[] | null} hex */
+    pickAt(hex) {
+      const picking = /** @type {{unit: number, slot: string}} */ (this.picking);
+      const slot = this.pickedSlot();
+      if (!slot || !hex) return this.stopPointing();
+      const ref = this.refAt(hex, slot.takes);
+      if (!ref) {
+        this.problem = "That isn't " + this.takesWords(slot.takes) + ". Click one, or press Esc.";
+        return this.render();
+      }
+      this.picking = null;
+      this.problem = "";
+      this.setSlot(picking.unit, picking.slot, ref);
+    }
+
+    /** A click on the map while markers are being put: one goes on the hex, or the one there comes off. @param {number[] | null} hex */
+    markAt(hex) {
+      if (!hex) return this.stopPointing();
+      const kind = this.marking;
+      const markers = this.tasks.markers;
+      const at = markers.findIndex((m) => m.kind === kind && m.q === hex[0] && m.r === hex[1]);
+      if (at >= 0) markers.splice(at, 1);
+      else markers.push({ id: this.tasks.next++, kind, q: hex[0], r: hex[1] });
+      this.saveTasks();
+      this.render();
+      V.draw();
+    }
+
+    /** What a slot that takes `takes` would point at on a hex, trying them in order, or null. @param {number[]} hex @param {string[]} takes */
+    refAt(hex, takes) {
+      const view = this.kit.view;
+      for (const kind of takes) {
+        if (kind === "site") {
+          const site = view.siteAt(hex);
+          if (site) return { site: site.id };
+        } else if (kind === "city") {
+          const city = view.cityAt(hex);
+          if (city && city.owner === this.human) return { city: city.id };
+        } else if (kind === "hex") return { hex: [hex[0], hex[1]] };
+        else if (kind.startsWith("marker:")) {
+          const marker = this.tasks.markers.find((m) => m.kind === kind.slice(7) && m.q === hex[0] && m.r === hex[1]);
+          if (marker) return { marker: marker.id };
+        }
+      }
+      return null;
+    }
+
+    /** The hex a slot points at, or null if it's gone. @param {any} ref @returns {number[] | null} */
+    refHex(ref) {
+      const view = this.kit.view;
+      if (ref.site !== undefined) return view.sites.find((/** @type {any} */ s) => s.id === ref.site)?.hex || null;
+      if (ref.city !== undefined) return view.cities.find((/** @type {any} */ c) => c.id === ref.city)?.hex || null;
+      if (ref.marker !== undefined) {
+        const marker = this.tasks.markers.find((m) => m.id === ref.marker);
+        return marker ? [marker.q, marker.r] : null;
+      }
+      return ref.hex || null;
+    }
+
+    /** What a slot points at, in words: "Site 3", "City 1", "Field marker 2" or "(4,7)". @param {any} ref */
+    refName(ref) {
+      if (ref.site !== undefined) return "Site " + ref.site;
+      if (ref.city !== undefined) return "City " + ref.city;
+      if (ref.marker !== undefined) {
+        const marker = this.tasks.markers.find((m) => m.id === ref.marker);
+        return marker ? (Pilot.MANIFEST.markers[marker.kind]?.label || marker.kind) + " marker " + marker.id : "a marker taken off the map";
+      }
+      return ref.hex ? "(" + ref.hex[0] + "," + ref.hex[1] + ")" : "?";
+    }
+
+    /** What a slot takes, in words, such as "a Field marker or a site". @param {string[]} takes */
+    takesWords(takes) {
+      const words = takes.map((k) => (k === "site" ? "a site" : k === "city" ? "one of your cities" : k === "hex" ? "a hex" : "a " + (Pilot.MANIFEST.markers[k.slice(7)]?.label || k.slice(7)) + " marker"));
+      return words.length > 1 ? words.slice(0, -1).join(", ") + " or " + words[words.length - 1] : words[0] || "a place";
+    }
+
+    /** The hexes the slot being picked could point at, to ring on the map. @returns {number[][]} */
+    pickable() {
+      const slot = this.pickedSlot();
+      if (!slot || !this.kit) return [];
+      const view = this.kit.view;
+      /** @type {number[][]} */
+      const hexes = [];
+      for (const kind of slot.takes) {
+        if (kind === "site") hexes.push(...view.sites.map((/** @type {any} */ s) => s.hex));
+        else if (kind === "city") hexes.push(...view.myCities().map((/** @type {any} */ c) => c.hex));
+        else if (kind.startsWith("marker:")) hexes.push(...this.tasks.markers.filter((m) => m.kind === kind.slice(7)).map((m) => [m.q, m.r]));
+      }
+      return hexes;
+    }
+
+    /** A unit by its type and id, as "Wagon 7". @param {number} id */
+    unitName(id) {
+      const u = this.kit && this.kit.view.units.get(id);
+      return (u ? V.capitalize(this.kit.unitType(u).name) : "Unit") + " " + id;
+    }
+
+    /** What to do while a slot is being picked, for the status line. */
+    pickingNote() {
+      const slot = this.pickedSlot();
+      if (!slot || !this.picking) return "";
+      return "Click " + this.takesWords(slot.takes) + " on the map.";
+    }
+
+    /** The autopilot section's tasks: when they act, a button for each kind of marker, and each unit with a task, with what it last said. */
+    renderTasks() {
+      const box = $("pilot-tasks");
+      box.hidden = !pilotOpen || this.over;
+      if (box.hidden) return;
+      /** @type {HTMLSelectElement} */ ($("task-timing")).value = taskTiming;
+      for (const b of $("marker-tools").querySelectorAll("button")) b.setAttribute("aria-pressed", String(/** @type {HTMLElement} */ (b).dataset.marker === this.marking));
+      const list = $("task-list");
+      list.replaceChildren();
+      const ids = Object.keys(this.tasks.assignments).map(Number).sort((a, b) => a - b);
+      if (!ids.length) return void list.append(el("div", "No unit has a task. Pick one of your units to give it one.", "task-none"));
+      for (const id of ids) {
+        const job = this.tasks.assignments[id];
+        const u = this.kit && this.kit.view.units.get(id);
+        const row = /** @type {HTMLButtonElement} */ (el("button", "", "task-row" + (this.handedBack.has(id) ? " back" : "")));
+        row.type = "button";
+        row.disabled = !u;
+        row.title = "Pick it on the map";
+        row.onclick = () => u && this.select({ hex: u.hex, unit: id });
+        row.append(el("b", this.unitName(id)), el("span", Pilot.MANIFEST.tasks[job.task]?.label || job.task), el("small", this.taskWords(id)));
+        list.append(row);
+      }
+    }
+
+    /**
+     * The card's part for the task of the unit picked: a menu of the tasks
+     * for its type; for the task chosen, each slot with what it points at
+     * and a button to pick it on the map; and what the task last said.
+     * @param {(cls: string, ...kids: (Node | string)[]) => HTMLElement} part @param {any} unit
+     */
+    fillTask(part, unit) {
+      const type = this.kit.unitType(unit);
+      const offered = Object.entries(Pilot.MANIFEST.tasks).filter(([, t]) => type[t.units]);
+      const job = this.tasks.assignments[unit.id];
+      if (!offered.length && !job) return;
+      const sec = part("sel-task");
+      const head = el("label", "", "sel-title");
+      const menu = /** @type {HTMLSelectElement} */ (el("select", ""));
+      menu.append(new Option("None", ""));
+      for (const [id, t] of offered) menu.append(new Option(t.label, id));
+      if (job && !offered.some(([id]) => id === job.task)) menu.append(new Option(job.task, job.task));
+      menu.value = job ? job.task : "";
+      menu.title = "What the autopilot has this unit do every turn";
+      menu.onchange = () => this.assign(unit.id, menu.value);
+      head.append(el("b", "Autopilot task"), menu);
+      sec.append(head);
+      const task = job && Pilot.MANIFEST.tasks[job.task];
+      if (!task) return;
+      sec.append(el("div", task.about, "sel-hint"));
+      for (const [name, slot] of Object.entries(task.slots)) {
+        const ref = job.slots && job.slots[name];
+        const row = el("div", "", "sel-slot");
+        const picking = !!this.picking && this.picking.unit === unit.id && this.picking.slot === name;
+        const choose = el("button", picking ? "Click the map" : "Pick", picking ? "primary" : "");
+        choose.title = "Click " + this.takesWords(slot.takes) + " on the map for it. Esc cancels.";
+        choose.onclick = () => (picking ? this.stopPointing() : this.startPicking(unit.id, name));
+        row.append(el("b", slot.label), el("span", ref ? this.refName(ref) : "Any: " + slot.any, ref ? "" : "sel-any"), choose);
+        if (ref) {
+          const clear = el("button", "✕");
+          clear.title = "Leave it to the autopilot: " + slot.any;
+          clear.setAttribute("aria-label", "Clear " + slot.label);
+          clear.onclick = () => this.setSlot(unit.id, name, null);
+          row.append(clear);
+        }
+        sec.append(row);
+      }
+      const picking = this.picking && this.picking.unit === unit.id ? task.slots[this.picking.slot] : null;
+      if (picking) sec.append(el("div", "Click " + this.takesWords(picking.takes) + " on the map for " + picking.label + ", or press Esc.", "sel-hint"));
+      else sec.append(el("div", this.taskWords(unit.id), "sel-hint" + (this.handedBack.has(unit.id) ? " sel-warn" : "")));
+    }
+
+    /**
+     * The autopilot's tasks on the map: the markers; a badge on each unit
+     * with a task, amber with a ! once it's handed back, and faded while
+     * the human has it for the turn; the places the picked unit's task
+     * points at; and, while a slot is being picked, what it could take.
+     * @param {CanvasRenderingContext2D} ctx
+     */
+    drawTasks(ctx) {
+      if (this.over || !this.kit) return;
+      const s = v.geo.size;
+      const view = this.kit.view;
+      ctx.save();
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      // A marker is a pennant in its hex's upper left, with its kind's letter.
+      for (const m of this.tasks.markers) {
+        const kind = Pilot.MANIFEST.markers[m.kind];
+        if (!kind) continue;
+        const [x, y] = V.center(m.q, m.r);
+        const [px, top, foot] = [x - s * 0.48, y - s * 0.78, y - s * 0.05];
+        ctx.beginPath();
+        ctx.moveTo(px, foot);
+        ctx.lineTo(px, top);
+        ctx.lineWidth = Math.max(1.5, s * 0.07);
+        ctx.strokeStyle = "rgba(0,0,0,.75)";
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(px, top);
+        ctx.lineTo(px + s * 0.52, top + s * 0.17);
+        ctx.lineTo(px, top + s * 0.34);
+        ctx.closePath();
+        ctx.fillStyle = kind.color || PILOT_COLOR;
+        ctx.fill();
+        ctx.lineWidth = Math.max(1, s * 0.04);
+        ctx.stroke();
+        if (s >= 14) {
+          ctx.fillStyle = "#fff";
+          ctx.font = "700 " + Math.round(s * 0.22) + "px system-ui, sans-serif";
+          ctx.fillText(kind.badge || "", px + s * 0.17, top + s * 0.17);
+        }
+      }
+      // A badge at the upper right of each unit with a task, with the task's letter.
+      for (const [key, job] of Object.entries(this.tasks.assignments)) {
+        const id = Number(key);
+        const u = view.units.get(id);
+        const at = u && v.unitPos.get(u.carrier || u.id);
+        if (!u || !at) continue;
+        const [x, y, rad] = at;
+        const r = Math.max(3.5, rad * 0.38);
+        const [bx, by] = [x + rad * 0.8, y - rad * 0.55];
+        const back = this.handedBack.has(id);
+        ctx.globalAlpha = this.handled.has(id) ? 0.45 : 1;
+        ctx.beginPath();
+        ctx.arc(bx, by, r, 0, 2 * Math.PI);
+        ctx.fillStyle = back ? "#fab005" : PILOT_COLOR;
+        ctx.fill();
+        ctx.lineWidth = Math.max(1, r * 0.22);
+        ctx.strokeStyle = "rgba(0,0,0,.75)";
+        ctx.stroke();
+        ctx.fillStyle = back ? "rgba(0,0,0,.85)" : "#fff";
+        ctx.font = "700 " + Math.round(r * 1.25) + "px system-ui, sans-serif";
+        ctx.fillText(back ? "!" : Pilot.MANIFEST.tasks[job.task]?.badge || "?", bx, by + r * 0.06);
+        ctx.globalAlpha = 1;
+      }
+      // Where the picked unit's task points: a dashed line from it through its slots, in order.
+      const unit = this.unit();
+      const job = unit && this.tasks.assignments[unit.id];
+      const task = job && Pilot.MANIFEST.tasks[job.task];
+      if (unit && task) {
+        const at = v.unitPos.get(unit.carrier || unit.id);
+        const points = [at ? [at[0], at[1]] : V.center(unit.q, unit.r)];
+        for (const name of Object.keys(task.slots)) {
+          const hex = job.slots && job.slots[name] ? this.refHex(job.slots[name]) : null;
+          if (hex) points.push(V.center(hex[0], hex[1]));
+        }
+        if (points.length > 1) {
+          ctx.strokeStyle = PILOT_COLOR;
+          ctx.lineWidth = Math.max(1.5, s * 0.07);
+          ctx.setLineDash([s * 0.25, s * 0.18]);
+          ctx.beginPath();
+          points.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+          ctx.stroke();
+          ctx.setLineDash([]);
+          for (const [x, y] of points.slice(1)) {
+            V.hexPath(ctx, x, y, s * 0.8);
+            ctx.stroke();
+          }
+        }
+      }
+      // While a slot is being picked, a ring on each place it could take.
+      if (this.picking) {
+        ctx.strokeStyle = PILOT_COLOR;
+        ctx.lineWidth = Math.max(1.5, s * 0.08);
+        ctx.setLineDash([s * 0.18, s * 0.14]);
+        for (const hex of this.pickable()) {
+          const [x, y] = V.center(hex[0], hex[1]);
+          V.hexPath(ctx, x, y, s * 0.86);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
     }
 
     /** Gives the orders the autopilot suggested. The turn stays open. */
@@ -951,7 +1473,8 @@
     async autoTurn() {
       if (!this.myTurn() || !this.auto) return;
       for (let again = 0; again < PILOT_PLANS; again++) {
-        const steps = this.foresee();
+        for (const id of this.dueTasks()) this.tasksDone.add(id);
+        const steps = this.planFor("all", true).steps;
         if (!steps.length) break;
         const how = await this.pilot(steps, true);
         if (how === "over" || how === "failed") return;
@@ -1284,6 +1807,7 @@
 
     /** The state shown has changed: works out again what the human can do, and shows it. */
     update() {
+      this.loadTasks();
       if (!this.over) {
         const kit = (this.kit = new Kit.Kit(this.world, Kit.View.fromState(this.world, v.state, this.human)));
         this.zoc = kit.zocHexes();
@@ -1309,7 +1833,7 @@
           this.spot = { key, t0: performance.now() };
           if (key) this.openSpot();
         }
-        this.ready = mine ? kit.view.myUnits().filter((/** @type {any} */ u) => this.canDo(u)).map((/** @type {any} */ u) => u.id).sort((/** @type {number} */ a, /** @type {number} */ b) => a - b) : [];
+        this.ready = mine ? kit.view.myUnits().filter((/** @type {any} */ u) => this.canDo(u) && !this.onTask(u.id)).map((/** @type {any} */ u) => u.id).sort((/** @type {number} */ a, /** @type {number} */ b) => a - b) : [];
       }
       this.render();
     }
@@ -1685,6 +2209,7 @@
       this.showForecast();
       this.drawBuildBadges(ctx);
       this.drawSupply(ctx);
+      this.drawTasks(ctx);
       this.drawPlan(ctx);
       if (this.over || !this.sel) return;
       const s = v.geo.size;
@@ -1781,11 +2306,18 @@
       $("pilot-state").hidden = !state;
       $("pilot-suggest").textContent = suggesting ? "Hide" : "Suggest";
       $("pilot-suggest").disabled = $("pilot-turn").disabled = !mine;
+      this.renderTasks();
       let note = "";
       if (this.over) note = (this.failNote ? this.failNote + " " : "") + "Step through the game below, or save it as a replay.";
       else if (this.problem) note = this.problem;
+      else if (this.picking) note = this.pickingNote();
+      else if (this.marking) note = "Click hexes to put " + (Pilot.MANIFEST.markers[this.marking]?.label || this.marking) + " markers on or off.";
       else if (mine && this.plan) note = "The autopilot suggests " + planWords(this.plan) + ".";
-      else if (mine) note = this.ready.length ? this.ready.length + (this.ready.length === 1 ? " unit has" : " units have") + " something left to do." : "No unit has anything left to do.";
+      else if (mine) {
+        note = this.ready.length ? this.ready.length + (this.ready.length === 1 ? " unit has" : " units have") + " something left to do" : "No unit has anything left to do";
+        const busy = Object.keys(this.tasks.assignments).filter((id) => this.onTask(Number(id))).length;
+        note += busy ? ", " + busy + " on " + (busy === 1 ? "a task." : "tasks.") : ".";
+      }
       $("play-note").textContent = $("play-note").title = note;
       $("play-note").classList.toggle("warn", !this.over && !!this.problem);
       $("end-turn").hidden = $("next-unit").hidden = this.over;
@@ -1934,6 +2466,9 @@
           list.append(row);
         }
       }
+
+      // The autopilot's task for the unit picked.
+      if (unit && unit.owner === this.human) this.fillTask(part, unit);
 
       // What the unit picked can do here besides moving and attacking, which are clicks on the map.
       if (unit && mine) {
@@ -2122,6 +2657,7 @@
       if (!this.myTurn()) return;
       closeMenu();
       this.plan = null;
+      this.handle(line);
       return this.submit([line], false);
     }
     endTurn() {
@@ -3234,7 +3770,7 @@
       updateStart();
     }
   };
-  $("end-turn").onclick = () => current && current.endTurn();
+  $("end-turn").onclick = () => current && current.finishTurn();
   $("next-unit").onclick = () => current && current.nextUnit();
   $("pilot-suggest").onclick = () => current && current.suggest();
   $("pilot-accept").onclick = () => current && current.accept();
@@ -3269,6 +3805,21 @@
     pilotOpen = localStorage.getItem("bitbath.autopilot.open") === "1";
   } catch (e) {
     // A browser that keeps nothing starts with the section closed, at the normal speed.
+  }
+  // The section's tasks: when units with tasks act, and a button for each kind of marker.
+  $("task-timing").onchange = () => {
+    taskTiming = /** @type {HTMLSelectElement} */ ($("task-timing")).value === "end" ? "end" : "start";
+    keepPilot("bitbath.tasks.timing", taskTiming);
+    if (current) current.render();
+  };
+  for (const [kind, marker] of Object.entries(Pilot.MANIFEST.markers)) {
+    const b = /** @type {HTMLButtonElement} */ (el("button", marker.label));
+    b.type = "button";
+    b.dataset.marker = kind;
+    b.title = marker.about + " Click hexes to put them on the map, or one to take it off. Esc stops.";
+    b.setAttribute("aria-pressed", "false");
+    b.onclick = () => current && !current.over && current.startMarking(kind);
+    $("marker-tools").append(b);
   }
   $("save-replay").onclick = () => {
     if (!current) return;

@@ -73,6 +73,16 @@ The **Autopilot** section under the game's buttons lets a simple bot play your s
 
 The bot is [web/autopilot.js](web/autopilot.js). It is plain JavaScript, so it loads with the page and plans a turn in a few milliseconds. Its `TUNE` table at the top holds what there is to adjust, and the steps of a turn are one method each. It plans against a copy of what you see, so an order that turns up a hidden enemy makes it plan the rest again. A replay says how many of each turn's orders were the autopilot's.
 
+**Tasks** let the autopilot play some of your units every turn while you play the rest. Pick one of your units, and the selection card has an **Autopilot task** menu with the tasks for its type. So far there is one, **Gather resources**, for wagons: it carries wheat from a site to a city and goes back for more.
+
+- **Pointing a task:** each of a task's slots, such as Gather's **From** and **To**, has a **Pick** button. Click it, then a place on the map that it takes; the places it can take are ringed. Esc cancels, and **✕** leaves the slot to the autopilot again. With the unit picked, a dashed line runs from it through its slots.
+- **Markers:** the open Autopilot section has a button for each kind of marker. Click it, then hexes, to put markers on the map or take them off; Esc stops. Gather's From can be a **Field** marker, for the sites within 2 hexes of it.
+- **When they act:** **Units with tasks act** in the open section chooses the start or the end of your turn. A task given during a turn first acts when you end that turn. **Play turn** and **Autoplay** do the tasks first, then play the rest.
+- **Taking a unit back:** an order of your own to a unit with a task puts its task off to your next turn. A task that can't go on, say because an enemy stands on its site, hands its unit back with the reason, and **Next unit** (**N**) goes to it. If that happens as you end the turn, the turn stays open; end it again to go on. Otherwise **Next unit** skips units on tasks.
+- **Seeing them:** a unit with a task has a purple badge with the task's letter, amber with **!** once it's handed back. The section lists each unit with a task and what it last did.
+
+The tasks and markers the autopilot offers come from its `MANIFEST`, and the page builds its controls from that. Each game's tasks and markers are kept in your browser, under the game.
+
 A unit that is dug in carries a white block on its top edge for each fortification level, yours and the opponent's alike, in games and in replays.
 
 The maps marked **ships and food** play the strategic ruleset ([STRATEGIC.md](STRATEGIC.md)): bread in place of gold, sites, wagons, rations, and ships. Islets is the small one to learn on, the islands map at 24 × 18 ([configs/islets.toml](configs/islets.toml)), Islands is [configs/islands.toml](configs/islands.toml), Seas is a mid-sized map of land and sea, and Strategic is [configs/strategic.toml](configs/strategic.toml) in full. The built-in opponent for them is Naval, which is [bots/naval_bot.py](bots/naval_bot.py) in a browser worker; the bots on disk are offered too. What these rules add to the controls:

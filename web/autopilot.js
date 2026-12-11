@@ -11,6 +11,7 @@
 //
 // What it does each turn, in this order (Autopilot.onTurn):
 //
+//   0. tasks    the units the player gave a task to do it (MANIFEST below)
 //   1. strike   capture the city a unit stands on, walk onto a city within
 //               reach and capture it, or make the best attack on offer
 //   2. haul     wagons carry wheat from the nearest site to the nearest city
@@ -22,6 +23,15 @@
 //   6. build    a wagon or a transport where one is needed, else infantry
 //
 // To change how it plays, start with the numbers in TUNE.
+//
+// Tasks. The player can give a unit a task in the play page, such as a
+// wagon gathering wheat for a city, and put markers on the map for tasks to
+// use. The page builds those controls from MANIFEST, keeps each game's
+// tasks and markers, and hands them to plan() every turn, so the autopilot
+// still keeps nothing itself. plan() can play just the units with tasks,
+// which the page does at the start or end of the player's turn, or the
+// whole turn, tasks first. A task reports on its unit in words, for the
+// page to show, or hands the unit back to the player when it can't go on.
 /* global BitbathKit */
 "use strict";
 
@@ -63,6 +73,42 @@ var BitbathAutopilot = (function () {
     neutralsAbroad: false,
     /** What a city builds when nothing else is needed: the first of these codes that the game has and the city can pay for. */
     soldiers: "IP",
+    /** How near a site has to be to a Field marker, in hexes, for wagons gathering from the marker to use it. */
+    fieldReach: 2,
+  };
+
+  /**
+   * What the player can tell the autopilot, for the play page to offer:
+   * the tasks it can give units, and the markers it can put on the map.
+   *
+   * A task is for the units whose type has the flag in `units`, such as
+   * "carry" for wagons. Its slots are what the player points it at, each
+   * taking the kinds of thing in `takes`, tried in that order when the
+   * player clicks a hex: "site", "city", "hex", or "marker:" and a marker's
+   * kind. A slot left empty is the autopilot's to choose, as `any` says.
+   * `badge` is the letter on the units that have it.
+   *
+   * In plan(), a task is {task, slots}, each slot one of {site: id},
+   * {city: id}, {hex: [q, r]} and {marker: id}, and a marker is
+   * {id, kind, q, r}.
+   */
+  const MANIFEST = {
+    name: "Built-in autopilot",
+    tasks: {
+      gather: {
+        label: "Gather resources",
+        about: "Carries wheat from a site to a city, and goes back for more.",
+        badge: "G",
+        units: "carry",
+        slots: {
+          from: { label: "From", takes: ["marker:field", "site"], any: "the nearest site on its island" },
+          to: { label: "To", takes: ["city"], any: "your city on its island nearest the sites" },
+        },
+      },
+    },
+    markers: {
+      field: { label: "Field", about: "Wagons gathering from it use the sites within " + TUNE.fieldReach + " hexes of it.", badge: "F", color: "#2f9e44" },
+    },
   };
 
   /**
@@ -109,6 +155,18 @@ var BitbathAutopilot = (function () {
       this.geo = { land: new Int32Array(0), sea: new Int32Array(0) };
       /** What a turn has worked out so far, by name, so each is worked out once. @type {Map<string, any>} */
       this.memo = new Map();
+      /** "tasks" to give orders only to the units with tasks, or "all" for the whole turn. */
+      this.mode = "all";
+      /** The player's tasks, by unit id: see MANIFEST. @type {Map<number, {task: string, slots?: any}>} */
+      this.assignments = new Map();
+      /** The player's markers. @type {{id: number, kind: string, q: number, r: number}[]} */
+      this.markers = [];
+      /** The units whose tasks wait this turn: the player has given them orders. @type {Set<number>} */
+      this.paused = new Set();
+      /** What the tasks said about their units, and the units they handed back, with why. */
+      this.reports = { status: /** @type {Map<number, string>} */ (new Map()), handBack: /** @type {Map<number, string>} */ (new Map()) };
+      /** The sites wagons on tasks are going to this turn. @type {Set<number>} */
+      this.gathering = new Set();
     }
 
     /** @param {any} view */
@@ -117,6 +175,8 @@ var BitbathAutopilot = (function () {
       if (!geo) geographies.set(this.world, (geo = geography(this.world)));
       this.geo = geo;
       this.memo = new Map();
+      this.tasks();
+      if (this.mode === "tasks") return;
       this.strike();
       if (this.world.supply) this.haul();
       this.march();
@@ -181,6 +241,113 @@ var BitbathAutopilot = (function () {
     worth(u, lost, dies) {
       const type = this.unitType(u);
       return (type.cost * lost) / type.max_hp + (dies ? type.cost * TUNE.killBonus : 0);
+    }
+
+    // 0. Tasks.
+
+    /**
+     * Each unit with a task does it. The rest of the turn leaves those units
+     * alone, unless a task handed its unit back, or the player gave it
+     * orders this turn, which puts its task off to the next.
+     */
+    tasks() {
+      for (const u of this.mine()) {
+        const job = this.assignments.get(u.id);
+        if (!job || this.paused.has(u.id)) continue;
+        if (job.task === "gather" && this.unitType(u).carry) this.gather(u, job.slots || {});
+        else this.handBack(u, "The autopilot has no task " + JSON.stringify(job.task) + " for a " + this.unitType(u).name + ".");
+        if (!this.reports.handBack.has(u.id)) this.skip.add("U" + u.id);
+      }
+    }
+
+    /** What a task says its unit is doing, for the page to show. @param {any} u @param {string} text */
+    status(u, text) {
+      this.reports.status.set(u.id, text);
+    }
+
+    /** Gives a unit back to the player, saying why its task can't go on. @param {any} u @param {string} reason */
+    handBack(u, reason) {
+      this.reports.handBack.set(u.id, reason);
+      this.reports.status.delete(u.id);
+    }
+
+    /**
+     * Gather resources: a wagon carries wheat from a site to a city, and goes
+     * back for more. From is a site, or a Field marker for the sites near
+     * it, or else any site on the wagon's island. To is one of the player's
+     * cities, or else the one on the island nearest those sites. It leaves a
+     * site once it carries `TUNE.wagonLoad`, or the site has no more.
+     *
+     * It hands the wagon back when that can't go on: the site or city isn't
+     * on its island or isn't there, the city isn't the player's, an enemy
+     * stands on every site it may use, or it can't get there.
+     * @param {any} w @param {any} slots
+     */
+    gather(w, slots) {
+      const view = this.view;
+      if (w.carrier) return this.handBack(w, "It's aboard a transport.");
+      const land = this.landOf(w.hex);
+      const on = (/** @type {any} */ place) => w.q === place.q && w.r === place.r;
+      const near = (/** @type {any} */ s) => "Site " + s.id;
+      const from = slots.from || {};
+      let sites = view.sites.filter((/** @type {any} */ s) => this.landOf(s.hex) === land);
+      if (from.site !== undefined) {
+        const site = view.sites.find((/** @type {any} */ s) => s.id === from.site);
+        if (!site) return this.handBack(w, "Site " + from.site + " isn't on the map.");
+        if (this.landOf(site.hex) !== land) return this.handBack(w, near(site) + " isn't on this wagon's island.");
+        sites = [site];
+      } else if (from.marker !== undefined) {
+        const marker = this.markers.find((m) => m.id === from.marker);
+        if (!marker) return this.handBack(w, "Its Field marker has been taken off the map.");
+        sites = sites.filter((/** @type {any} */ s) => Kit.distance(s.hex, [marker.q, marker.r]) <= TUNE.fieldReach);
+        if (!sites.length) return this.handBack(w, "No site on this island is within " + TUNE.fieldReach + " hexes of its Field marker.");
+      }
+      if (!sites.length) return this.handBack(w, "There's no site on its island.");
+      const open = sites.filter((/** @type {any} */ s) => !view.enemyAt(s.hex));
+      if (!open.length) return this.handBack(w, "An enemy is on " + (sites.length === 1 ? near(sites[0]) : "every site it gathers from") + ".");
+      /** @type {any} */
+      let city = null;
+      if (slots.to && slots.to.city !== undefined) {
+        city = view.cities.find((/** @type {any} */ c) => c.id === slots.to.city);
+        if (!city || city.owner !== this.player) return this.handBack(w, "City " + slots.to.city + " isn't yours any more.");
+        if (this.landOf(city.hex) !== land) return this.handBack(w, "City " + city.id + " isn't on this wagon's island.");
+      } else {
+        const gap = (/** @type {any} */ c) => Math.min(...open.map((/** @type {any} */ s) => Kit.distance(s.hex, c.hex)));
+        city = view.myCities().filter((/** @type {any} */ c) => this.landOf(c.hex) === land).sort((/** @type {any} */ a, /** @type {any} */ b) => gap(a) - gap(b) || a.id - b.id)[0];
+        if (!city) return this.handBack(w, "You have no city on its island.");
+      }
+      const at = this.world.index(w.hex);
+      const here = view.siteAt(w.hex);
+      const goods = w.wheat + w.bread;
+      const cargo = goods.toLocaleString() + (w.wheat ? " wheat" : " bread");
+      if (goods >= TUNE.wagonLoad || (goods > 0 && !(here && open.includes(here) && here.wheat > 0 && this.loadable(w) > 0))) {
+        if (!on(city)) {
+          const field = this.once("to-city:" + city.id, () => this.distanceField([city.hex]));
+          if (field.get(at) === undefined) return this.handBack(w, "It can't get to City " + city.id + ".");
+          if (w.mp > 0) this.moveToward(w, field);
+        }
+        if (!on(city)) return this.status(w, "Taking " + cargo + " to City " + city.id + ".");
+        if (!this.unloadable(w)) return this.status(w, "At City " + city.id + ": it unloads next turn.");
+        this.unload(w);
+        return this.status(w, "Unloaded " + cargo + " into City " + city.id + ".");
+      }
+      // To the nearest of its sites that no other wagon on a task is going to, or else the nearest.
+      /** @type {null | {site: any, field: Map<number, number>, cost: number, busy: number}} */
+      let best = null;
+      for (const site of open) {
+        const field = this.once("site:" + site.id, () => this.distanceField([site.hex]));
+        const cost = field.get(at);
+        const busy = this.gathering.has(site.id) ? 1 : 0;
+        if (cost !== undefined && (!best || busy < best.busy || (busy === best.busy && cost < best.cost))) best = { site, field, cost, busy };
+      }
+      if (!best) return this.handBack(w, "It can't get to " + (open.length === 1 ? near(open[0]) : "any site it gathers from") + ".");
+      const site = best.site;
+      this.gathering.add(site.id);
+      if (w.mp > 0 && !on(site)) this.moveToward(w, best.field);
+      if (!on(site)) return this.status(w, "On its way to " + near(site) + ", for City " + city.id + ".");
+      if (!this.loadable(w)) return this.status(w, "At " + near(site) + ", waiting for wheat to grow.");
+      this.load(w);
+      this.status(w, "Loaded " + w.wheat.toLocaleString() + " wheat at " + near(site) + ", for City " + city.id + ".");
     }
 
     // 1. Strike.
@@ -810,13 +977,24 @@ var BitbathAutopilot = (function () {
    * @param {any} world @param {any} view the player's view now
    * @param {Iterable<string>} [skip] the units and cities to leave alone, as subject() names them:
    *   those an order was refused for earlier in the turn, so that it isn't given again
-   * @returns {{steps: ReturnType<typeof foresee>[], notes: string[]}} the orders, and the bot's debug lines
+   * @param {{mode?: string, assignments?: Map<number, any> | Record<string, any>, markers?: any[], paused?: Iterable<number>}} [pilot]
+   *   the player's tasks by unit id, and markers (see MANIFEST); the units whose tasks wait this turn;
+   *   and "tasks" to plan only for the units with tasks, or "all", the default, for the whole turn
+   * @returns {{steps: ReturnType<typeof foresee>[], notes: string[], status: Map<number, string>, handBack: Map<number, string>}}
+   *   the orders, the bot's debug lines, and what the tasks said about their units and which they handed back
    */
-  function plan(world, view, skip) {
+  function plan(world, view, skip, pilot) {
     const bot = new Autopilot();
     bot.world = world;
     bot.view = copyView(view);
     bot.skip = new Set(skip || []);
+    if (pilot) {
+      bot.mode = pilot.mode === "tasks" ? "tasks" : "all";
+      const jobs = pilot.assignments || new Map();
+      bot.assignments = jobs instanceof Map ? jobs : new Map(Object.entries(jobs).map(([id, job]) => [Number(id), job]));
+      bot.markers = pilot.markers || [];
+      bot.paused = new Set(pilot.paused || []);
+    }
     /** @type {ReturnType<typeof foresee>[]} */
     const steps = [];
     /** @type {string[]} */
@@ -838,7 +1016,7 @@ var BitbathAutopilot = (function () {
       // A bug costs the autopilot the rest of its plan, not the game.
       console.error(e);
     }
-    return { steps, notes };
+    return { steps, notes, status: bot.reports.status, handBack: bot.reports.handBack };
   }
 
   /**
@@ -856,7 +1034,7 @@ var BitbathAutopilot = (function () {
     return (t[0] === "B" ? "C" : "U") + t[1];
   }
 
-  return { TUNE, Autopilot, plan, asForeseen, subject };
+  return { TUNE, MANIFEST, Autopilot, plan, asForeseen, subject };
 })();
 
 if (typeof module !== "undefined") module.exports = BitbathAutopilot;

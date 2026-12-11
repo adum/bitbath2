@@ -77,6 +77,17 @@
           <button id="pilot-turn" title="The autopilot plays the rest of this turn and ends it">Play turn</button>
           <button id="pilot-run" title="The autopilot plays every turn until you pause it">Autoplay</button>
         </div>
+        <div id="pilot-tasks" hidden>
+          <div class="pilot-line">
+            <label for="task-timing">Units with tasks act</label>
+            <select id="task-timing">
+              <option value="start">at the start of your turn</option>
+              <option value="end">at the end of your turn</option>
+            </select>
+          </div>
+          <div class="pilot-line" id="marker-tools"><span>Markers</span></div>
+          <div id="task-list"></div>
+        </div>
       </div>
       <div id="selection"></div>
       <div id="play-last">

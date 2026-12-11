@@ -134,3 +134,142 @@ test("a turn's plan is what the engine then does, when nothing is hidden", async
   assert.deepEqual(game.rejected, []);
   assert.equal(game.winner, 1);
 });
+
+// Tasks (MANIFEST in autopilot.js): the units the player gave a task to,
+// played on their own at the start or end of the player's turn.
+
+/**
+ * Plays some turns of a game in which player 1 gives orders only through
+ * the autopilot's tasks, and player 2 none. Returns each of player 1's
+ * orders with its reply's last line, the engine, and the step count.
+ * @param {string} setupConfig @param {number} turns
+ * @param {(world: any, view: any) => any} pilot player 1's tasks and markers, from its view at the start
+ */
+async function playTasks(setupConfig, turns, pilot) {
+  const engine = await newEngine();
+  const setup = engine.setup(setupConfig);
+  engine.load(setup.join("\n"), "");
+  const world = new Kit.World(setup);
+  let steps = 0;
+  const push = (/** @type {string} */ line) => {
+    steps++;
+    return engine.push(line);
+  };
+  /** @type {any} */
+  let tasks = null;
+  /** @type {{line: string, reply: string, turn: number, step: number}[]} */
+  const orders = [];
+  /** @type {Map<number, string>[]} */
+  const handBacks = [];
+  for (let turn = 0; turn < turns; turn++) {
+    const player = (turn % 2) + 1;
+    push("T " + player);
+    engine.turnMessage(0, 0);
+    if (player === 1) {
+      const skip = new Set();
+      for (let again = 0; again < 10; again++) {
+        const view = Kit.View.fromState(world, engine.seek(steps), 1);
+        tasks = tasks || pilot(world, view);
+        const planned = Autopilot.plan(world, view, skip, { mode: "tasks", ...tasks });
+        handBacks.push(planned.handBack);
+        let replan = false;
+        for (const step of planned.steps) {
+          const reply = push("O " + step.line);
+          const last = reply[reply.length - 1] || "";
+          orders.push({ line: step.line, reply: last, turn, step: steps });
+          if (last.startsWith("ERR")) skip.add(Autopilot.subject(step.line));
+          if (!Autopilot.asForeseen(step, last) || reply.length > 1) {
+            replan = true;
+            break;
+          }
+        }
+        if (!replan) break;
+      }
+    }
+    engine.end();
+  }
+  return { orders, handBacks, engine, steps, world };
+}
+
+/** Player 1's wagon, and the site nearest it, from a view. @param {any} view */
+function wagonAndSite(view) {
+  const wagon = view.myUnits().find((/** @type {any} */ u) => u.type === "W");
+  const site = view.sites.slice().sort((/** @type {any} */ a, /** @type {any} */ b) => Kit.distance(a.hex, wagon.hex) - Kit.distance(b.hex, wagon.hex))[0];
+  return { wagon, site };
+}
+
+test("a wagon told to gather from a site brings its wheat to the city it was told, and no other unit moves", async () => {
+  /** @type {any} */
+  let picked = null;
+  const game = await playTasks(config("islets") + "\nseed = 1001", 40, (world, view) => {
+    const { wagon, site } = wagonAndSite(view);
+    const home = view.cityAt(wagon.hex);
+    picked = { wagon, site, home };
+    return { assignments: { [wagon.id]: { task: "gather", slots: { from: { site: site.id }, to: { city: home.id } } } } };
+  });
+  const { wagon, site, home } = picked;
+  assert.ok(game.orders.length > 0, "the wagon gave no orders");
+  assert.deepEqual(game.orders.filter((o) => Autopilot.subject(o.line) !== "U" + wagon.id), [], "only the wagon gets orders");
+  assert.deepEqual(game.orders.filter((o) => o.reply.startsWith("ERR")), [], "no order is refused");
+  const loads = game.orders.filter((o) => o.line.startsWith("L "));
+  const unloads = game.orders.filter((o) => o.line.startsWith("U "));
+  assert.ok(loads.length >= 2 && unloads.length >= 2, loads.length + " loads and " + unloads.length + " unloads in 20 turns");
+  // Where the wagon stood for each: every load on the site picked, and every unload into the city picked.
+  const where = (/** @type {any} */ o) => {
+    const unit = Kit.View.fromState(game.world, game.engine.seek(o.step), 1).units.get(wagon.id);
+    return [unit.q, unit.r];
+  };
+  for (const o of loads) assert.deepEqual(where(o), [site.q, site.r], o.line + " in turn " + o.turn);
+  for (const o of unloads) assert.deepEqual(where(o), [home.q, home.r], o.line + " in turn " + o.turn);
+  assert.deepEqual(game.handBacks.filter((h) => h.size), [], "the wagon is never handed back");
+});
+
+test("a wagon whose site an enemy stands on is handed back, with no orders", async () => {
+  const engine = await newEngine();
+  const setup = engine.setup(config("islets") + "\nseed = 1002");
+  engine.load(setup.join("\n"), "");
+  const world = new Kit.World(setup);
+  engine.push("T 1");
+  const view = Kit.View.fromState(world, engine.seek(1), 1);
+  const { wagon, site } = wagonAndSite(view);
+  view.units.set(999, new Kit.Unit(999, 2, "I", site.q, site.r, 100));
+  const planned = Autopilot.plan(world, view, [], { mode: "tasks", assignments: { [wagon.id]: { task: "gather", slots: { from: { site: site.id } } } } });
+  assert.deepEqual(planned.steps, []);
+  assert.equal(planned.handBack.get(wagon.id), "An enemy is on Site " + site.id + ".");
+});
+
+test("a Field marker sends a wagon to the sites near it, and one with no site near is handed back", async () => {
+  const engine = await newEngine();
+  const setup = engine.setup(config("islets") + "\nseed = 1003");
+  engine.load(setup.join("\n"), "");
+  const world = new Kit.World(setup);
+  engine.push("T 1");
+  const view = Kit.View.fromState(world, engine.seek(1), 1);
+  const { wagon, site } = wagonAndSite(view);
+  const job = { [wagon.id]: { task: "gather", slots: { from: { marker: 7 } } } };
+  const near = Autopilot.plan(world, view, [], { mode: "tasks", assignments: job, markers: [{ id: 7, kind: "field", q: site.q, r: site.r }] });
+  assert.equal(near.handBack.size, 0);
+  assert.match(near.status.get(wagon.id) || "", new RegExp("Site " + site.id + "\\b"));
+  const far = Autopilot.plan(world, view, [], { mode: "tasks", assignments: job, markers: [{ id: 7, kind: "field", q: wagon.q, r: wagon.r + 40 }] });
+  assert.match(far.handBack.get(wagon.id) || "", /within \d+ hexes of its Field marker/);
+  const gone = Autopilot.plan(world, view, [], { mode: "tasks", assignments: job, markers: [] });
+  assert.equal(gone.handBack.get(wagon.id), "Its Field marker has been taken off the map.");
+});
+
+test("with no tasks, playing the tasks gives no orders, and the whole turn leaves a unit with a task to it", async () => {
+  const engine = await newEngine();
+  const setup = engine.setup(config("islets") + "\nseed = 1004");
+  engine.load(setup.join("\n"), "");
+  const world = new Kit.World(setup);
+  engine.push("T 1");
+  const view = Kit.View.fromState(world, engine.seek(1), 1);
+  assert.deepEqual(Autopilot.plan(world, view, [], { mode: "tasks" }).steps, []);
+  const { wagon, site } = wagonAndSite(view);
+  const assignments = { [wagon.id]: { task: "gather", slots: { from: { site: site.id } } } };
+  const tasksOnly = Autopilot.plan(world, view, [], { mode: "tasks", assignments });
+  const whole = Autopilot.plan(world, view, [], { mode: "all", assignments });
+  const wagonOrders = (/** @type {any} */ p) => p.steps.filter((/** @type {any} */ s) => Autopilot.subject(s.line) === "U" + wagon.id).map((/** @type {any} */ s) => s.line);
+  assert.ok(tasksOnly.steps.length > 0);
+  assert.deepEqual(wagonOrders(whole), wagonOrders(tasksOnly));
+  assert.ok(whole.steps.length > tasksOnly.steps.length, "the whole turn moves the other units too");
+});
