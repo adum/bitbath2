@@ -234,6 +234,12 @@ def main(argv=None):
         print("usage: python bench/player.py <settings.json>", file=sys.stderr)
         return 2
     settings = json.loads(Path(argv[0]).read_text(encoding="utf-8"))
+    played = Path(settings["directory"]) / "summary.json"
+    if played.exists():
+        # A game is played once. Started again, as a replay's Redo would start
+        # it, the player would ask the model again and write over the record.
+        print(f"player: this game has been played already: its record is in {played.parent}", file=sys.stderr)
+        return 2
     # Standard output is the referee's: nothing but the protocol may go there.
     out, sys.stdout = sys.stdout, sys.stderr
 

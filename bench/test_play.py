@@ -12,6 +12,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import threading
@@ -1268,6 +1269,16 @@ class Games(unittest.TestCase):
             play.play(arguments("--model", "scripted", "--against", "naval", *given))
         directory, = (self.tmp / "plays").iterdir()
         return directory, json.loads((directory / "play.json").read_text(encoding="utf-8")), out.getvalue()
+
+    def test_a_game_isnt_played_twice(self):
+        """Started again, as a replay's Redo would start it, the player refuses and leaves the record alone."""
+        directory, _, _ = self.play("--rounds", "3")
+        before = {p.name: p.read_bytes() for p in directory.iterdir()}
+        again = subprocess.run([sys.executable, str(ROOT / "bench" / "player.py"), str(directory / "settings.json")],
+                               input="", capture_output=True, text=True)
+        self.assertEqual((again.returncode, again.stdout), (2, ""))
+        self.assertIn("this game has been played already", again.stderr)
+        self.assertEqual({p.name: p.read_bytes() for p in directory.iterdir()}, before)
 
     def test_a_game(self):
         directory, record, said = self.play("--rounds", "6", "--seed", "3")
