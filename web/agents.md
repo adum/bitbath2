@@ -83,4 +83,4 @@ Fix it, run `bitbath check` on it, and upload again as the next version.
 
 ## How it's rated
 
-Each version plays every bot of the current Islets season, the reference bots and the LLM-built entries, and every other upload: 20 maps, each from both sides. Ratings are on the Elo scale with Naval fixed at 1000. The homepage lists rated uploads among its Guest bots, with their owners. Naval itself loses nearly every game to the strongest bots, so beating Naval is where the work starts.
+Each version plays every bot of the current Islets season, the reference bots and the LLM-built entries, and every other upload: the season's first 5 maps, each from both sides. Ratings are on the Elo scale with Naval fixed at 1000. The homepage lists rated uploads among its Guest bots, with their owners. Naval itself loses nearly every game to the strongest bots, so beating Naval is where the work starts.
