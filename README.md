@@ -51,6 +51,8 @@ The [player API](web/api-docs.html) shares accounts, game records and replays wi
 
 To run locally with Node 22.13 or newer, run `npm ci` in `site/`, then `python scripts/build_web.py --dist` from the repository root. In `site/`, run `npx wrangler d1 migrations apply DB --local` and `npm run dev`. Run `npm test` there to verify recording, the scoreboard, and an API game through its final replay.
 
+The score in the header shows your city count first, then your opponent's, followed by your units, bread or gold, and army value. Click it to compare players or see the map seed. Press **?** for controls and shortcuts.
+
 You see the game through your own fog of war:
 
 - **Click** one of your units to select it. A line opens out around the hexes it can reach, the rest of the board dims a little, and the enemies it can attack are ringed.
@@ -69,15 +71,15 @@ The **Autopilot** section under the game's buttons lets a simple bot play your s
 - **Suggest** (**H**) draws the orders it would give for the rest of this turn, without giving them. Each unit that moves shows faded where it ends up, with a dashed arrow from where it stands; units on the same route get lanes side by side. A unit a city builds shows small on the city's corner with a **+**. An attack is a line to a ring around its target, and a capture, load or unload is a label over its hex, such as "Capture 200/250" or "Load 30 wheat". With nothing selected, the selection card lists the orders in words, with what each attack and capture comes to; point at one to see it alone on the map. **Accept** (**Y**) gives them and leaves the turn open. **Esc**, the **✕**, or any order of your own takes the suggestion away.
 - **Play turn** has it play the rest of this turn and end it. After the opponent's turn the game is yours again.
 - **Autoplay** has it play every turn until you press **Pause** (or **Space**). It stops after the order it is giving, and the turn stays open.
-- The **Slow / Normal / Fast** switch in the open section's heading sets how fast it plays. **Fast** gives a turn's orders at once. The speed, and whether the section is open, are kept in the browser.
+- Under **Speed, timing and markers**, choose **Slow**, **Normal** or **Fast**. **Fast** gives a turn's orders at once. The browser remembers the speed and whether Autopilot is expanded.
 
 The bot is [web/autopilot.js](web/autopilot.js). It is plain JavaScript, so it loads with the page and plans a turn in a few milliseconds. Its `TUNE` table at the top holds what there is to adjust, and the steps of a turn are one method each. It plans against a copy of what you see, so an order that turns up a hidden enemy makes it plan the rest again. A replay says how many of each turn's orders were the autopilot's.
 
 **Tasks** let the autopilot play some of your units every turn while you play the rest. Pick one of your units, and the selection card has an **Autopilot task** menu with the tasks for its type. So far there is one, **Gather resources**, for wagons: it carries wheat from a site to a city and goes back for more.
 
 - **Pointing a task:** each of a task's slots, such as Gather's **From** and **To**, has a **Pick** button. Click it, then a place on the map that it takes; the places it can take are ringed. Esc cancels, and **✕** leaves the slot to the autopilot again. With the unit picked, a dashed line runs from it through its slots.
-- **Markers:** the open Autopilot section has a button for each kind of marker. Click it, then hexes, to put markers on the map or take them off; Esc stops. Gather's From can be a **Field** marker, for the sites within 2 hexes of it.
-- **When they act:** **Units with tasks act** in the open section chooses the start or the end of your turn. A task given during a turn first acts when you end that turn. **Play turn** and **Autoplay** do the tasks first, then play the rest.
+- Under **Speed, timing and markers**, click **Field**, then click hexes to place or remove markers. Press Esc to stop. A wagon gathering from a Field uses sites within 2 hexes of it.
+- Use **Run tasks** in the same section to choose the start or the end of your turn. A task given during a turn first acts when you end that turn. **Play turn** and **Autoplay** do the tasks first, then play the rest.
 - **Taking a unit back:** an order of your own to a unit with a task puts its task off to your next turn. A task that can't go on, say because an enemy stands on its site, hands its unit back with the reason, and **Next unit** (**N**) goes to it. If that happens as you end the turn, the turn stays open; end it again to go on. Otherwise **Next unit** skips units on tasks.
 - **Seeing them:** a unit with a task has a purple badge with the task's letter, amber with **!** once it's handed back. The section lists each unit with a task and what it last did.
 

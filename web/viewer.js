@@ -1287,17 +1287,15 @@
     }, 0);
   }
 
-  /** The turn summary's rows: always these, in this order, so the panel holds still. */
+  /** Replays reserve every row to keep the panel still while stepping through orders. */
   const SUMMARY_ROWS = ["Moved", "Attacked", "Damage", "Destroyed", "Lost", "Cities", "Built", "Issues", "Time"];
 
   /**
-   * Sums up the current turn so far as rows of label and value, from the
-   * marks of its orders and their replies. A row's value is "–" when nothing
-   * of its kind happened.
-   * @param {any} turn @param {number} ti @returns {string[][]}
+   * Sums up the current turn so far from the marks of its orders and their replies.
+   * @param {any} turn @param {number} ti @returns {Record<string, string>}
    */
   function turnSummary(turn, ti) {
-    if (!turn) return SUMMARY_ROWS.map((label) => [label, "–"]);
+    if (!turn) return {};
     const first = v.replay.turnStart[ti];
     /** @type {Map<number, any[]>} */
     const units = new Map();
@@ -1377,7 +1375,7 @@
     // Games played in the page have no clock, so they show only the time taken.
     if (turn.time_ms) out.Time = turn.used_ms.toLocaleString() + " of " + turn.time_ms.toLocaleString() + " ms";
     else if (turn.used_ms) out.Time = (turn.used_ms / 1000).toFixed(1) + " s";
-    return SUMMARY_ROWS.map((label) => [label, out[label] || "–"]);
+    return out;
   }
 
   /** The step a turn ends at: the one after its last order. @param {number} ti */
@@ -1531,6 +1529,15 @@
       // §9), which a hidden opponent's doesn't show.
       army[p - 1] = armyValue(units) + (v.info.supply && !secret ? money[p - 1] : 0);
       cities[p - 1] = st.cities.filter((/** @type {number[]} */ c) => c[0] === p).length;
+      if (p === fog) {
+        const resources = $("resources");
+        resources.replaceChildren();
+        for (const [n, label] of [[units.length, units.length === 1 ? "unit" : "units"], [money[p - 1], v.info.supply ? "bread" : "gold"], [army[p - 1], "army"]]) {
+          const item = el("span", " " + label);
+          item.prepend(el("b", n.toLocaleString()));
+          resources.append(item);
+        }
+      }
       const row = document.createElement("tr");
       const name = el("td", playerName(p));
       const sw = el("span", "", "swatch");
@@ -1561,16 +1568,20 @@
       table.append(row, mixRow);
     }
     const lead = fog ? cityStanding(cities) : standing(army, cities);
+    if (fog) $("city-count").textContent = cities[fog - 1] + " – " + cities[2 - fog];
     $("standing").textContent = lead;
     $("standing").title = lead;
 
     const summary = $("summary");
     summary.replaceChildren();
-    for (const [label, value] of turnSummary(secretTurn ? null : turn, ti)) {
-      const cell = el("div", value, "value");
-      cell.title = value;
+    const stats = turnSummary(secretTurn ? null : turn, ti);
+    for (const label of SUMMARY_ROWS) {
+      if (fog && !stats[label]) continue;
+      const cell = el("div", stats[label] || "–", "value");
+      cell.title = cell.textContent;
       summary.append(el("div", label, "label"), cell);
     }
+    $("summary-title").hidden = !summary.childElementCount;
     const orders = $("orders");
     if (!turn || secretTurn) {
       orders.replaceChildren();
@@ -1604,7 +1615,7 @@
         }
         const then = auto.length ? count(auto.length, "capture") + " as the turn ended" : "";
         $("orders-count").textContent = list.length
-          ? "All " + count(list.length, "order") + (rejected ? ", " + rejected + " rejected" : "") + (then ? ", then " + then : "")
+          ? (list.length === 1 ? "" : "All ") + count(list.length, "order") + (rejected ? ", " + rejected + " rejected" : "") + (then ? ", then " + then : "")
           : then ? "No orders, and " + then : "No orders";
         v.listTurn = ti;
         v.listAuto = auto;
@@ -1615,6 +1626,7 @@
         if (j === cur) row.scrollIntoView({ block: "nearest" });
       });
     }
+    $("orders-box").hidden = !!fog && !orders.childElementCount;
     const line = v.pos > 0 ? v.replay.script[v.pos - 1] : "";
     $("reply").textContent = line.startsWith("O ") && !secretTurn ? line.slice(2) + "\n→ " + st.reply.join("\n→ ") : "";
 
@@ -2399,7 +2411,6 @@
       updateChartTip();
       buildRules();
       $("rules-button").hidden = false;
-      $("orders-box").hidden = false;
       $("slider").max = String(v.ends.length - 1);
       $("empty").style.display = "none";
       $("arena").classList.add("has-match");
@@ -2448,6 +2459,25 @@
     const fog = fogged();
     $("arena").classList.toggle("live", !!fog);
     $("arena").classList.toggle("played", !!v.play);
+    // Share one fog-aware comparison table. Live games open it from the
+    // score in the header; a replay keeps it beside the board.
+    if (fog) {
+      $("score-dialog").append($("standings"));
+      $("score-info").textContent = $("matchup").textContent;
+      $("supply-help").hidden = !v.info.supply;
+      const rated = v.replay.header.rated;
+      $("match-rating").textContent = typeof rated === "boolean" ? (rated ? "Rated" : "Unrated") : "";
+      for (const p of [1, 2]) {
+        const name = $(p === fog ? "score-you" : "score-foe");
+        const sw = el("span", "", "swatch");
+        sw.style.background = playerColor(p);
+        name.replaceChildren(sw, p === fog ? "You" : playerName(p));
+      }
+    } else {
+      $("help-dialog").close();
+      $("score-dialog").close();
+      $("turn-title").after($("standings"));
+    }
     // The army chart needs the timeline that a current bitbath_wasm.js adds,
     // and would give away the opponent's strength during a game.
     $("chart-box").hidden = $("army-legend").hidden = !!fog || !v.info || !v.info.army;
@@ -2602,11 +2632,14 @@
     menu.addEventListener("change", () => byMouse && menu.blur());
   }
 
-  $("rules-button").onclick = () => $("rules").showModal();
-  // A click on the backdrop lands on the dialog itself, since its content fills it.
-  $("rules").addEventListener("click", (/** @type {MouseEvent} */ e) => {
-    if (e.target === $("rules")) $("rules").close();
-  });
+  for (const [button, id] of [["rules-button", "rules"], ["help-button", "help-dialog"], ["live-score", "score-dialog"]]) {
+    const dialog = $(id);
+    $(button).onclick = () => dialog.showModal();
+    // A click on the backdrop lands on the dialog itself.
+    dialog.addEventListener("click", (/** @type {MouseEvent} */ e) => {
+      if (e.target === dialog) dialog.close();
+    });
+  }
 
   document.addEventListener("keydown", (e) => {
     const target = /** @type {HTMLElement} */ (e.target);
@@ -2623,7 +2656,10 @@
     if (target.matches("select") && !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
     if (target.closest("button, label, summary, a") && ["Tab", "Enter", " "].includes(e.key)) return;
     // A game being played stays at its latest step, and has its own keys.
-    if (fogged()) return v.play.key(e);
+    if (fogged()) {
+      if (e.key === "?" && !e.altKey && !e.ctrlKey && !e.metaKey) return $("help-dialog").showModal();
+      return v.play.key(e);
+    }
     const keys = {
       " ": togglePlay,
       ArrowRight: () => (e.shiftKey ? setPos(nextTurn()) : stepForward(e.repeat)),

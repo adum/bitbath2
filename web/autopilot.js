@@ -97,12 +97,12 @@ var BitbathAutopilot = (function () {
     tasks: {
       gather: {
         label: "Gather resources",
-        about: "Carries wheat from a site to a city, and goes back for more.",
+        about: "Shuttles wheat on this island.",
         badge: "G",
         units: "carry",
         slots: {
-          from: { label: "From", takes: ["marker:field", "site"], any: "the nearest site on its island" },
-          to: { label: "To", takes: ["city"], any: "your city on its island nearest the sites" },
+          from: { label: "From", takes: ["marker:field", "site"], any: "nearest site" },
+          to: { label: "To", takes: ["city"], any: "city nearest the sites" },
         },
       },
     },

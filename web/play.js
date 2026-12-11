@@ -557,7 +557,9 @@
           if (t[7] === "0") killed++;
         } else if (t[0] === "CITY" && t[2] === String(this.human)) cities++;
       }
-      return [["attacks", hits, true], ["damage", damage, true], ["units lost", lost, true], ["cities lost", cities, true], ["they lost", killed, false]];
+      return [[hits === 1 ? "attack" : "attacks", hits, true], ["damage", damage, true],
+        [lost === 1 ? "unit lost" : "units lost", lost, true], [cities === 1 ? "city lost" : "cities lost", cities, true],
+        [killed === 1 ? "enemy lost" : "enemies lost", killed, false]];
     }
 
     endTurn() {
@@ -1044,10 +1046,10 @@
     taskWords(id) {
       const why = this.handedBack.get(id);
       if (why) return "Handed back to you: " + why;
-      if (this.handled.has(id)) return "You gave it orders this turn, so its task waits for your next.";
+      if (this.handled.has(id)) return "Manual orders given. Resumes next turn.";
       const last = this.taskStatus.get(id);
       if (this.tasksDone.has(id)) return last || (taskTiming === "end" ? "It acts when you end your next turn." : "It acts at the start of your next turn.");
-      const when = taskTiming === "end" ? "It acts when you end the turn." : "It acts when you end this turn, then at the start of each of yours.";
+      const when = taskTiming === "end" ? "Runs at turn end." : "Runs at turn end, then at each turn start.";
       return last ? last + " " + when : when;
     }
 
@@ -1225,7 +1227,6 @@
       const list = $("task-list");
       list.replaceChildren();
       const ids = Object.keys(this.tasks.assignments).map(Number).sort((a, b) => a - b);
-      if (!ids.length) return void list.append(el("div", "No unit has a task. Pick one of your units to give it one.", "task-none"));
       for (const id of ids) {
         const job = this.tasks.assignments[id];
         const u = this.kit && this.kit.view.units.get(id);
@@ -1234,7 +1235,9 @@
         row.disabled = !u;
         row.title = "Pick it on the map";
         row.onclick = () => u && this.select({ hex: u.hex, unit: id });
-        row.append(el("b", this.unitName(id)), el("span", Pilot.MANIFEST.tasks[job.task]?.label || job.task), el("small", this.taskWords(id)));
+        row.append(el("b", this.unitName(id)), el("span", Pilot.MANIFEST.tasks[job.task]?.label || job.task));
+        // The selected unit already shows its task status with the route.
+        if (this.sel?.unit !== id) row.append(el("small", this.taskWords(id)));
         list.append(row);
       }
     }
@@ -1271,7 +1274,7 @@
         const choose = el("button", picking ? "Click the map" : "Pick", picking ? "primary" : "");
         choose.title = "Click " + this.takesWords(slot.takes) + " on the map for it. Esc cancels.";
         choose.onclick = () => (picking ? this.stopPointing() : this.startPicking(unit.id, name));
-        row.append(el("b", slot.label), el("span", ref ? this.refName(ref) : "Any: " + slot.any, ref ? "" : "sel-any"), choose);
+        row.append(el("b", slot.label), el("span", ref ? this.refName(ref) : "Auto · " + slot.any, ref ? "" : "sel-any"), choose);
         if (ref) {
           const clear = el("button", "✕");
           clear.title = "Leave it to the autopilot: " + slot.any;
@@ -2301,19 +2304,17 @@
       this.announce();
       // The autopilot's section. Its heading row carries what matters now,
       // open or not: Accept and a dismiss for a suggestion, Pause while it
-      // plays. The speed shows when the section is open, and the buttons
-      // that start it show there while it isn't playing.
+      // plays. The buttons that start it show while it isn't playing.
       const suggesting = mine && !!this.plan;
       $("pilot").hidden = this.over;
       $("pilot-toggle").setAttribute("aria-expanded", String(pilotOpen));
       $("pilot-body").hidden = !pilotOpen || !!this.auto;
-      $("pilot-speed").hidden = !pilotOpen || suggesting;
       $("pilot-accept").hidden = $("pilot-dismiss").hidden = !suggesting;
       $("pilot-pause").hidden = !this.auto;
       const state = this.auto || suggesting ? "" : this.piloting ? "Giving orders…" : pilotOpen ? "" : "Off";
       $("pilot-state").textContent = state;
       $("pilot-state").hidden = !state;
-      $("pilot-suggest").textContent = suggesting ? "Hide" : "Suggest";
+      $("suggest-label").textContent = suggesting ? "Hide" : "Suggest";
       $("pilot-suggest").disabled = $("pilot-turn").disabled = !mine;
       this.renderTasks();
       let note = "";
@@ -2323,27 +2324,31 @@
       else if (this.marking) note = "Click hexes to put " + (Pilot.MANIFEST.markers[this.marking]?.label || this.marking) + " markers on or off.";
       else if (mine && this.plan) note = "The autopilot suggests " + planWords(this.plan) + ".";
       else if (mine) {
-        note = this.ready.length ? this.ready.length + (this.ready.length === 1 ? " unit has" : " units have") + " something left to do" : "No unit has anything left to do";
+        note = this.ready.length + (this.ready.length === 1 ? " unit ready" : " units ready");
         const busy = Object.keys(this.tasks.assignments).filter((id) => this.onTask(Number(id))).length;
-        note += busy ? ", " + busy + " on " + (busy === 1 ? "a task." : "tasks.") : ".";
+        if (busy) note += " · " + busy + (busy === 1 ? " on a task" : " on tasks");
       }
       $("play-note").textContent = $("play-note").title = note;
       $("play-note").classList.toggle("warn", !this.over && !!this.problem);
       $("end-turn").hidden = $("next-unit").hidden = this.over;
       $("save-replay").hidden = $("play-again").hidden = !this.over;
-      $("selection").hidden = $("play-last").hidden = this.over;
+      $("selection").hidden = this.over;
       $("end-turn").disabled = !mine;
       $("next-unit").disabled = !mine || !this.ready.length;
       const tally = $("play-tally");
       tally.replaceChildren();
       for (const [label, n, bad] of this.tally) {
-        const cell = el("div", "", n ? (bad ? "bad" : "good") : "");
-        cell.append(el("b", String(n)), el("span", label));
+        if (!n) continue;
+        const cell = el("span", "", bad ? "bad" : "good");
+        cell.append(el("b", String(n)), " " + label);
         tally.append(cell);
       }
       const log = $("play-log");
       log.replaceChildren();
-      for (const line of this.log.length ? this.log : ["Nothing happened to your units or cities."]) log.append(el("div", line));
+      for (const line of this.log) log.append(el("div", line));
+      // A site changing hands or a unit starving can have a log but no combat tally.
+      $("quiet-turn").hidden = !!(this.log.length || tally.childElementCount);
+      $("play-last").hidden = this.over || (!this.log.length && (!this.tally.length || (this.human === 1 && v.state.round === 1)));
       this.renderSelection(mine);
     }
 
@@ -2370,7 +2375,7 @@
         return;
       }
       if (!this.sel || !this.kit) {
-        box.append(el("div", "Click one of your units to give it orders, or one of your cities to build."));
+        box.append(el("div", "Select a unit to act or a city to build."));
         if (focused) $("canvas").focus({ preventScroll: true });
         return;
       }
@@ -2532,9 +2537,15 @@
           b.append(el("kbd", type.code), token(type, this.human, 24), el("span", V.capitalize(type.name)), el("b", String(type.cost)));
           grid.append(b);
         });
-        build.append(title, grid);
-        // When nothing can be built, the reason the cheapest unit can't.
-        if (whys.every(Boolean)) build.append(el("div", whys[types.indexOf(types.reduce((a, b) => (b.cost < a.cost ? b : a)))], "sel-hint"));
+        if (whys.every(Boolean)) {
+          // Keep costs and shortcuts available, but lead with why building is blocked.
+          const cheapest = types.reduce((a, b) => (b.cost < a.cost ? b : a));
+          const details = el("details", "");
+          const summary = el("summary", "");
+          summary.append(el("b", "Build"), " · " + whys[types.indexOf(cheapest)]);
+          details.append(summary, grid);
+          build.append(details);
+        } else build.append(title, grid);
       }
     }
   }
@@ -2563,18 +2574,6 @@
 
   /** Takes the turn banner down: see Game.announce(). @type {any} */
   let bannerTimer = 0;
-
-  /** Shows, on the help line under the board, the keys the strategic rules add. @param {boolean} on */
-  function supplyHelp(on) {
-    let extra = document.getElementById("supply-help");
-    if (!extra) {
-      extra = el("span", " With a wagon, ", "");
-      extra.id = "supply-help";
-      extra.append(el("kbd", "L"), " loads and ", el("kbd", "U"), " unloads. Right-click one of your transports to board it; a unit aboard lands on a hex inside its line.");
-      $("live-help").append(extra);
-    }
-    extra.hidden = !on;
-  }
 
   /** The most a wagon should load or unload, as typed, or undefined for all of it. */
   function amountAsked() {
@@ -2930,7 +2929,6 @@
       game.turn = v.replay.turns.at(-1);
       const last = game.turn;
       game.turnStart = performance.now() - (last?.used_ms || 0);
-      supplyHelp(game.world.supply);
       if (server) {
         game.revision = saved.revision;
         game.busy = false;
@@ -3047,7 +3045,6 @@
     } catch (e) {
       // A page opened as a file may not change its address.
     }
-    supplyHelp(game.world.supply);
     try {
       if (bot.initMs) bot.initMs = game.world.c.init_ms || bot.initMs;
       await bot.init(engine.initMessage(3 - human), setup);

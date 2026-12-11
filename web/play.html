@@ -12,7 +12,7 @@
 <body>
 <main id="arena" tabindex="-1" aria-label="Game and replay viewer">
 <header>
-  <a class="home-link" href="index.html"><img src="mark.svg" alt="" width="22" height="22">Home</a>
+  <a class="home-link" href="index.html" aria-label="Home"><img src="mark.svg" alt="" width="22" height="22"><span>Home</span></a>
   <button id="new-game-button" title="Play a game against a built-in bot">New game</button>
   <a class="home-link" href="games.html" data-games>Your games</a>
   <a class="home-link" href="challenges.html" data-challenges>Challenges</a>
@@ -23,12 +23,18 @@
   <label class="file-button" for="file">Open replay</label>
   <input class="file-input" type="file" id="file" accept=".bbr,.jsonl,.json">
   <span id="matchup"></span>
+  <button id="live-score" type="button" aria-haspopup="dialog" title="Compare players and view match details">
+    <span class="city-score">Cities <span id="score-you"></span> <b id="city-count"></b> <span id="score-foe"></span></span>
+    <span id="resources"></span>
+    <span id="match-rating"></span>
+  </button>
   <button id="redo-button" title="Play this match again from scratch: the same bots, map and rules" hidden>Redo</button>
   <small id="redo-commands" class="mono" title="The commands this replay's bots ran. Redo runs them again, with the same arguments."></small>
   <small id="redo-status" role="status"></small>
   <small id="recording-status" role="status"></small>
   <small id="rating-result" role="status"></small>
   <button id="rules-button" title="The rules this game was played under" hidden>Rules</button>
+  <button id="help-button" type="button" aria-label="Controls and shortcuts" aria-haspopup="dialog" title="Controls and shortcuts (?)">?</button>
   <button type="button" data-account>Log in</button>
   <button id="settings-button" title="How the game looks and sounds">Settings</button>
 </header>
@@ -54,8 +60,8 @@
       <div id="play-status"></div>
       <div id="play-note"></div>
       <div id="play-buttons">
-        <button id="end-turn" class="primary" title="End your turn (E or Enter)">End turn</button>
-        <button id="next-unit" title="Select the next unit with something left to do (N or Tab)">Next unit</button>
+        <button id="next-unit" title="Select the next unit with something left to do (N or Tab)">Next unit <kbd aria-hidden="true">N</kbd></button>
+        <button id="end-turn" class="primary" title="End your turn (E or Enter)">End turn <kbd aria-hidden="true">E</kbd></button>
         <button id="save-replay" title="Download this game as a replay file">Save replay</button>
         <button id="play-again">New game</button>
       </div>
@@ -63,43 +69,52 @@
         <div id="pilot-head">
           <button id="pilot-toggle" type="button" aria-expanded="false" aria-controls="pilot-body" title="A simple bot that can play your side (autopilot.js). Click to show or hide its controls.">Autopilot</button>
           <span id="pilot-state">Off</span>
-          <span id="pilot-speed" role="radiogroup" aria-label="Autopilot speed" title="How fast the autopilot plays" hidden>
-            <button type="button" role="radio" data-speed="slow" aria-checked="false">Slow</button>
-            <button type="button" role="radio" data-speed="normal" aria-checked="true">Normal</button>
-            <button type="button" role="radio" data-speed="fast" aria-checked="false">Fast</button>
-          </span>
-          <button id="pilot-accept" class="primary" title="Give the orders shown. Your turn stays open (Y)" hidden>Accept</button>
+          <button id="pilot-accept" class="primary" title="Give the orders shown. Your turn stays open (Y)" hidden>Accept <kbd aria-hidden="true">Y</kbd></button>
           <button id="pilot-dismiss" title="Take the suggestion off the map (Esc)" aria-label="Dismiss the suggestion" hidden>✕</button>
-          <button id="pilot-pause" class="primary" title="Stop the autopilot after the order it is giving (Space)" hidden>Pause</button>
+          <button id="pilot-pause" class="primary" title="Stop the autopilot after the order it is giving (Space)" hidden>Pause <kbd aria-hidden="true">Space</kbd></button>
         </div>
         <div id="pilot-body" hidden>
-          <button id="pilot-suggest" title="Show the orders the autopilot would give this turn, without giving them (H)">Suggest</button>
+          <button id="pilot-suggest" title="Show the orders the autopilot would give this turn, without giving them (H)"><span id="suggest-label">Suggest</span> <kbd aria-hidden="true">H</kbd></button>
           <button id="pilot-turn" title="The autopilot plays the rest of this turn and ends it">Play turn</button>
           <button id="pilot-run" title="The autopilot plays every turn until you pause it">Autoplay</button>
         </div>
         <div id="pilot-tasks" hidden>
-          <div class="pilot-line">
-            <label for="task-timing">Units with tasks act</label>
-            <select id="task-timing">
-              <option value="start">at the start of your turn</option>
-              <option value="end">at the end of your turn</option>
-            </select>
-          </div>
-          <div class="pilot-line" id="marker-tools"><span>Markers</span></div>
+          <details id="pilot-options">
+            <summary>Speed, timing and markers</summary>
+            <div class="pilot-line">
+              Speed
+              <span id="pilot-speed" role="radiogroup" aria-label="Autopilot speed">
+                <button type="button" role="radio" data-speed="slow" aria-checked="false">Slow</button>
+                <button type="button" role="radio" data-speed="normal" aria-checked="true">Normal</button>
+                <button type="button" role="radio" data-speed="fast" aria-checked="false">Fast</button>
+              </span>
+            </div>
+            <div class="pilot-line">
+              <label for="task-timing">Run tasks</label>
+              <select id="task-timing">
+                <option value="start">at the start of your turn</option>
+                <option value="end">at the end of your turn</option>
+              </select>
+            </div>
+            <div class="pilot-line" id="marker-tools"><span>Markers</span></div>
+          </details>
           <div id="task-list"></div>
         </div>
       </div>
       <div id="selection"></div>
       <div id="play-last">
-        <h2>Opponent's last turn</h2>
+        <h2>Opponent’s last turn</h2>
+        <span id="quiet-turn">No damage or losses</span>
         <div id="play-tally"></div>
         <div id="play-log"></div>
       </div>
     </section>
     <h2 id="turn-title">No replay</h2>
-    <table class="players" id="players"></table>
-    <p id="standing"></p>
-    <h2>This turn</h2>
+    <div id="standings">
+      <table class="players" id="players"></table>
+      <p id="standing"></p>
+    </div>
+    <h2 id="summary-title">This turn</h2>
     <div id="summary"></div>
     <details id="orders-box" hidden>
       <summary id="orders-count">Orders</summary>
@@ -110,11 +125,6 @@
   </aside>
 </div>
 <footer>
-  <div id="live-help">
-    Click a unit, then a hex inside the line to move or a ringed enemy to attack. Right-click moves onto your own units.
-    <kbd>C</kbd> captures at once, though a unit left on a city captures as your turn ends. <kbd>N</kbd> picks the next unit, <kbd>Esc</kbd> deselects, and <kbd>E</kbd> ends your turn. Scroll to zoom, drag to pan.
-    <kbd>H</kbd> shows what the autopilot would do, <kbd>Y</kbd> accepts it, and <kbd>Space</kbd> pauses it.
-  </div>
   <div id="army-legend" hidden></div>
   <div id="chart-box" hidden>
     <canvas id="chart" role="img" aria-label="Each player's army value after each turn"></canvas>
@@ -148,6 +158,42 @@
     <label><input type="checkbox" id="debug" checked> Debug</label>
   </div>
 </footer>
+<dialog id="score-dialog" aria-labelledby="score-title">
+  <form method="dialog" class="dialog-head">
+    <h2 id="score-title">Match details</h2>
+    <button aria-label="Close">×</button>
+  </form>
+  <div id="score-info"></div>
+</dialog>
+<dialog id="help-dialog" aria-labelledby="help-title">
+  <form method="dialog" class="dialog-head">
+    <h2 id="help-title">Controls and shortcuts</h2>
+    <button aria-label="Close">×</button>
+  </form>
+  <div id="live-help">
+    <p>Select a unit, then click inside its outline to move or a ringed enemy to attack. Right-click to move onto your own units. Select a city to build.</p>
+    <dl>
+      <dt><kbd>N</kbd> or <kbd>Tab</kbd></dt><dd>Next ready unit</dd>
+      <dt><kbd>E</kbd> or <kbd>Enter</kbd></dt><dd>End turn</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Deselect or cancel</dd>
+      <dt><kbd>C</kbd></dt><dd>Capture now. Eligible units also capture at turn end.</dd>
+      <dt>Scroll / drag</dt><dd>Zoom / pan</dd>
+    </dl>
+    <section id="supply-help" hidden>
+      <h3>Supply and transport</h3>
+      <dl>
+        <dt><kbd>L</kbd> / <kbd>U</kbd></dt><dd>Load / unload a wagon</dd>
+        <dt>Right-click</dt><dd>Board a friendly transport. Select a passenger and click within its outline to land.</dd>
+      </dl>
+    </section>
+    <h3>Autopilot</h3>
+    <dl>
+      <dt><kbd>H</kbd></dt><dd>Show or hide suggested orders</dd>
+      <dt><kbd>Y</kbd></dt><dd>Accept the orders and keep your turn open</dd>
+      <dt><kbd>Space</kbd></dt><dd>Pause autoplay</dd>
+    </dl>
+  </div>
+</dialog>
 <dialog id="rules" aria-labelledby="rules-title">
   <form method="dialog" class="dialog-head">
     <h2 id="rules-title">Rules for this game</h2>

@@ -91,6 +91,20 @@ body { margin: 0; }
   .muted { color: var(--muted); }
   [hidden] { display: none !important; }
   #rules-button, #rules-button[hidden] + #settings-button { margin-left: auto; }
+  #live-score, #help-button { display: none; }
+  :scope.live:not(.choosing) #help-button { display: block; min-width: 28px; font-weight: 600; }
+  :scope.live:not(.choosing) #live-score {
+    display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 16px;
+    background: transparent; border-color: transparent; padding: 3px 6px; color: var(--muted);
+    font-size: 13px; font-variant-numeric: tabular-nums;
+  }
+  :scope.live:not(.choosing) #live-score:hover { background: var(--bg); border-color: var(--border); }
+  #live-score b, #score-you, #score-foe { color: var(--text); }
+  #live-score b { font-size: 14px; font-weight: 600; }
+  #live-score .city-score, #resources { display: inline-flex; gap: 10px; align-items: baseline; white-space: nowrap; }
+  #score-foe { max-width: 12em; overflow: hidden; text-overflow: ellipsis; }
+  #match-rating:empty { display: none; }
+  :scope.live :is(#matchup, #turn-title, footer) { display: none; }
   dialog {
     width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 64px); overflow: auto; padding: 0;
     color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
@@ -197,6 +211,15 @@ body { margin: 0; }
     .opp-head, .opp-row { column-gap: 12px; padding-left: 10px; padding-right: 10px; }
   }
   #settings-dialog { width: min(480px, calc(100vw - 32px)); }
+  #help-dialog, #score-dialog { width: min(460px, calc(100vw - 24px)); }
+  #score-info { padding: 12px 16px 0; color: var(--muted); overflow-wrap: anywhere; }
+  #score-dialog #standings { padding: 12px 16px 16px; }
+  #score-dialog .players td.mix div, #score-dialog #standing { height: auto; }
+  #score-dialog .players td:first-child { white-space: normal; overflow-wrap: anywhere; }
+  #live-help { padding: 0 16px 12px; }
+  #live-help h3 { font-size: 14px; margin: 14px 0 4px; }
+  #live-help dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 8px 0; }
+  #live-help dd { margin: 0; color: var(--muted); }
   #settings-body { padding: 4px 16px 16px; }
   #settings-body h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 12px 0 8px; }
   #settings-body .hint { margin-top: 10px; font-size: 12px; color: var(--muted); }
@@ -317,10 +340,12 @@ body { margin: 0; }
   #board.dragging { outline: 3px dashed var(--accent); outline-offset: -8px; }
   /* A game played in the page: its controls sit on top of the side panel. A
      game still being played stays at its latest step, so it has no transport. */
-  #game, #live-help { display: none; }
+  #game { display: none; }
   :scope.played #game { display: block; margin-bottom: 16px; }
-  :scope.live #transport, :scope.live #slider, :scope.live #settings { display: none; }
-  :scope.live #live-help { display: block; grid-column: 1 / -1; color: var(--muted); font-size: 13px; }
+  :scope.live #game { margin-bottom: 0; }
+  :scope.live #side h2 { text-transform: none; letter-spacing: normal; font-weight: 600; color: var(--text); }
+  :scope.live #orders { height: auto; max-height: 240px; }
+  :scope.live #reply { height: auto; max-height: 4.2em; }
   :scope.live #canvas { cursor: pointer; }
   kbd {
     font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace; padding: 0 4px;
@@ -335,7 +360,9 @@ body { margin: 0; }
   }
   #play-note { color: var(--muted); font-size: 13px; height: 1.4em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #play-note.warn { color: var(--p1); }
-  #play-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+  #play-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+  :scope.live #play-buttons button { flex: 1; min-height: 32px; }
+  #play-buttons kbd, #pilot kbd { margin-left: 3px; border: none; font-size: 11px; background: color-mix(in srgb, currentColor 9%, transparent); }
   /* The autopilot's section. Collapsed, it is its heading row alone, and
      that row carries the one control that matters while the autopilot has
      something on: Accept for a suggestion, Pause while it plays. Open, a
@@ -344,14 +371,14 @@ body { margin: 0; }
   #pilot-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 32px; }
   #pilot-toggle {
     display: inline-flex; align-items: center; gap: 5px; margin-right: auto; padding: 4px 0;
-    border: 0; background: none; color: var(--muted); cursor: pointer;
-    font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+    border: 0; background: none; cursor: pointer;
+    font-size: 13px; font-weight: 600; color: var(--text);
   }
   #pilot-toggle::before { content: "▸"; display: inline-block; transition: transform .12s; }
   #pilot-toggle[aria-expanded=true]::before { transform: rotate(90deg); }
-  #pilot-toggle:hover { color: var(--text); }
+  #pilot-toggle:hover { color: var(--accent); }
   #pilot-state { color: var(--muted); font-size: 13px; }
-  #pilot-head > button:not(#pilot-toggle), #pilot-body button { font-size: 13px; padding: 3px 9px; }
+  #pilot-head > button:not(#pilot-toggle), #pilot-body button { font-size: 13px; padding: 3px 6px; white-space: nowrap; }
   #pilot-speed { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
   #pilot-speed button { border: 0; border-radius: 0; background: none; color: var(--muted); font-size: 12px; padding: 2px 7px; }
   #pilot-speed button[aria-checked=true] { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--text); }
@@ -360,24 +387,21 @@ body { margin: 0; }
   /* Tasks (play.js): when units with tasks act, the marker tool, and the units that have them. */
   #pilot-tasks { display: grid; gap: 6px; margin: 0 0 8px; font-size: 13px; }
   #pilot-tasks[hidden] { display: none; }
-  #pilot-tasks .pilot-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); }
+  #pilot-tasks .pilot-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; color: var(--muted); }
   #pilot-tasks select { font-size: 13px; }
   #marker-tools button { font-size: 12px; padding: 2px 10px; }
   #marker-tools button[aria-pressed=true] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--text); }
   #task-list { display: grid; gap: 3px; }
-  #task-list .task-none { color: var(--muted); font-size: 12px; }
+  #task-list:empty { display: none; }
   #task-list .task-row { display: grid; grid-template-columns: auto 1fr; gap: 0 8px; padding: 4px 8px; text-align: left; font-size: 12.5px; }
   #task-list .task-row span { color: var(--muted); }
   #task-list .task-row small { grid-column: 1 / -1; color: var(--muted); font-size: 11.5px; }
   #task-list .task-row small:empty { display: none; }
   #task-list .task-row.back small { color: #e8590c; }
-  /* What is on the hex picked, as a card: the place, the units, what the
-     picked unit can do, and what the city builds. It is as tall as what it
-     holds, and never shorter than its empty state, so a pick of one unit
-     doesn't move what is under it. */
-  #selection { min-height: 7.6em; margin-bottom: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); font-size: 13px; line-height: 1.35; overflow: hidden; }
-  #selection.empty { display: grid; place-items: center; padding: 10px 18px; border-style: dashed; background: none; color: var(--muted); text-align: center; }
-  #selection .sel-sec { padding: 8px 10px; }
+  /* Only the selected row needs a highlight. Separate sections with hairlines. */
+  #selection { border-block: 1px solid var(--border); font-size: 13px; line-height: 1.35; }
+  #selection.empty { padding: 12px 0; color: var(--muted); }
+  #selection .sel-sec { padding: 8px 0; }
   #selection .sel-sec + .sel-sec { border-top: 1px solid var(--border); }
   #selection .sel-head { display: flex; align-items: center; gap: 10px; }
   #selection .sel-name b { display: block; font-size: 14px; }
@@ -385,12 +409,21 @@ body { margin: 0; }
   #selection .sel-stock { margin-left: auto; text-align: right; line-height: 1.15; white-space: nowrap; }
   #selection .sel-stock b { display: block; font-size: 16px; font-variant-numeric: tabular-nums; }
   #selection .sel-stock span { color: var(--muted); font-size: 11px; }
-  #selection .sel-units { padding: 5px; }
+  #selection .sel-units { padding: 5px 0; }
   #selection .sel-unit {
     display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px; align-items: start; width: 100%; padding: 5px 6px 6px;
     border: 1px solid transparent; border-radius: 7px; background: none; color: inherit; font: inherit; text-align: left;
   }
   #selection .sel-unit + .sel-unit { margin-top: 2px; }
+  /* A stack keeps each unit's numbers visible. Only the picked unit needs the full meter. */
+  #selection .sel-units:has(.chosen) .sel-unit:not(.chosen) {
+    align-items: center; padding-block: 2px;
+    .sel-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 7px; }
+    .sel-top { display: contents; }
+    .sel-pill { order: 1; }
+    .sel-tags { margin-top: 0; }
+    .sel-bar { display: none; }
+  }
   #selection button.sel-unit:hover { border-color: var(--border); background: var(--bg); }
   #selection button.sel-unit.chosen { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--panel)); }
   #selection .sel-unit.aboard { width: calc(100% - 18px); margin-left: 18px; }
@@ -410,7 +443,7 @@ body { margin: 0; }
   #selection .sel-task .sel-hint { margin-top: 4px; }
   #selection .sel-slot { display: flex; align-items: center; gap: 6px; margin-top: 5px; }
   #selection .sel-slot b { min-width: 2.6em; font-size: 12px; }
-  #selection .sel-slot span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #selection .sel-slot span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   #selection .sel-slot .sel-any { color: var(--muted); }
   #selection .sel-slot button { font-size: 12px; padding: 1px 8px; }
   #selection .sel-warn { color: #e8590c; }
@@ -422,6 +455,7 @@ body { margin: 0; }
   #selection .sel-hint { margin-top: 6px; }
   #selection .sel-title { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 6px; }
   #selection .sel-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
+  #selection .sel-build details[open] summary { margin-bottom: 6px; }
   #selection .sel-tile { position: relative; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 7px 2px 5px; font-size: 11px; line-height: 1.25; }
   #selection .sel-tile span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #selection .sel-tile b { font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -435,13 +469,15 @@ body { margin: 0; }
   #selection .plan-list li:hover { background: color-mix(in srgb, #c05cf0 16%, transparent); }
   #selection .plan-list .piece-icon { flex: none; }
   #selection .plan-list small { display: block; color: var(--muted); font-size: 12px; }
-  #play-tally { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; margin-bottom: 6px; text-align: center; }
-  #play-tally div { padding: 3px 0; border: 1px solid var(--border); border-radius: 6px; color: var(--muted); }
-  #play-tally b { display: block; font-size: 16px; font-variant-numeric: tabular-nums; }
-  #play-tally span { display: block; font-size: 11px; white-space: nowrap; }
-  #play-tally .bad b { color: #f03e3e; }
+  #play-last { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 5px; padding: 10px 0; font-size: 13px; }
+  #side #play-last h2 { margin: 0; }
+  #quiet-turn, #play-log { color: var(--muted); }
+  #play-log, #play-tally { width: 100%; }
+  #play-tally { display: flex; gap: 2px 12px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+  #play-tally:empty, #play-log:empty { display: none; }
+  #play-tally .bad b { color: var(--p1); }
   #play-tally .good b { color: #2f9e44; }
-  #play-log { height: 5.6em; overflow-y: auto; font-size: 13px; color: var(--muted); }
+  #play-log { max-height: 5.6em; overflow-y: auto; }
   #menu {
     position: absolute; z-index: 3; display: flex; flex-direction: column; gap: 4px; padding: 6px;
     background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 16px rgba(0, 0, 0, .25);
@@ -527,5 +563,14 @@ body { margin: 0; }
     #side { width: auto; border-left: none; border-top: 1px solid var(--border); }
     footer { grid-template-columns: 1fr; grid-template-areas: "legend" "chart" "slider" "transport" "settings"; }
     #army-legend { justify-self: start; justify-content: flex-start; }
+    :scope.live:not(.choosing) #live-score { order: 1; width: 100%; padding: 0; gap: 2px 12px; }
+    #live-score .city-score, #resources { gap: 6px; }
+    #score-foe { max-width: 30vw; }
+    :scope.live #side { padding: 8px 12px; }
+  }
+  @media (max-width: 480px) {
+    :scope.live header { font-size: 13px; gap: 5px 7px; }
+    :scope.live header > button:not(#live-score) { padding-inline: 6px; }
+    :scope.live .home-link:first-child span { display: none; }
   }
 }
