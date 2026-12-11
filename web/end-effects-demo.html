@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>End-of-game effects · Bitbath</title>
+<link rel="icon" href="mark.svg" type="image/svg+xml">
+<style>
+  html, body { margin: 0; height: 100%; background: #111; }
+  iframe { border: 0; width: 100%; height: 100%; display: block; }
+</style>
+</head>
+<body>
+<!-- A demo of the end-of-game effects in web/end-effects.js. It shows the
+     play page with a finished game at its last turn, and adds a bar of
+     buttons that play each effect over the board. Pass ?replay=<url> to use
+     another game; the default is an Islets game from the local arena. -->
+<iframe id="game" title="Game"></iframe>
+<script>
+  const query = new URLSearchParams(location.search);
+  const replay = query.get("replay") || "/arena/islets-3/games/islets-seed1001-armada-vs-breakwater/replay.bbr";
+  const frame = document.getElementById("game");
+  frame.src = "play.html?replay=" + encodeURIComponent(replay) + "&position=latest";
+
+  const BAR = `
+    .fxdemo { position: fixed; left: 50%; bottom: 70px; transform: translateX(-50%); z-index: 50; display: flex; flex-wrap: wrap; justify-content: center;
+      gap: 6px 14px; align-items: center; max-width: calc(100vw - 24px); padding: 8px 12px; border-radius: 12px; background: rgba(20,22,28,.9);
+      color: #eee; font: 13px/1.2 "Segoe UI", system-ui, sans-serif; box-shadow: 0 8px 30px rgba(0,0,0,.35); }
+    .fxdemo .row { display: flex; gap: 6px; align-items: center; }
+    .fxdemo b { font-weight: 600; color: #aab; margin-right: 2px; }
+    .fxdemo button { font: inherit; color: #fff; background: #343944; border: 1px solid #555b68; border-radius: 8px; padding: 6px 10px; cursor: pointer; }
+    .fxdemo button:hover { background: #454c5a; }
+    .fxdemo .win button { border-color: #b8952e; }
+    .fxdemo .lose button { border-color: #8a4040; }
+    .fxdemo label { color: #aab; display: flex; gap: 4px; align-items: center; }
+    .fxdemo .hint { color: #889; font-size: 12px; }
+  `;
+
+  frame.addEventListener("load", () => {
+    const win = frame.contentWindow, doc = frame.contentDocument;
+    const script = doc.createElement("script");
+    script.src = "end-effects.js";
+    script.onload = () => waitForGame(win, doc);
+    doc.head.append(script);
+  });
+
+  /** The viewer loads the replay after the page: wait for its last position. */
+  function waitForGame(win, doc) {
+    const v = win.bitbathViewer && win.bitbathViewer.state;
+    if (!v || !v.state || !v.geo) return setTimeout(() => waitForGame(win, doc), 100);
+    addBar(win, doc);
+  }
+
+  /** Who won, how, and the hex where it was decided: the last city taken. */
+  function ending(win) {
+    const v = win.bitbathViewer.state, st = v.state;
+    const [winner, reason] = st.outcome || [1, "elimination"];
+    let focus = null;
+    const turn = v.replay.turns[v.replay.turns.length - 1];
+    const orders = (turn && turn.orders) || [];
+    for (let i = orders.length - 1; i >= 0 && !focus; i--) {
+      const m = /^C (\d+)/.exec(orders[i]);
+      const u = m && st.units.find((u) => u[0] === Number(m[1]));
+      if (u) focus = [u[3], u[4]];
+    }
+    const how = reason === "elimination" ? "By elimination" : reason === "draw" ? "Draw" : "On " + reason;
+    return { winner: winner || 1, focus, sub: how + " · round " + st.round };
+  }
+
+  function addBar(win, doc) {
+    const style = doc.createElement("style");
+    style.textContent = BAR;
+    doc.head.append(style);
+    const bar = doc.createElement("div");
+    bar.className = "fxdemo";
+    const sound = Object.assign(doc.createElement("input"), { type: "checkbox", checked: true });
+    for (const kind of ["win", "lose"]) {
+      const row = doc.createElement("div");
+      row.className = "row " + kind;
+      row.append(Object.assign(doc.createElement("b"), { textContent: kind === "win" ? "Win:" : "Lose:" }));
+      for (const [style, name] of Object.entries(win.BitbathEndFx.names[kind])) {
+        const b = Object.assign(doc.createElement("button"), { type: "button", textContent: name });
+        b.onclick = () => {
+          const e = ending(win);
+          // A win is shown as the winner sees it, a loss as the loser does.
+          const you = kind === "win" ? e.winner : 3 - e.winner;
+          if (sound.checked && win.BitbathSounds) win.BitbathSounds.play(kind, 0.15);
+          win.BitbathEndFx.play(kind, style, { you, focus: e.focus, sub: e.sub });
+        };
+        row.append(b);
+      }
+      bar.append(row);
+    }
+    const label = doc.createElement("label");
+    label.append(sound, "Sound");
+    bar.append(label, Object.assign(doc.createElement("span"), { className: "hint", textContent: "Click the board or press Esc to close" }));
+    doc.body.append(bar);
+  }
+</script>
+</body>
+</html>
