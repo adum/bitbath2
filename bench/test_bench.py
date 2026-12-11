@@ -1328,9 +1328,17 @@ class HostedSite:
     """The site, for the tests: a hosted game in which it's always the bot's turn."""
 
     def __init__(self):
-        self.sent = []
+        self.sent, self.url = [], "https://site.test"
+        # The engine its server runs, which it serves, or None while it can't be reached.
+        self.engine = b"\0asm 1"
+        self.fetches = 0
 
     def call(self, path, data=None, raw=False):
+        if path == "/bitbath_server.wasm":
+            self.fetches += 1
+            if self.engine is None:
+                raise sandbox.BenchmarkError("couldn't reach the site")
+            return self.engine
         if data is None:
             return {"game": {"botTurn": True, "revision": 7, "round": 3}, "setup": ["RULE time_bank_ms 5000"],
                     "checkpoint": "cp"}
@@ -1341,13 +1349,51 @@ class HostedSite:
         return {"game": {"outcome": None}, "rejected": 0}
 
 
+class FileReferee(ScriptedReferee):
+    """A copy of the engine that knows which engine file it started from,
+    and reads only the games of the engines in `reads`."""
+    reads = (b"\0asm 1", b"\0asm 2")
+    started = []
+
+    def __init__(self, engine):
+        self.engine, self.closed = engine.read_bytes(), False
+        FileReferee.started.append(self)
+
+    def load(self, setup, checkpoint):
+        if self.engine not in self.reads:
+            raise sandbox.BenchmarkError("this PC's copy of the engine: unknown rule 'auto_capture'")
+
+    def close(self):
+        self.closed = True
+
+
 class Hosting(unittest.TestCase):
     def host(self, site=None):
         bot = {"name": "crashy", "label": "Crashy", "kind": "guest", "about": "", "rating": None, "language": "rust",
                "run": "crashy", "build": None, "group": 2001, "directory": "/workspace/host/bots/crashy"}
-        played = host.Host(None, site or HostedSite(), {"crashy": bot}, mock.Mock(), "container", None)
+        # Its copy of the site's engine, as fetched when it started.
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        (folder / "engine.wasm").write_bytes(b"\0asm 1")
+        played = host.Host(None, site or HostedSite(), {"crashy": bot}, mock.Mock(), "container",
+                           folder / "engine.wasm")
         played.built["crashy"] = True
         return played
+
+    def hosted_game(self, site):
+        """A host with one game, whose program ends every turn at once, and
+        what the host says. Returns (host, summary, game, said)."""
+        played = self.host(site)
+        summary = {"id": "g1234567890", "bot": "crashy", "seat": 2, "player": "Ana", "botTurn": True}
+        game = played.games[summary["id"]] = host.Game(summary)
+        said = []
+        start = lambda game, bot, rules: setattr(game, "program", ScriptedProgram([(0, "END 3")] * 9))
+        FileReferee.started = []
+        for patch in (mock.patch.object(host, "Referee", FileReferee), mock.patch.object(host, "say", said.append),
+                      mock.patch.object(played, "start_program", start)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return played, summary, game, said
 
     def test_names_bots_as_the_site_does(self):
         self.assertEqual(host.label("claude-opus-5-5"), "Claude Opus 5.5")
@@ -1443,6 +1489,83 @@ class Hosting(unittest.TestCase):
         self.assertIn("Trying its turn again every 30 s", said[0])
         self.assertGreater(game.retry, 0)
         self.assertEqual(site.sent, [])
+
+    def test_the_engine_file_changes_only_when_the_sites_engine_has(self):
+        site = HostedSite()
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(host, "WORK", Path(directory) / "host"):
+            path = host.engine_file(site)
+            self.assertEqual((path, path.read_bytes()), (Path(directory) / "host" / "engine.wasm", b"\0asm 1"))
+            written = path.stat().st_mtime_ns
+            os.utime(path, ns=(written - 10 ** 9, written - 10 ** 9))
+            self.assertEqual(host.engine_file(site, path).stat().st_mtime_ns, written - 10 ** 9)
+            site.engine = b"\0asm 2"
+            self.assertEqual(host.engine_file(site, path).read_bytes(), b"\0asm 2")
+            self.assertEqual([file.name for file in path.parent.iterdir()], ["engine.wasm"])
+            # What isn't an engine leaves the copy as it is.
+            site.engine = b"<html>not found"
+            with self.assertRaisesRegex(sandbox.BenchmarkError, "doesn't serve its server's engine"):
+                host.engine_file(site, path)
+            self.assertEqual(path.read_bytes(), b"\0asm 2")
+
+    def test_a_game_starts_on_the_sites_engine_as_it_is_then(self):
+        site = HostedSite()
+        played, summary, game, said = self.hosted_game(site)
+        # The site was deployed with another engine since this PC started hosting.
+        site.engine = b"\0asm 2"
+        played.play(summary)
+        self.assertEqual([referee.engine for referee in FileReferee.started], [b"\0asm 2"])
+        self.assertEqual(played.engine.read_bytes(), b"\0asm 2")
+        self.assertEqual([kind for kind, _ in site.sent], ["turns"])
+        self.assertIn("the site's engine has changed since this PC fetched it", said[0])
+        # The game keeps its copy from turn to turn, and the engine isn't fetched for every turn.
+        played.play(summary)
+        self.assertEqual((len(FileReferee.started), site.fetches, len(site.sent)), (1, 1, 2))
+
+    def test_a_copy_of_the_engine_that_cant_read_its_game_starts_again_from_the_sites_engine(self):
+        site = HostedSite()
+        played, summary, game, said = self.hosted_game(site)
+        played.play(summary)
+        (first,) = FileReferee.started
+        self.assertEqual((first.engine, site.fetches, said[:-1]), (b"\0asm 1", 1, []))
+        # The site is deployed with a rule its earlier engine didn't have, and
+        # the game is one that the new engine started.
+        site.engine = b"\0asm 2"
+        with mock.patch.object(FileReferee, "reads", (b"\0asm 2",)):
+            played.play(summary)
+            self.assertTrue(first.closed)
+            self.assertEqual([referee.engine for referee in FileReferee.started], [b"\0asm 1", b"\0asm 2"])
+            self.assertIs(game.referee, FileReferee.started[1])
+            self.assertEqual([kind for kind, _ in site.sent], ["turns", "turns"])
+            self.assertEqual(game.trouble, None)
+            # A second game's copy, older too, doesn't fetch the engine again: this PC has it.
+            other = dict(summary, id="g2222222222")
+            second = played.games[other["id"]] = host.Game(other)
+            second.referee = first.__class__.__new__(FileReferee)
+            second.referee.engine, second.referee.closed = b"\0asm 1", False
+            fetches = site.fetches
+            played.play(other)
+            self.assertEqual((site.fetches, second.referee.engine), (fetches, b"\0asm 2"))
+        self.assertEqual(sum("the site's engine has changed" in line for line in said), 1)
+
+    def test_an_engine_that_cant_read_a_game_and_hasnt_changed_is_a_problem_on_this_side(self):
+        site = HostedSite()
+        played, summary, game, said = self.hosted_game(site)
+        with mock.patch.object(FileReferee, "reads", ()):
+            played.play(summary)
+            played.play(summary)
+        self.assertEqual(len(said), 1)
+        self.assertIn("unknown rule 'auto_capture'. Trying its turn again every 30 s", said[0])
+        self.assertEqual(site.sent, [])
+        # It asks the site for its engine with each try, so the turn is played once the site has another.
+        self.assertEqual(site.fetches, 2)
+
+    def test_it_goes_on_with_its_copy_of_the_engine_while_the_site_cant_send_it(self):
+        site = HostedSite()
+        played, summary, game, said = self.hosted_game(site)
+        site.engine = None
+        played.play(summary)
+        self.assertEqual([referee.engine for referee in FileReferee.started], [b"\0asm 1"])
+        self.assertEqual([kind for kind, _ in site.sent], ["turns"])
 
 
 if __name__ == "__main__":

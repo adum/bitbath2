@@ -19,6 +19,10 @@ window of its own, beside `python benchmark.py uploads` if that runs too:
    the orders, which the site plays again and keeps. The bot has the arena's
    clock. A bot that crashes, or doesn't end its turn, three turns in a row
    gives the game up.
+4. The site's engine changes when the site is deployed, so this PC fetches
+   it when it starts and again as each game starts. An engine can't always
+   read a game that a later one started: a game's copy that can't read its
+   game starts again from the site's engine as it is then.
 
 It prints a line for each turn it plays. It uses the runner token that
 `python benchmark.py uploads` keeps in ~/.bitbath/runner.json.
@@ -26,6 +30,7 @@ It prints a line for each turn it plays. It uses the runner token that
 
 import io
 import json
+import os
 import queue
 import re
 import shlex
@@ -202,9 +207,11 @@ def hosted_bots(season, only):
     return bots, state
 
 
-def engine_file(site):
+def engine_file(site, path=None):
     """The engine the site's server runs, which it serves for this, so that
-    this PC's copy plays as the site does."""
+    this PC's copy plays as the site does. It is fetched to `path`, which
+    changes only if the site's engine has, and then in one step: a game's
+    copy of the engine may be starting from that file."""
     try:
         data = site.call("/bitbath_server.wasm", raw=True)
     except BenchmarkError as e:
@@ -212,9 +219,12 @@ def engine_file(site):
     if not data.startswith(b"\0asm"):
         raise BenchmarkError(f"{site.url} doesn't serve its server's engine at /bitbath_server.wasm, which hosting "
                              "needs: deploy the site's latest version first" + (f" ({problem})" if not data else ""))
-    WORK.mkdir(parents=True, exist_ok=True)
-    path = WORK / "engine.wasm"
-    path.write_bytes(data)
+    path = path or WORK / "engine.wasm"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.is_file() or path.read_bytes() != data:
+        fetched = path.with_name(path.name + ".new")
+        fetched.write_bytes(data)
+        os.replace(fetched, path)
     return path
 
 
@@ -335,6 +345,8 @@ class Game:
         self.id, self.short = summary["id"], summary["id"][:8]
         self.bot, self.seat, self.player = summary["bot"], summary["seat"], summary["player"]
         self.program = self.referee = self.clock = None
+        # Which of the site's engines its referee started from, as the host counts them.
+        self.engine = 0
         self.user = self.group = self.work = None
         self.strikes = 0
         self.used = time.monotonic()
@@ -353,6 +365,9 @@ class Host:
         self.busy = set()
         self.lock = threading.Lock()
         self.next_user = FIRST_USER
+        # How many times the site's engine has changed under this PC's copy of it.
+        self.engines = 0
+        self.fetching = threading.Lock()
 
     def offered(self):
         """The bots the site offers: those that haven't failed to build."""
@@ -447,6 +462,43 @@ class Host:
             except BenchmarkError:
                 pass
 
+    def fetch_engine(self):
+        """Fetches the site's engine again, since it changes when the site is
+        deployed, and says so if it has. While the site can't be reached,
+        this PC's copy stays as it is."""
+        with self.fetching:
+            try:
+                before = self.engine.read_bytes()
+                engine_file(self.site, self.engine)
+                if self.engine.read_bytes() == before:
+                    return
+            except (BenchmarkError, OSError):
+                return
+            self.engines += 1
+        say("the site's engine has changed since this PC fetched it, so it has the new one now")
+
+    def load(self, game, data):
+        """Loads the game, as the site sent it, into the game's copy of the
+        engine. A game starts on the site's engine as it is then. An engine
+        can't always read a game that a later one started, so a copy that
+        can't read its game starts again from the site's engine as it is
+        now, if that's another."""
+        fetched = game.referee is None
+        if fetched:
+            self.fetch_engine()
+        for again in (True, False):
+            if game.referee is None:
+                game.referee, game.engine = Referee(self.engine), self.engines
+            try:
+                return game.referee.load(data["setup"], data["checkpoint"])
+            except BenchmarkError:
+                if again and not fetched and game.engine == self.engines:
+                    self.fetch_engine()
+                if not again or game.engine == self.engines:
+                    raise
+                game.referee.close()
+                game.referee = None
+
     def turn(self, game, lines, available):
         """Plays the bot's turn on this PC's engine: its orders, the seconds it
         took, and what went wrong, if anything, as (reason, message)."""
@@ -504,8 +556,7 @@ class Host:
                 return
             rules = rules_of(data["setup"])
             game.clock = game.clock or Clock(rules)
-            game.referee = game.referee or Referee(self.engine)
-            game.referee.load(data["setup"], data["checkpoint"])
+            self.load(game, data)
             if game.program is not None and game.program.process.poll() is not None:
                 say(f"{game.short}: {bot['label']}'s program had stopped since its last turn, so it starts again, "
                     "with nothing kept from before")
