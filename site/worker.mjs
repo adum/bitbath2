@@ -2,7 +2,7 @@
 import { playerApi, playAccountTurn, revealApiKey, bodyOf, accountSettings } from "./player-api.mjs";
 import { challengeApi, currentGames, humanGame, participants } from "./challenges.mjs";
 import ranked from "../web/ranked-maps.js";
-import { personalRatings, rankedStandings, ratedAccounts, settleRating } from "./ratings.mjs";
+import { backfillRatings, personalRatings, rankedStandings, ratedAccounts, resultBatch, withUncertainty } from "./ratings.mjs";
 import { uploadsApi } from "./uploads.mjs";
 import { arenaApi } from "./arena.mjs";
 import { hostedBots, startHosted } from "./hosted.mjs";
@@ -134,7 +134,7 @@ async function save(env, id, request, user) {
   let records;
   try { records = await request.json(); } catch { return json({ error: "Expected JSON" }, 400); }
   const writes = [];
-  let latest = 0, round = 0;
+  let latest = 0, round = 0, newGame = null, winner = null;
   const writer = records?.[0]?.writer ?? null;
   try {
     check(Array.isArray(records) && records.length > 0 && records.length <= 24);
@@ -164,6 +164,7 @@ async function save(env, id, request, user) {
         }
         header.rated = rated;
         header.opponentElo = opponentElo;
+        newGame = { id, account_id: user.id, second_account_id: null, map_name: map, human_seat: seat, opponent_elo: opponentElo };
         header.players[seat - 1] = { ...header.players[seat - 1], name: user.name };
         writes.unshift(db.prepare(`INSERT INTO games
           (id, account_id, player_name, opponent, map_name, human_seat, started_at, updated_at, header, opponent_elo)
@@ -174,6 +175,7 @@ async function save(env, id, request, user) {
         round = Math.max(round, data.round);
         if (seq === finalSeq) {
           check(data.type === "result" && [0, 1, 2].includes(data.winner));
+          winner ??= data.winner;
           writes.push(db.prepare(`UPDATE games SET result = ?,
             outcome = CASE WHEN ? = 0 THEN 'draw' WHEN ? = human_seat THEN 'win' ELSE 'loss' END
             WHERE id = ? AND account_id = ? AND api_revision IS NULL AND api_write_id IS ? AND result IS NULL`).bind(JSON.stringify(data), data.winner, data.winner, id, user.id, writer));
@@ -190,18 +192,16 @@ async function save(env, id, request, user) {
     if (error instanceof TypeError) return json({ error: "Invalid game record" }, 400);
     throw error;
   }
-  const finishing = records.some(r => r.seq === finalSeq);
-  if (finishing) writes.push(settleRating(db, id, user.id));
   writes.push(db.prepare("UPDATE games SET updated_at = MAX(updated_at, ?), round = MAX(round, ?) WHERE id = ? AND account_id = ? AND api_revision IS NULL AND api_write_id IS ?")
     .bind(latest, round, id, user.id, writer));
-  writes.push(db.prepare(`SELECT g.account_id, g.api_revision, g.api_write_id, r.elo_before, r.elo_after
-    FROM games g LEFT JOIN rating_changes r ON r.game_id = g.id WHERE g.id = ?`).bind(id));
-  const owner = (await db.batch(writes)).at(-1).results[0];
+  const ownerQuery = db.prepare(`SELECT g.account_id, g.api_revision, g.api_write_id, r.elo_before, r.elo_after
+    FROM games g LEFT JOIN rating_changes r ON r.game_id = g.id AND r.account_id = g.account_id WHERE g.id = ?`).bind(id);
+  const owner = (await resultBatch(db, writes, id, winner, [ownerQuery], newGame))?.at(-1).results[0];
   if (!owner) return json({ error: "Game header pending" }, 409);
   if (owner.account_id !== user.id) return json({ error: "This game belongs to another player." }, 403);
   if (owner.api_revision != null) return json({ error: "Use the turns API for this game." }, 409);
   if (owner.api_write_id !== writer) return json({ error: "This game was resumed in another tab.", code: "superseded" }, 409);
-  const headers = finishing && owner.elo_after != null
+  const headers = winner != null && owner.elo_after != null
     ? { "X-Rating-Before": String(owner.elo_before), "X-Rating-After": String(owner.elo_after) } : {};
   return new Response(null, { status: 204, headers });
 }
@@ -222,7 +222,7 @@ async function scoreboard(db) {
       hosted_bot IS NOT NULL AS hosted FROM games g LEFT JOIN rating_changes r ON r.game_id = g.id AND r.account_id=g.account_id WHERE round >= 2 ORDER BY updated_at DESC, g.id LIMIT 12`),
     rankedStandings(db),
   ]);
-  return json({ summary: summary.results[0], players: players.results, recent: recent.results, ladders: ladders.results });
+  return json({ summary: summary.results[0], players: players.results, recent: recent.results, ladders: ladders.results.map(withUncertainty) });
 }
 
 async function profile(db, id, viewer, params) {
@@ -299,6 +299,9 @@ export default {
       if (path === "/api/uploads" || path.startsWith("/api/uploads/") || path.startsWith("/api/runner/"))
         return await uploadsApi(env, request, url, currentUser);
       if (path.startsWith("/api/arena/")) return await arenaApi(env, request, url);
+      if (request.method === "GET" && (path === "/api/scoreboard" || path === "/api/leaderboard/accounts" ||
+          path === "/api/account/me" || path.startsWith("/api/players/") || path.startsWith("/api/v1/")))
+        await backfillRatings(env.DB);
       if (path.startsWith("/api/v1/")) return await playerApi(env, request, url);
       if (path === "/api/account/settings") {
         const user = await currentUser(env.DB, request);

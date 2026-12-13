@@ -3588,10 +3588,32 @@
     rated.checked = official && !unrated && preferRated;
     $("unrated-match").checked = !rated.checked;
     const mine = PlayerAccount.session?.ratings?.[map.id];
-    const personal = mine ? "Your " + map.name + " Elo: " + mine.elo.toLocaleString() + ". " : "";
-    $("rating-hint").textContent = !official ? "Unrated map. Rated play is available on Islets and Micro."
+    const hint = $("rating-hint");
+    const personal = mine?.games ? "Your " + map.name + " Elo is " + mine.elo.toLocaleString() +
+      (mine.provisional ? " (provisional)" : "") + "." : "";
+    hint.textContent = !official ? "Unrated map. Rated play is available on Islets and Micro."
       : unrated ? kind.name + " has no rating yet, so games against it are unrated."
-      : personal + (rated.checked ? "The result counts toward your " + map.name + " rating." : "This game won't change your rating.");
+      : !rated.checked ? "This game won't change your rating."
+      : personal || "The result counts toward your " + map.name + " rating.";
+    if (!rated.checked || !mine) return;
+    // Suggest a close match, but keep the player's selection until they opt in.
+    let closest, gap = Infinity;
+    for (const bot of opponents) {
+      if (!canPlayMap(bot, map) || (bot.hosted && bot.elo == null)) continue;
+      const [number] = rating(bot, map);
+      if (!number) continue;
+      const distance = Math.abs(Number(number) - mine.elo);
+      if (distance < gap) { closest = bot; gap = distance; }
+    }
+    if (!closest) return;
+    const suggestion = closest;
+    const label = suggestion.name + " (" + rating(suggestion, map)[0] + ")";
+    if (suggestion === kind) return hint.append(" " + label + " is the closest match.");
+    const pick = document.createElement("button");
+    pick.type = "button";
+    pick.textContent = label;
+    pick.onclick = () => { pickOpponent(suggestion.id); describe(); showPickedOpponent(); };
+    hint.append(" Try ", pick, " for the closest match.");
   }
   for (const id of ["unrated-match", "rated-match"]) $(id).addEventListener("change", () => {
     preferRated = $("rated-match").checked;

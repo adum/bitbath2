@@ -106,11 +106,16 @@
     document.getElementById("rated-standings").hidden = all;
     for (const button of document.querySelectorAll("[data-ladder]")) button.setAttribute("aria-pressed", String(button.dataset.ladder === selected));
     document.getElementById("standings-note").textContent = all ? "Ranked by wins, then win rate in finished games." :
-      "Each map starts at 1,000 Elo. Players appear after their first rated result.";
+      "A question mark indicates a provisional rating. Hover over a rating or open a profile to see the 90% range.";
     if (all) return;
     document.getElementById("elo-table").setAttribute("aria-label", selected + " human ratings");
-    display("rating-rows", ladders.filter(p => p.map === selected).map(p => row([p.rank, playerLink(p.playerId, p.name), number.format(p.elo), p.games])),
-      4, "No rated " + selected + " games have finished yet.");
+    display("rating-rows", ladders.filter(p => p.map === selected).map(p => {
+      const elo = document.createElement("span");
+      elo.textContent = number.format(p.elo) + (p.provisional ? "?" : "");
+      if (p.interval) elo.title = (p.provisional ? "Provisional · " : "") +
+        "90% credible interval " + p.interval.map(n => number.format(n)).join("–");
+      return row([p.rank, playerLink(p.playerId, p.name), elo, p.games]);
+    }), 4, "No rated " + selected + " games have finished yet.");
   }
   for (const button of document.querySelectorAll("[data-ladder]")) button.onclick = () => { selected = button.dataset.ladder; showLadder(); };
   async function refresh() {

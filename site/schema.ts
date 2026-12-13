@@ -87,7 +87,14 @@ export const ratingChanges = sqliteTable("rating_changes", {
   mapName: text("map_name").notNull(),
   before: integer("elo_before").notNull(),
   after: integer("elo_after").notNull(),
+  gameNumber: integer("game_number"),
+  deviation: integer("deviation"),
+  low: integer("rating_low"),
+  high: integer("rating_high"),
+  posterior: text("posterior"),
 }, (c) => [index("rating_changes_account_map").on(c.accountId, c.mapName, c.id),
+  uniqueIndex("rating_changes_sequence").on(c.accountId, c.mapName, c.gameNumber),
+  index("rating_changes_pending").on(c.id).where(sql`game_number IS NULL`),
   uniqueIndex("rating_changes_game_player").on(c.gameId, c.accountId)]);
 
 // Bots players upload, one row per version (site/uploads.mjs). The runner

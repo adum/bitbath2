@@ -1,6 +1,6 @@
 import { Match, maps, opponents } from "./game-runtime.mjs";
 import ranked from "../web/ranked-maps.js";
-import { personalRatings, settleRating } from "./ratings.mjs";
+import { personalRatings, resultBatch } from "./ratings.mjs";
 import { participants, humanGame, challengeApi } from "./challenges.mjs";
 
 const utf8 = new TextEncoder();
@@ -146,11 +146,9 @@ async function advance(env, user, row, body, includeTurns = false) {
     SELECT id, ?, ?, ? FROM games WHERE id = ? AND api_write_id = ?
     ON CONFLICT(game_id, seq) DO UPDATE SET revision = excluded.revision, data = excluded.data`)
     .bind(seq, revision + 2, JSON.stringify(turn), row.id, writeId));
-  if (result && row.opponentElo != null) {
-    writes.push(settleRating(env.DB, row.id, user.id));
-    writes.push(env.DB.prepare("SELECT elo_before, elo_after FROM rating_changes WHERE game_id = ?").bind(row.id));
-  }
-  const saved = await env.DB.batch(writes);
+  const reads = result && row.opponentElo != null
+    ? [env.DB.prepare("SELECT elo_before, elo_after FROM rating_changes WHERE game_id = ?").bind(row.id)] : [];
+  const saved = await resultBatch(env.DB, writes, row.id, result?.winner, reads);
   const updated = saved[0].results[0];
   if (!updated) return error("Revision changed. Fetch the game again.", 409);
   if (result && row.opponentElo != null) Object.assign(updated, saved.at(-1).results[0]);

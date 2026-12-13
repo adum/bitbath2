@@ -3,9 +3,24 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import worker from "./worker.mjs";
+import { againstBot, againstHuman, estimate, prior } from "./rating-model.mjs";
 import Engine from "../web/engine.js";
 import bots from "../web/bots.js";
 import Kit from "../web/kit.js";
+
+const unrated = { elo: 1000, games: 0, deviation: 350, interval: [425, 1575], provisional: true };
+
+test("uncertainty shrinks with evidence, then leaves room for a change in skill", () => {
+  let p = prior;
+  for (let i = 0; i < 100; i++) p = againstBot(p, 1000, 0.5);
+  assert.deepEqual(estimate(p), { elo: 1000, deviation: 80, interval: [870, 1130] });
+  const established = estimate(againstBot(p, 1000, 1)).elo;
+  assert.ok(established > 1010 && established < 1020);
+  const [winner, loser] = againstHuman(prior, p, 1).map(estimate);
+  assert.ok(winner.elo > 1200 && winner.elo < 1213);
+  assert.ok(loser.elo > 2000 - established && loser.elo < 1000);
+  assert.deepEqual(againstHuman(p, prior, 0).map(estimate), [loser, winner]);
+});
 
 test("human invitations, private turns and two-sided map ratings", async () => {
   const module = new WebAssembly.Module(readFileSync(new URL("../dist/server/engine.wasm", import.meta.url)));
@@ -81,8 +96,8 @@ test("human invitations, private turns and two-sided map ratings", async () => {
     assert.ok(rows.every(row=>row.games===1));
     if (rated) {
       assert.deepEqual(rows,[
-        {id:first.user.id,name:first.user.name,rating:1016,games:1,wins:1},
-        {id:second.user.id,name:second.user.name,rating:984,games:1,wins:0},
+        {id:first.user.id,name:first.user.name,rating:1168,games:1,wins:1,deviation:307,interval:[670,1680],provisional:true},
+        {id:second.user.id,name:second.user.name,rating:832,games:1,wins:0,deviation:307,interval:[320,1330],provisional:true},
       ]);
     }
     assert.equal((await req(path+"/resign",second.token,{revision:3})).status,409);
@@ -94,7 +109,7 @@ test("human invitations, private turns and two-sided map ratings", async () => {
       assert.equal(profile.active.games.length,0);
       assert.equal(profile.finished.games.find(g=>g.id===id).outcome,p===first?"win":"loss");
       assert.equal(profile.ratings.micro.games,1);assert.equal(profile.ratings.islets.games,0);
-      if(rated) assert.equal(profile.ratings.micro.elo,p===first?1016:984);
+      if(rated) assert.equal(profile.ratings.micro.elo,p===first?1168:832);
     }
   }
   const board=await (await req("scoreboard")).json();
@@ -116,7 +131,7 @@ test("human invitations, private turns and two-sided map ratings", async () => {
   assert.ok(drawn.every(row=>row.rating===1000 && row.games===1 && row.wins===0));
   for (const p of [alice,bob]) {
     const profile=await (await req("players/"+p.user.id,p.token)).json();
-    assert.deepEqual(profile.ratings.islets,{elo:1000,games:1});
+    assert.deepEqual(profile.ratings.islets,{elo:1000,games:1,deviation:298,interval:[510,1490],provisional:true});
   }
   configs.micro += "\nround_limit = 1";
   ({id}=await invite(false,"micro"));
@@ -164,6 +179,44 @@ function localDatabase(withGuests = false, wanted = () => true) {
     },
   };
 }
+
+test("upgrade replays settled games once, in ledger order, on independent ladders", async () => {
+  const db = localDatabase(false, file => file < "0010");
+  db.exec(`INSERT INTO accounts (id,name,email,password_hash)
+    VALUES ('a','A','a@example.test','x'),('b','B','b@example.test','x');
+    INSERT INTO games (id,account_id,opponent,map_name,human_seat,started_at,updated_at,header,outcome,opponent_elo)
+    VALUES ('open','a','Bot','Micro',1,1,2,'{}',NULL,1500),('practice','b','Bot','Islets',1,1,2,'{}','loss',NULL);`);
+  // The same opponents and outcomes as the first two live players. Deliberately
+  // reverse the timestamps to make sure they never choose the settlement order.
+  const wins = [
+    ["a", "Islets", 1270], ["b", "Islets", 1000], ["a", "Micro", 1000], ["a", "Islets", 1843],
+    ["a", "Micro", 1952], ["b", "Islets", 1726], ["a", "Islets", 1843],
+  ];
+  for (const [i, [account, map, elo]] of wins.entries()) {
+    db.prepare(`INSERT INTO games (id,account_id,opponent,map_name,human_seat,started_at,updated_at,header,outcome,opponent_elo)
+      VALUES (?,?,'Bot',?,2,1,?,'{}','win',?)`).bind(String(i), account, map, 10 - i, elo).all();
+    db.prepare(`INSERT INTO rating_changes (game_id,account_id,map_name,elo_before,elo_after)
+      VALUES (?,?,?,1000,1016)`).bind(String(i), account, map).all();
+  }
+  const games = () => db.prepare("SELECT * FROM games ORDER BY id").all().results;
+  const original = games();
+  db.exec(readFileSync(new URL("./drizzle/0010_bayesian_ratings.sql", import.meta.url), "utf8"));
+  const read = async () => (await worker.fetch(new Request("https://game.test/api/scoreboard"), { DB: db })).json();
+  const [one, two] = await Promise.all([read(), read()]);
+  assert.deepEqual(one, two);
+  assert.deepEqual(one, await read());
+  assert.deepEqual(games(), original);
+  assert.deepEqual(one.ladders.map(r => [r.playerId, r.map, r.elo, r.games, r.deviation, r.interval, r.provisional]), [
+    ["a", "Islets", 1810, 3, 209, [1470, 2155], true],
+    ["b", "Islets", 1542, 2, 253, [1125, 1960], true],
+    ["a", "Micro", 1612, 2, 269, [1165, 2050], true],
+  ]);
+  const ledger = db.prepare("SELECT * FROM rating_changes ORDER BY id").all().results;
+  assert.equal(ledger.length, 7);
+  assert.equal(ledger.filter(r => r.posterior).length, 3);
+  assert.deepEqual(ledger.filter(r => r.account_id === "a" && r.map_name === "Islets")
+    .map(r => [r.elo_before, r.elo_after]), [[1000, 1319], [1319, 1628], [1628, 1810]]);
+});
 
 test("browser and API settings share an owner-scoped public profile description", async () => {
   const env = { DB: localDatabase(), BITBATH_KEY_SECRET: crypto.randomUUID() };
@@ -374,7 +427,9 @@ test("personal API keys, private games, revisions and full server matches", asyn
   assert.equal(micro.ratingChange.before, 1000);
   assert.deepEqual((await (await api("v1/games/" + micro.id, key)).json()).game.ratingChange, micro.ratingChange);
   const myRatings = async () => (await (await api("v1/me", key)).json()).ratings;
-  assert.deepEqual(await myRatings(), { micro: { elo: micro.ratingChange.after, games: 1 }, islets: { elo: 1000, games: 0 } });
+  const microEstimate = estimate(againstBot(prior, micro.opponentElo, { win: 1, draw: 0.5, loss: 0 }[micro.outcome]));
+  assert.equal(micro.ratingChange.after, microEstimate.elo);
+  assert.deepEqual(await myRatings(), { micro: { ...microEstimate, games: 1, provisional: true }, islets: unrated });
   assert.equal(micro.view, null);
   assert.equal((await api("v1/games/" + micro.id + "/turns", key, { revision: micro.revision, orders: [] })).status, 409);
   assert.equal((await (await api("v1/games/current", key)).json()).game.id, game.id);
@@ -395,11 +450,11 @@ test("personal API keys, private games, revisions and full server matches", asyn
   assert.equal((await begin(unratedId, { ...metadata, rated: false })).status, 204);
   assert.equal((await begin(unratedId, metadata)).status, 204); // A retry cannot change the choice.
   await end(unratedId, 1);
-  assert.deepEqual((await myRatings()).islets, { elo: 1000, games: 0 });
+  assert.deepEqual((await myRatings()).islets, unrated);
   const win = await end(ratedId, 2);
-  assert.equal(win.headers.get("X-Rating-After"), "1016");
+  assert.equal(win.headers.get("X-Rating-After"), "1213");
   await end(ratedId, 1); // Conflicting and duplicate finishes score once.
-  assert.deepEqual((await myRatings()).islets, { elo: 1016, games: 1 });
+  assert.deepEqual((await myRatings()).islets, { elo: 1213, games: 1, deviation: 278, interval: [770, 1685], provisional: true });
   const lossId = crypto.randomUUID(), drawId = crypto.randomUUID();
   await begin(lossId, metadata);
   await begin(drawId, metadata);
@@ -416,7 +471,9 @@ test("personal API keys, private games, revisions and full server matches", asyn
   assert.equal(events[1].elo_before, events[0].elo_after);
   assert.equal(events[2].elo_before, events[1].elo_after);
   const publicIslets = await (await api("leaderboard/accounts")).json();
-  assert.deepEqual(publicIslets.accounts, [{ id: account.id, name: "Player", rating: events[2].elo_after, games: 3, wins: 1 }]);
+  assert.equal(events[2].elo_after, 1000);
+  assert.deepEqual(publicIslets.accounts, [{ id: account.id, name: "Player", rating: 1000, games: 3, wins: 1,
+    deviation: 189, interval: [690, 1310], provisional: true }]);
   const publicMicro = await (await api("leaderboard/accounts?map=micro")).json();
   assert.equal(publicMicro.accounts[0].rating, micro.ratingChange.after);
   const publicPage = await (await api("players/" + account.id, "")).json();
@@ -445,6 +502,29 @@ test("personal API keys, private games, revisions and full server matches", asyn
   assert.equal(advanced.game.revision, apiResume.revision + 1);
   assert.equal(advanced.turns.at(-1).turn.player, 1);
   assert.deepEqual((await (await api(path, key)).json()).game, advanced.game);
+  // A short browser game can send the header and finish in one request.
+  const single = "games/" + crypto.randomUUID();
+  const packet = [
+    { seq: 0, revision: 1, at: 1, data: metadata },
+    { seq: 1000000, revision: 2, at: 2, data: { type: "result", winner: 2, round: 3 } },
+  ];
+  assert.equal((await api(single, token, packet.slice(1))).status, 409);
+  const saved = await api(single, token, packet);
+  assert.equal(saved.status, 204);
+  assert.equal(saved.headers.get("X-Rating-Before"), "1000");
+  assert.equal((await api(single, token, packet)).headers.get("X-Rating-After"), saved.headers.get("X-Rating-After"));
+  assert.equal((await myRatings()).islets.games, 4);
+  // A second account plays evenly against an anchor. Its displayed rating
+  // stays constant, but becomes established as evidence accumulates.
+  packet[1].data.winner = 0;
+  for (let i = 0; i < 8; i++) {
+    const draw = await api("games/" + crypto.randomUUID(), other.token, packet);
+    assert.equal(draw.headers.get("X-Rating-After"), "1000");
+  }
+  const even = (await (await api("account/me", other.token)).json()).ratings.islets;
+  assert.equal(even.provisional, false);
+  assert.ok(even.deviation <= 150);
+  assert.equal(even.games, 8);
   await api("account/logout", token, {});
   assert.equal((await api("account/key", token)).status, 401);
   assert.equal((await api("v1/me", key)).status, 200);

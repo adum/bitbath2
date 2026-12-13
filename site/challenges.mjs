@@ -1,5 +1,5 @@
 import { Match, maps } from "./game-runtime.mjs";
-import { settleHumanRatings, settleRating } from "./ratings.mjs";
+import { resultBatch } from "./ratings.mjs";
 import Kit from "../web/kit.js";
 import ranked from "../web/ranked-maps.js";
 
@@ -51,9 +51,7 @@ export async function saveMatch(db, row, header, match) {
   for (const [seq,turn] of match.turns) writes.push(db.prepare(`INSERT INTO turns(game_id,seq,revision,data)
     SELECT id,?,?,? FROM games WHERE id=? AND api_write_id=? ON CONFLICT(game_id,seq)
     DO UPDATE SET revision=excluded.revision,data=excluded.data`).bind(seq,row.api_revision+2,JSON.stringify(turn),row.id,write));
-  // A hosted bot keeps the rating it has in the arena, so only the person's changes.
-  if (result && header.rated) writes.push(row.hosted_bot != null ? settleRating(db,row.id,row.account_id) : settleHumanRatings(db,row.id,write));
-  if (!(await db.batch(writes))[0].results.length) return false;
+  if (!(await resultBatch(db, writes, row.id, header.rated ? result?.winner : null))[0].results.length) return false;
   Object.assign(row,{outcome,result:result ? JSON.stringify(result) : null,api_revision:row.api_revision+1,active_seat:active,round:match.state.turn.round});
   return true;
 }

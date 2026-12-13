@@ -110,8 +110,11 @@
       $("record").textContent = [r.wins, r.draws, r.losses].join("–");
       $("record-games").textContent = gamesLabel(r.finished, "finished");
       for (const [map, rating] of Object.entries(data.ratings)) {
-        $(map).textContent = rating.elo.toLocaleString();
-        $(map + "-games").textContent = gamesLabel(rating.games, "rated");
+        $(map).textContent = rating.games ? rating.elo.toLocaleString() + (rating.provisional ? "?" : "") : "—";
+        const info = $(map + "-games");
+        info.textContent = (rating.games && rating.provisional ? "Provisional · " : "") + gamesLabel(rating.games, "rated");
+        if (rating.games && rating.interval) info.append(document.createElement("br"),
+          "90% range " + rating.interval.map(n => n.toLocaleString()).join("–"));
       }
       for (const group of ["active", "finished"]) history(group, data[group], id, session, seq);
       $("details").hidden = false;

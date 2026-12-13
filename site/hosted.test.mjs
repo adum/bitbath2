@@ -148,12 +148,12 @@ test("games against bots the arena's PC hosts", async () => {
   assert.deepEqual([turns[0].player, turns[0].time_ms, turns[0].used_ms, turns[0].bank_ms], [1, 6000, 12, 5000]);
 
   // Resigning ends it, rates it against the bot's Elo, and shows the replay.
-  // A loss at 1000 to a bot at 1500 was expected: it costs 2 points.
+  // A loss against this 1500 bot moves the initial estimate less than a loss to an equal.
   const last = (await call("matches/" + id, ana.token)).data;
   const resigned = await call("matches/" + id + "/resign", ana.token, { revision: last.game.revision });
   assert.equal(resigned.data.game.outcome, "loss");
   assert.deepEqual({ ...env.DB.raw.prepare("SELECT elo_before, elo_after FROM rating_changes WHERE game_id = ?").get(id) },
-    { elo_before: 1000, elo_after: 998 });
+    { elo_before: 1000, elo_after: 933 });
   assert.deepEqual((await runner("/games")).data.games, []);
   assert.equal((await call("games/" + id + "/replay")).status, 200);
   assert.equal((await runner("/games/" + id)).data.game.outcome, "loss");

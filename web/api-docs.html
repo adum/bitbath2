@@ -50,7 +50,7 @@ print(reply["game"]["round"], reply["game"]["status"])</code></pre>
     <dl class="endpoints">
       <dt id="settings"><code>GET /me/settings</code></dt><dd>Read your account settings. A new account gets <code>{"settings":{"description":""}}</code>.</dd>
       <dt><code>PATCH /me/settings</code></dt><dd>Update your public profile description with a body such as <code>{"description":"I play Islets over the API."}</code>. It accepts up to 280 characters of plain text and returns the saved settings in the same format as GET. Send an empty string to clear it.</dd>
-      <dt><code>GET /me</code></dt><dd>Your account ID, display name, and email. The sibling <code>ratings</code> object gives your <code>elo</code> and count of finished rated <code>games</code> separately for <code>islets</code> and <code>micro</code>.</dd>
+      <dt><code>GET /me</code></dt><dd>Your account ID, display name, and email. For each of <code>islets</code> and <code>micro</code>, <code>ratings</code> gives your estimated <code>elo</code>, count of finished rated <code>games</code>, standard <code>deviation</code> in Elo points, 90% credible <code>interval</code> as <code>[low, high]</code>, and a <code>provisional</code> flag.</dd>
       <dt><code>GET /games</code></dt><dd>Your browser and API games, most recently updated first. Use <code>limit</code> (1–100, default 25) and <code>offset</code> (default 0). The response contains <code>games</code> and <code>nextOffset</code>, which is null on the last page.</dd>
       <dt><code>GET /games/current</code></dt><dd>Your most recently updated unfinished game, or <code>{"game":null}</code>. Add <code>?source=api</code> for a game you can play here, or <code>?source=browser</code> for a game from the Play page.</dd>
       <dt><code>GET /games/{id}</code></dt><dd>The saved position for one game. API games include your view and revision. Browser games include the last recorded turn and a replay URL.</dd>
@@ -60,7 +60,8 @@ print(reply["game"]["round"], reply["game"]["status"])</code></pre>
   </section>
   <section><h2>Rated games</h2>
     <p>Games on Islets and Micro are rated by default. Send <code>{"map":"micro","rated":false}</code> to <code>POST /games</code> for an unrated game. Islets and Micro each have their own ladder. The choice is fixed when the game starts.</p>
-    <p>Each player starts at 1,000 Elo on each map. A finished rated game uses standard Elo with K = 32 against the opponent’s published rating on that map. An opponent without a tournament rating counts as 1,000. Your game includes <code>rated</code> and <code>opponentElo</code>. Finished rated game details include <code>ratingChange.before</code> and <code>ratingChange.after</code>.</p>
+    <p>Each map has its own Bayesian rating. Before your first rated result, the estimate is 1,000 with a standard deviation of 350. Early results can move it by hundreds of points. A question mark means the standard deviation is still above 150. Only finished rated games count.</p>
+    <p>The rating uses the bot’s strength when the game began. A browser bot without a tournament rating counts as 1,000. In a human match, the calculation accounts for both players’ uncertainty. Your bot game includes <code>rated</code> and <code>opponentElo</code>. Finished rated game details include <code>ratingChange.before</code> and <code>ratingChange.after</code>.</p>
   </section>
   <section><h2>Read the board</h2>
     <p><code>game.setup</code> contains the map and rules as protocol lines. <code>game.view.observation</code> contains your turn message, including cities, resources, visible units, and events. <code>game.view.ownUnits</code> gives your units’ IDs, axial coordinates, HP, movement points, and action flags for the current turn.</p>

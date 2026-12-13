@@ -129,8 +129,9 @@
         name.append(owner);
         name.title = "Uploaded by " + entry.owner + " on My bots, and rated as a guest in the arena";
       }
-      const elo = cell(String(rating), "rating");
-      if (entry.interval) elo.title = "95% interval: " + entry.interval.map(Math.round).join("-");
+      const elo = cell(String(rating) + (entry.provisional ? "?" : ""), "rating");
+      if (entry.interval) elo.title = (entry.provisional ? "Provisional · " : "") +
+        (account ? "90% credible interval " : "95% interval ") + entry.interval.map(Math.round).join("–");
       const share = entry.games ? entry.wins / entry.games : 0;
       const rate = document.createElement("span");
       rate.className = "rate";
@@ -158,7 +159,7 @@
 
   const botScale = board.anchor ? "Tournament Elo is anchored to " + botName(board.anchor.bot) + " at " +
     number.format(board.anchor.rating) + "." : "Tournament Elo is centered at 1,500.";
-  $("rating-note").textContent = "Accounts appear after their first rated result on this map. " + botScale +
+  $("rating-note").textContent = "Accounts appear after their first rated result. A question mark indicates a provisional rating. " + botScale +
     (micro ? "" : " Bots that players upload on My bots are rated against the tournament bots as guests, in a table of their own.");
   syncMapLink();
   showStandings();
