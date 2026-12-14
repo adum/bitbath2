@@ -131,6 +131,18 @@ def bot_name(model):
     return name[:32] or "bot"
 
 
+def run_name(name, model, hours):
+    """The name a run's bot plays under: the one it is given, or the model's
+    with the working time, as in gpt-6-astra-4h, or -30m and -1h30m where that
+    isn't whole hours. Runs of one model that had different times then don't
+    share a name, and a table of results shows how long each one had."""
+    if name:
+        return bot_name(name)
+    minutes = max(0, round(hours * 3600 / 60))
+    time = (f"{minutes // 60}h" if minutes >= 60 else "") + (f"{minutes % 60}m" if minutes % 60 or minutes < 60 else "")
+    return bot_name(model)[:31 - len(time)].rstrip("-") + "-" + time
+
+
 def progress_report(label, elapsed, left, events):
     """The lines shown every few minutes while a session runs: the time, what
     the model has done so far, and what it is doing and last said."""
@@ -374,8 +386,8 @@ def run(args):
     harness, access = credentials_for(Harness(args.harness, args.model, args.effort), args.auth_file, args.account)
     docker = Docker(args.image or tracks.image(track["name"]), cpus=args.cpus, memory=args.memory, gpu=args.gpu)
     image = docker.preflight(track["name"])
-    name = bot_name(args.name or args.model)
-    entry_id = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S-") + name
+    name = run_name(args.name, args.model, args.hours)
+    entry_id =dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S-") + name
     entry = ENTRIES / entry_id
     entry.mkdir(parents=True)
     record = {

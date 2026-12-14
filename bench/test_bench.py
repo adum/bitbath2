@@ -28,8 +28,8 @@ from bench.harnesses import (AGY_ACCOUNT_HOSTS, GOOGLE_TOKENS, Harness, activity
                              load_keys, usage_records)
 from bench.process import run_process, scrub
 from bench.run import (FIRST, FIX, STANDING, bot_name, check_command, contents_hash, credentials_for, duration,
-                       history, idle, practice_command, rebuild_command, signin_note, sitting_note, sitting_seconds,
-                       status, summary, task)
+                       history, idle, practice_command, rebuild_command, run_name, signin_note, sitting_note,
+                       sitting_seconds, status, summary, task)
 from bench.sandbox import BenchmarkError, Docker, archive_of, check_archive, extract_archive
 
 # Each track's practice bots, which are in its kit, and the reference bots it holds back.
@@ -1046,6 +1046,44 @@ class Run(unittest.TestCase):
         self.assertEqual(duration(4 * 3600), "4 hours")
         self.assertEqual(duration(3660), "1 hour 1 minute")
         self.assertEqual(duration(20), "0 minutes")
+
+    def test_a_run_is_named_for_its_model_and_its_time(self):
+        self.assertEqual(run_name(None, "openrouter/deepseek/deepseek-v4.1-flash", 8), "deepseek-v4-1-flash-8h")
+        times = [run_name(None, "m", hours) for hours in (1, 4.0, 12, 0.5, 1.5, 0.1, 0)]
+        self.assertEqual(times, ["m-1h", "m-4h", "m-12h", "m-30m", "m-1h30m", "m-6m", "m-0m"])
+        # A long model id gives way to the time, and a cut at a hyphen doesn't leave two of them.
+        long = [run_name(None, "x" * 80, 4), run_name(None, "x" * 25 + "-abcdefgh", 1.5)]
+        self.assertEqual(long, ["x" * 29 + "-4h", "x" * 25 + "-1h30m"])
+        # A name that is given is the bot's name, without the time.
+        self.assertEqual((run_name("mine", "m", 4), run_name("my.bot", "m", 4)), ("mine", "my-bot"))
+        for name in times + long:
+            self.assertEqual(bot_name(name), name)  # the arena takes each as it is
+
+        # `run` hands the name on: it is in the entry's id, its record and its volume.
+        runs, records = sys.modules["bench.run"], []
+        image = {"id": "sha256:1", "kit_commit": "c" * 40, "kit_sha256": "k", "track": "islets"}
+
+        def started(*options):
+            command = ["benchmark.py", "run", "--track", "islets", "--harness", "codex", "--model", "gpt-6.3-astra"]
+            with mock.patch.object(sys, "argv", command + list(options)), contextlib.redirect_stdout(io.StringIO()):
+                cli.main()
+            return records[-1]
+
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(runs, "ENTRIES", Path(directory)), \
+                mock.patch.object(runs, "credentials_for", side_effect=lambda harness, *rest: (harness, ({}, None, ()))), \
+                mock.patch.object(runs, "sit", side_effect=lambda entry, record, *rest, **more: records.append(record)), \
+                mock.patch.object(sandbox.shutil, "which", return_value="docker"), \
+                mock.patch.object(Docker, "preflight", return_value=image):
+            record = started()
+            self.assertEqual((record["name"], record["conditions"]["hours"]), ("gpt-6-3-astra-4h", 4))
+            self.assertRegex(record["id"], r"^\d{8}-\d{6}-gpt-6-3-astra-4h$")
+            self.assertEqual(record["volume"], "bitbath-" + record["id"])
+            saved = json.loads((Path(directory) / record["id"] / "entry.json").read_text(encoding="utf-8"))
+            self.assertEqual((saved["id"], saved["name"]), (record["id"], "gpt-6-3-astra-4h"))
+            self.assertEqual(started("--hours", "8")["name"], "gpt-6-3-astra-8h")
+            self.assertEqual(started("--hours", "0.5")["name"], "gpt-6-3-astra-30m")
+            self.assertEqual(started("--hours", "8", "--name", "astra.mine")["name"], "astra-mine")
 
     def test_prompts_fill_in(self):
         fields = dict(hours="4 hours", remaining="1 hour", deadline="12:00", session=2, cpus=16, history=FIRST,

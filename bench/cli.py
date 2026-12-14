@@ -149,7 +149,8 @@ def main():
     p.add_argument("--harness", required=True, choices=HARNESSES, help="the coding agent the model works through")
     p.add_argument("--model", required=True, help="the model's exact id; for opencode, provider/model; for agy, a slug such as gemini-4-carbon-high")
     p.add_argument("--effort", help="the model's reasoning effort, if the harness takes one")
-    p.add_argument("--name", help="the bot's name in the tournament (default: from the model id)")
+    p.add_argument("--name", help="the bot's name in the tournament (default: the model id with the working time, "
+                                  "as in gpt-6-astra-4h)")
     p.add_argument("--hours", type=float, default=4, help="working time for the model (default: 4)")
     p.add_argument("--at-a-time", type=float, metavar="HOURS",
                    help="pause the entry after this much of the working time; `resume` goes on with it "
