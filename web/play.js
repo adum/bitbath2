@@ -216,7 +216,7 @@
   /** How long the light on where a picked unit can go takes to open out from it, in ms. */
   const SPOT_MS = 200;
 
-  /* global BitbathAutopilot */
+  /* global BitbathAutopilot, BitbathRoutes */
   /** The autopilot, which can play the human's side (autopilot.js). */
   const Pilot = BitbathAutopilot;
 
@@ -314,7 +314,13 @@
       /** The hit points of the human's units as the opponent's turn began, by id. @type {Map<number, number>} */ this.hps = new Map();
       /** @type {any} */ this.world = null;
       /** The human's view of the state shown, and the helpers on it. @type {any} */ this.kit = null;
-      /** The hex picked, and the unit picked on it, if any. @type {{hex: number[], unit: number | null} | null} */ this.sel = null;
+      /** The first unit anchors the selection when several are picked.
+       * @type {{hex: number[], unit: number | null, group?: number[]} | null} */ this.sel = null;
+      /** Destinations, never blind orders for later turns. @type {Map<number, {to: number[], after: number}>} */
+      this.routes = new Map();
+      /** Shortest paths for the current view only. @type {any} */ this.paths = null;
+      /** A group order is in progress. */ this.marching = false;
+      this.stopOrders = false;
       /** Where the picked unit can move, by hex index: see Kit.reachable. @type {Map<number, string>} */ this.reach = new Map();
       /** The enemy units the picked unit can attack. @type {any[]} */ this.targets = [];
       /** The enemy units it can attack this turn after a move, each with the hex to attack from. @type {{t: any, from: number[]}[]} */ this.chase = [];
@@ -623,12 +629,37 @@
     // The human's orders.
 
     myTurn() {
-      return !this.busy && !this.over && !this.closed && !this.piloting;
+      return !this.busy && !this.over && !this.closed && !this.piloting && !this.marching;
     }
 
     /** The unit picked, if it is still there. */
     unit() {
       return (this.sel && this.sel.unit !== null && this.kit && this.kit.view.units.get(this.sel.unit)) || null;
+    }
+
+    selectedIds() {
+      return this.sel?.group || (this.sel?.unit != null ? [this.sel.unit] : []);
+    }
+
+    /** Box selection picks visible pieces, so a ship's passengers stay aboard.
+     * @param {number} left @param {number} top @param {number} right @param {number} bottom */
+    unitsInBox(left, top, right, bottom) {
+      const inside = ([x, y]) => x >= left && x <= right && y >= top && y <= bottom;
+      const ids = [];
+      for (const u of this.kit.view.myUnits()) {
+        if (u.carrier) continue;
+        const at = v.unitPos.get(u.id);
+        if ((at && inside(at)) || inside(V.center(...u.hex))) ids.push(u.id);
+      }
+      return ids;
+    }
+
+    /** @param {number[]} ids @param {boolean} [add] */
+    selectGroup(ids, add = false) {
+      if (!this.kit || this.marching || this.piloting) return;
+      const group = [...new Set(add ? this.selectedIds().concat(ids) : ids)];
+      const first = this.kit.view.units.get(group[0]);
+      this.select(first ? { hex: first.hex, unit: first.id, group: group.length > 1 ? group : undefined } : null);
     }
 
     /**
@@ -695,8 +726,10 @@
       }
     }
 
-    /** @param {{hex: number[], unit: number | null} | null} sel */
+    /** @param {{hex: number[], unit: number | null, group?: number[]} | null} sel */
     select(sel) {
+      if (this.marching) return;
+      if (sel && !this.piloting) this.plan = null;
       this.picking = null;
       this.marking = "";
       $("inspector").scrollTop = 0;
@@ -805,16 +838,36 @@
      * A mouse click either selects or gives an order. A tap can do both:
      * it gives an available order unless there's a friendly unit to select.
      * @param {number[] | null} hex @param {number} x @param {number} y where on the board
-     * @param {"select" | "order" | "tap"} input
+     * @param {"select" | "order" | "tap" | "toggle"} input
      */
     click(hex, x, y, input) {
-      if (menuWasOpen || !this.kit) return;
+      if (menuWasOpen || !this.kit || this.marching) return;
       if (input === "order" && (this.picking || this.marking)) return this.stopPointing();
       if (this.picking) return this.pickAt(hex);
       if (this.marking) return this.markAt(hex);
+      if (input === "toggle" && hex) {
+        const ids = this.selectedIds();
+        const units = this.kit.view.unitsAt(hex).filter(u => u.owner === this.human && !u.carrier);
+        const dist = u => {
+          const p = v.unitPos.get(u.id) || V.center(...hex);
+          return Math.hypot(p[0] - x, p[1] - y);
+        };
+        const [u] = units.sort((a, b) => dist(a) - dist(b));
+        if (u) return this.selectGroup(ids.includes(u.id) ? ids.filter(id => id !== u.id) : ids.concat(u.id));
+      }
       if (input !== "order" && input !== "tap") return this.selectHex(hex);
       const unit = this.unit();
       if (unit && hex && this.myTurn()) {
+        if (input === "tap" && this.kit.view.friendsAt(hex)) return this.selectHex(hex);
+        if (this.sel?.group && this.kit.view.enemyAt(hex)) {
+          const targets = this.groupTargets(hex);
+          const attack = t => this.issue(this.selectedIds().map(id => ({ id, target: t.id })));
+          if (targets.length === 1) return attack(targets[0]);
+          if (targets.length > 1) return openMenu(x, y, targets.map(t => ({
+            label: "Attack " + this.unitName(t.id) + " · " + t.hp + " HP", run: () => attack(t),
+          })));
+          return;
+        }
         const targets = this.targets.filter((t) => t.q === hex[0] && t.r === hex[1]);
         if (targets.length === 1) return this.order("A " + unit.id + " " + targets[0].id);
         if (targets.length > 1) {
@@ -827,9 +880,154 @@
           return openMenu(x, y, chase.map((p) => ({ label: "Move and attack the " + this.kit.unitType(p.t).name + " · " + p.t.hp + " hp" + this.cargoNote(p.t), run: () => this.advance(unit, p) })));
         }
         const dirs = this.reach.get(this.world.index(hex));
-        if (dirs !== undefined && (input === "order" || !this.kit.view.friendsAt(hex))) return this.order("M " + unit.id + " " + dirs);
+        if (!this.sel?.group && dirs !== undefined) return this.order("M " + unit.id + " " + dirs);
+        const moves = this.moveOptions(hex);
+        // A member already at the rendezvous should not leave it later
+        // under an old order when the rest of the group starts moving.
+        if (this.sel?.group && moves.length) {
+          for (const id of this.sel.group) {
+            if (this.routes.has(id) && !Kit.distance(this.kit.view.units.get(id).hex, hex)) moves.push({ id, to: hex });
+          }
+        }
+        if (moves.length) return this.issue(moves, this.selectedIds().length - moves.length);
+        if (input === "order" && !this.kit.view.enemyAt(hex)) {
+          this.problem = "No available route to that hex.";
+          this.render();
+        }
       }
       if (input === "tap") this.selectHex(hex);
+    }
+
+    /** @param {number[]} hex */
+    groupTargets(hex) {
+      const targets = new Set([...this.targets, ...this.chase.map(p => p.t)]);
+      return [...targets].filter(t => t.q === hex[0] && t.r === hex[1]);
+    }
+
+    /** @param {number[]} hex */
+    moveOptions(hex) {
+      const units = this.selectedIds().map(id => this.kit.view.units.get(id));
+      return this.paths.group(units, hex, this.routes);
+    }
+
+    /** @param {number[]} ids */
+    cancelRoutes(ids) {
+      if (this.marching) return;
+      for (const id of ids) if (this.routes.delete(id)) this.handled.add(id);
+      this.plan = null;
+      this.problem = "";
+      this.saveTasks();
+      this.update();
+      V.refreshHover();
+      V.draw();
+    }
+
+    /** The player can review or change a standing order before ending the turn.
+     * @param {number[]} [ids] */
+    async continueRoutes(ids = [...this.routes.keys()]) {
+      const orders = [];
+      for (const id of ids) {
+        const r = this.routes.get(id);
+        if (r && r.after < v.state.round) orders.push({ id, to: r.to });
+      }
+      return orders.length ? this.issue(orders) : true;
+    }
+
+    /**
+     * Commit one legal leg per unit. Read the referee's new position between
+     * orders: another piece may have filled a stack, revealed an enemy, or
+     * finished off the target. Only destinations survive into later turns.
+     * @param {{id:number, to?:number[], target?:number}[]} orders
+     * @param {number} [skipped]
+     */
+    async issue(orders, skipped = 0) {
+      if (!this.myTurn() || !orders.length) return false;
+      closeMenu();
+      this.plan = null;
+      this.marching = true;
+      this.stopOrders = false;
+      this.problem = "";
+      this.render();
+      const round = v.state.round;
+      let sound = "";
+      let ok = true;
+      let blocked = "";
+      const latest = () => new Kit.Kit(this.world, Kit.View.fromState(this.world, this.board(), this.human));
+      const send = async (line) => {
+        const reply = await this.give(line);
+        if (this.closed || this.over || !reply) return false;
+        const last = reply.at(-1) || "";
+        if (!last.startsWith("OK")) {
+          this.problem = last.startsWith("PART") ? "A hidden enemy interrupted the route. Review your orders." : "Order stopped. " + last;
+          return false;
+        }
+        sound = line[0] === "A" ? soundOf("A", last.split(/\s+/)) : sound || "move";
+        return true;
+      };
+      try {
+        for (const [index, { id, to, target }] of orders.entries()) {
+          if (this.closed || this.over || this.stopOrders) { ok = false; break; }
+          const kit = index ? latest() : this.kit;
+          const unit = kit.view.units.get(id);
+          if (unit?.owner !== this.human) continue;
+          let dirs = "";
+          let later = false;
+          if (to) {
+            if (this.world.index(unit.hex) === this.world.index(to)) {
+              this.routes.delete(id);
+              this.handled.add(id);
+              continue;
+            }
+            const path = (index ? new BitbathRoutes.Planner(kit) : this.paths).path(unit, to);
+            if (!path) {
+              this.routes.delete(id);
+              blocked = this.unitName(id) + " can’t reach (" + to.join(", ") + "). Its route was cancelled.";
+              ok = false;
+              continue;
+            }
+            if (path.legs[0].turn === 0) dirs = path.legs[0].dirs;
+            later = path.turns > 1;
+          } else if (target) {
+            const enemy = kit.view.units.get(target);
+            if (!enemy || enemy.owner === this.human || enemy.carrier) break;
+            if (!kit.canAttack(unit) || !this.world.damage[unit.type]?.[enemy.type]) continue;
+            const reach = kit.reachable(unit);
+            const plan = this.attackFrom(unit, enemy, kit, reach);
+            if (plan.when === "later") continue;
+            if (plan.from) dirs = reach.get(this.world.index(plan.from));
+          }
+          this.handled.add(id);
+          this.routes.delete(id);
+          if (dirs && !(await send("M " + id + " " + dirs))) { ok = false; break; }
+          if (later && to) this.routes.set(id, { to, after: round });
+          if (target && !this.stopOrders) {
+            if (dirs) {
+              const now = latest();
+              const moved = now.view.units.get(id);
+              if (!moved || !now.canAttack(moved) || !now.targetsInRange(moved).some(t => t.id === target)) continue;
+            }
+            if (!(await send("A " + id + " " + target))) { ok = false; break; }
+          }
+          // Let Escape and the stop button interrupt a long batch.
+          if (index + 1 < orders.length) await sleep(40);
+        }
+      } finally {
+        this.marching = false;
+        this.saveTasks();
+        if (!this.closed && !this.over) {
+          if (this.stopOrders) this.problem = "Stopped. Orders already given still stand.";
+          else if (blocked && !this.problem) this.problem = blocked;
+          else if (skipped && !this.problem) this.problem = "No new orders for " + skipped + (skipped === 1 ? " unit." : " units.");
+          if (sound) BitbathSounds.play(sound);
+          if (v.pos !== v.steps) V.animateTo(v.steps, V.STEP_MS, true);
+          else {
+            this.update();
+            V.refreshHover();
+            V.draw();
+          }
+        }
+      }
+      return ok && !this.stopOrders && !this.closed && !this.over;
     }
 
     /** Inspect the hex or pick a friendly unit on it. @param {number[] | null} hex */
@@ -854,8 +1052,14 @@
       const key = e.key.length === 1 ? e.key.toUpperCase() : e.key;
       const city = this.sel && this.kit ? this.kit.view.cityAt(this.sel.hex) : null;
       const unit = this.unit();
-      if (key === "Escape" && (this.picking || this.marking)) this.stopPointing();
+      if (key === "Escape" && !$("menu").hidden) closeMenu();
+      else if (this.marching) {
+        if (key === "Escape") this.stopOrders = true;
+        else return;
+      }
+      else if (key === "Escape" && (this.picking || this.marking)) this.stopPointing();
       else if (this.picking) return;
+      else if (key === "Backspace" && this.selectedIds().some(id => this.routes.has(id))) this.cancelRoutes(this.selectedIds());
       else if (key === "E" || key === "Enter") this.requestEnd();
       else if (key === "N" || key === "Tab") this.nextUnit();
       else if (key === "H") this.suggest();
@@ -863,6 +1067,7 @@
       else if (key === " " && this.auto) this.toggleAuto();
       else if (key === "Escape" && this.plan && !this.piloting) this.dismiss();
       else if (key === "Escape") this.select(null);
+      else if (this.sel?.group) return;
       else if (key === "C" && unit && this.kit.canCapture(unit)) this.capture();
       else if (key === "L" && unit && this.kit.loadable(unit)) this.carry("L", amountAsked());
       else if (key === "U" && unit && this.kit.unloadable(unit)) this.carry("U", amountAsked());
@@ -892,7 +1097,9 @@
      */
     planFor(mode, report, paused = this.handled) {
       const view = Kit.View.fromState(this.world, this.board(), this.human);
-      const planned = Pilot.plan(this.world, view, this.balked, { mode, assignments: this.tasks.assignments, markers: this.tasks.markers, paused });
+      const skip = new Set(this.balked);
+      for (const id of this.routes.keys()) skip.add("U" + id);
+      const planned = Pilot.plan(this.world, view, skip, { mode, assignments: this.tasks.assignments, markers: this.tasks.markers, paused });
       if (report) {
         for (const [id, text] of planned.status) this.taskStatus.set(id, text);
         for (const [id, why] of planned.handBack) {
@@ -945,18 +1152,22 @@
 
     /** Whether a unit is left to its task this turn: it has one, the task hasn't handed it back, and the human hasn't given it orders. @param {number} id */
     onTask(id) {
-      return !!this.tasks.assignments[id] && !this.handedBack.has(id) && !this.handled.has(id);
+      return !!this.tasks.assignments[id] && !this.routes.has(id) && !this.handedBack.has(id) && !this.handled.has(id);
     }
 
     /** The units whose tasks are still to have their go this turn: not those the human has given orders to. */
     dueTasks() {
-      return Object.keys(this.tasks.assignments).map(Number).filter((id) => !this.tasksDone.has(id) && !this.handled.has(id));
+      return Object.keys(this.tasks.assignments).map(Number).filter((id) => !this.routes.has(id) && !this.tasksDone.has(id) && !this.handled.has(id));
     }
 
     /** An order of the human's own: a unit with a task is the human's for the rest of the turn. @param {string} line */
     handle(line) {
       const subject = Pilot.subject(line);
-      if (subject[0] === "U") this.handled.add(Number(subject.slice(1)));
+      if (subject[0] === "U") {
+        const id = Number(subject.slice(1));
+        this.handled.add(id);
+        if (this.routes.delete(id)) this.saveTasks();
+      }
     }
 
     /** Where this game's tasks are kept in this browser, once the game has an id. */
@@ -975,18 +1186,27 @@
       } catch (e) {
         // Nothing kept, or nothing readable.
       }
-      if (saved && saved.assignments && Array.isArray(saved.markers)) this.tasks = { assignments: saved.assignments, markers: saved.markers, next: saved.next || 1 };
-      else this.saveTasks();
+      if (saved && saved.assignments && Array.isArray(saved.markers)) {
+        this.tasks = { assignments: saved.assignments, markers: saved.markers, next: saved.next || 1 };
+        if (saved.seat === this.human && Array.isArray(saved.routes)) {
+          for (const r of saved.routes) {
+            if (Number.isInteger(r?.id) && Number.isInteger(r.after) && Array.isArray(r.to) &&
+                r.to.length === 2 && r.to.every(Number.isInteger) && this.world.index(r.to) >= 0)
+              this.routes.set(r.id, { to: r.to, after: r.after });
+          }
+        }
+      } else this.saveTasks();
     }
 
     /** Keeps this game's tasks and markers in this browser. */
     saveTasks() {
       const key = this.tasksKey();
       if (!key) return;
-      const none = !this.hasTasks() && !this.tasks.markers.length;
+      const none = !this.hasTasks() && !this.tasks.markers.length && !this.routes.size;
       try {
         if (none) localStorage.removeItem(key);
-        else localStorage.setItem(key, JSON.stringify(this.tasks));
+        else localStorage.setItem(key, JSON.stringify({ ...this.tasks, seat: this.human,
+          routes: Array.from(this.routes, ([id, route]) => ({ id, ...route })) }));
       } catch (e) {
         // A browser that keeps nothing: they last as long as the page.
       }
@@ -1045,6 +1265,7 @@
     async finishTurn() {
       if (!this.myTurn()) return;
       this.marking = "";
+      if (!(await this.continueRoutes()) || !this.myTurn()) return;
       const due = this.dueTasks();
       if (due.length) {
         const how = await this.runTasks();
@@ -1060,6 +1281,7 @@
 
     /** What a unit's task is doing, or will do, in words. @param {number} id */
     taskWords(id) {
+      if (this.routes.has(id)) return "Task paused until the route ends.";
       const why = this.handedBack.get(id);
       if (why) return "Handed back to you: " + why;
       if (this.handled.has(id)) return "Manual orders given. Resumes next turn.";
@@ -1072,8 +1294,10 @@
     /** Save both endpoints at once. Cancelling an edit leaves the active task intact.
      * @param {number} id @param {string} task @param {Record<string, any>} slots */
     assign(id, task, slots) {
-      if (task) this.tasks.assignments[id] = { task, slots };
-      else delete this.tasks.assignments[id];
+      if (task) {
+        this.routes.delete(id);
+        this.tasks.assignments[id] = { task, slots };
+      } else delete this.tasks.assignments[id];
       this.handedBack.delete(id);
       this.taskStatus.delete(id);
       this.problem = "";
@@ -1520,6 +1744,12 @@
      */
     async autoTurn() {
       if (!this.myTurn() || !this.auto) return;
+      if (!(await this.continueRoutes())) {
+        this.auto = "";
+        if (!this.closed) this.render();
+        return;
+      }
+      if (!this.auto || !this.myTurn()) return;
       for (let again = 0; again < PILOT_PLANS; again++) {
         for (const id of this.dueTasks()) this.tasksDone.add(id);
         const steps = this.planFor("all", true).steps;
@@ -1851,6 +2081,7 @@
       closeMenu();
       $("forecast").hidden = true;
       $("unit-ring").hidden = true;
+      $("unit-ring-layer").replaceChildren($("unit-ring"));
       if (current === this) { current = null; $("rating-result").textContent = ""; }
     }
 
@@ -1860,19 +2091,39 @@
       if (!this.over) {
         const kit = (this.kit = new Kit.Kit(this.world, Kit.View.fromState(this.world, v.state, this.human)));
         this.zoc = kit.zocHexes();
-        const unit = this.unit();
-        // The selection follows its unit, and lets go of one that died.
-        if (this.sel && this.sel.unit !== null) this.sel = unit ? { hex: unit.hex, unit: unit.id } : null;
+        this.paths = new BitbathRoutes.Planner(kit, this.zoc);
         const mine = this.myTurn() && v.state.player === this.human;
-        this.reach = unit && mine ? kit.reachable(unit, this.zoc) : new Map();
-        this.targets = unit && mine && kit.canAttack(unit) ? kit.targetsInRange(unit) : [];
-        // The enemies out of range that it can still attack this turn, by moving first.
+        if (mine) {
+          let changed = false;
+          for (const [id, route] of this.routes) {
+            const u = kit.view.units.get(id);
+            if (u?.owner === this.human && this.world.index(u.hex) !== this.world.index(route.to)) continue;
+            this.routes.delete(id);
+            changed = true;
+          }
+          if (changed) this.saveTasks();
+        }
+        const ids = this.selectedIds().filter(id => kit.view.units.get(id)?.owner === this.human);
+        if (this.sel?.unit != null) this.sel = ids.length ? {
+          hex: kit.view.units.get(ids[0]).hex, unit: ids[0], group: ids.length > 1 ? ids : undefined,
+        } : null;
+        const unit = this.unit();
+        // The outline is the union. Actual moves, ranges and costs are per unit.
+        this.reach = new Map();
+        this.targets = [];
         this.chase = [];
-        if (unit && mine && !unit.carrier && this.reach.size) {
-          const hurts = this.world.damage[unit.type] || {};
+        if (mine) for (const id of ids) {
+          const u = kit.view.units.get(id);
+          const reach = kit.reachable(u, this.zoc);
+          for (const [i, dirs] of reach) this.reach.set(i, dirs);
+          if (!kit.canAttack(u)) continue;
+          const targets = kit.targetsInRange(u);
+          this.targets.push(...targets);
+          if (!reach.size) continue;
+          const hurts = this.world.damage[u.type] || {};
           for (const t of kit.view.enemyUnits()) {
-            if (t.carrier || !(hurts[t.type] > 0) || this.targets.includes(t)) continue;
-            const plan = this.attackFrom(unit, t);
+            if (t.carrier || !(hurts[t.type] > 0) || targets.includes(t)) continue;
+            const plan = this.attackFrom(u, t, kit, reach);
             if (plan.when === "move" && plan.from) this.chase.push({ t, from: plan.from });
           }
         }
@@ -1882,7 +2133,7 @@
           this.spot = { key, t0: performance.now() };
           if (key) this.openSpot();
         }
-        this.ready = mine ? kit.view.myUnits().filter((/** @type {any} */ u) => this.canDo(u) && !this.onTask(u.id)).map((/** @type {any} */ u) => u.id).sort((/** @type {number} */ a, /** @type {number} */ b) => a - b) : [];
+        this.ready = mine ? kit.view.myUnits().filter((/** @type {any} */ u) => !this.routes.has(u.id) && !this.onTask(u.id) && this.canDo(u)).map((/** @type {any} */ u) => u.id).sort((/** @type {number} */ a, /** @type {number} */ b) => a - b) : [];
       }
       this.render();
     }
@@ -1902,7 +2153,34 @@
       if (!unit || !this.myTurn() || this.picking || this.marking) return [];
       const i = this.world.index([q, r]);
       const dirs = this.reach.get(i);
-      if (dirs === undefined) return [];
+      const group = this.sel?.group;
+      if (this.kit.view.enemyAt([q, r])) {
+        if (!group) return [];
+        const targets = this.groupTargets([q, r]);
+        if (!targets.length) return ["No one can attack here this turn."];
+        if (targets.length > 1) return ["Right-click to choose a target."];
+        const n = this.targets.filter(t => t === targets[0]).length + this.chase.filter(p => p.t === targets[0]).length;
+        return ["Right-click to attack.", n + " of " + group.length + " can attack this turn."];
+      }
+      if (group || dirs === undefined) {
+        const moves = this.moveOptions([q, r]);
+        if (!moves.length) return [];
+        const rounds = moves.map(m => v.state.round + m.path.turns - 1);
+        const first = Math.min(...rounds), last = Math.max(...rounds);
+        const when = first !== last ? "Arrivals in rounds " + first + "–" + last :
+          last > v.state.round ? "Arrival in round " + last : "This turn";
+        const count = group ? moves.length + " of " + group.length + " units" : moves[0].path.cost + " MP";
+        const spread = moves.some(m => this.world.index(m.to) !== i);
+        const board = moves.every(m => !this.kit.unitType(this.kit.view.units.get(m.id)).naval && !this.world.passable(m.to));
+        const action = board ? "Right-click to board the transport." :
+          spread ? "Right-click to move here and nearby." : "Right-click to move here.";
+        const lines = [action, count + " · " + when];
+        if (last > v.state.round) {
+          const now = moves.some(m => m.path.legs[0].turn === 0);
+          lines.push((now ? "Purple" : "Starts next turn. Purple") + " shows future moves.");
+        }
+        return lines;
+      }
       if (unit.carrier) return ["Right-click to land here.", "Landing ends movement. You keep your action."];
       const type = this.kit.unitType(unit);
       // A hex the unit couldn't otherwise enter is a transport to board, for 1 MP.
@@ -1922,18 +2200,17 @@
      * undefined for "now", and for an enemy with no free hex in range.
      * @param {any} unit @param {any} target @returns {{when: string, from: number[] | undefined}}
      */
-    attackFrom(unit, target) {
-      const kit = this.kit;
+    attackFrom(unit, target, kit = this.kit, reach = this.reach) {
       const type = kit.unitType(unit);
-      if (this.targets.includes(target)) return { when: "now", from: undefined };
       const inRange = (/** @type {number[]} */ h) => {
         const d = Kit.distance(h, target.hex);
         return type.range_min <= d && d <= type.range_max;
       };
+      if (kit.canAttack(unit) && inRange(unit.hex)) return { when: "now", from: undefined };
       /** @type {number[][]} */
       let spots = [];
       if (kit.canAttack(unit) && !type.no_move_attack) {
-        for (const i of this.reach.keys()) if (inRange(this.world.hex(i))) spots.push(this.world.hex(i));
+        for (const i of reach.keys()) if (this.world.cost(this.world.hex(i), type.naval) && inRange(this.world.hex(i))) spots.push(this.world.hex(i));
       }
       const when = spots.length ? "move" : "later";
       if (!spots.length) {
@@ -1965,7 +2242,7 @@
       const card = $("forecast");
       const unit = this.unit();
       const hex = v.hover;
-      const can = unit && hex && this.myTurn() && !this.picking && !this.marking && v.state.player === this.human && !v.anim && $("menu").hidden;
+      const can = unit && hex && this.myTurn() && !this.sel?.group && !this.picking && !this.marking && v.state.player === this.human && !v.anim && $("menu").hidden;
       // Not the units aboard a transport, which can't be attacked, nor the
       // ones this unit can't hurt, nor anything for a unit that is aboard.
       const hurts = can && !unit.carrier ? this.world.damage[unit.type] || {} : {};
@@ -2073,7 +2350,8 @@
       const s = v.geo.size;
       const world = this.world;
       /** The hexes inside the line. */
-      const area = new Set(this.reach.keys()).add(world.index(unit.hex));
+      const area = new Set(this.reach.keys());
+      for (const id of this.selectedIds()) area.add(world.index(this.kit.view.units.get(id).hex));
       /** The hexes left in the light. */
       const lit = new Set(area);
       for (const t of this.targets) lit.add(world.index(t.hex));
@@ -2158,12 +2436,16 @@
     /** Under the units: where the picked unit can go, and the way to the hex under the pointer. @param {CanvasRenderingContext2D} ctx */
     drawUnder(ctx) {
       const unit = this.unit();
-      if (this.over || !unit || !this.myTurn()) return;
+      if (this.over || !this.myTurn() || !this.kit) return;
       const s = v.geo.size;
-      if (this.reach.size) this.drawReach(ctx, unit);
+      if (unit && this.reach.size) this.drawReach(ctx, unit);
+      const hover = unit && !this.picking && !this.marking ? v.hover : null;
+      const direct = hover && !this.sel?.group && this.reach.has(this.world.index(hover));
+      const preview = hover && !direct && !this.kit.view.enemyAt(hover) ? this.moveOptions(hover) : [];
+      this.drawRoutes(ctx, preview, !!direct);
+      if (!hover || this.sel?.group) return;
       ctx.save();
       // The way to the hex under the pointer, or to where the unit would attack the enemy there from.
-      const hover = v.hover;
       const plan = hover ? this.chase.find((p) => p.t.q === hover[0] && p.t.r === hover[1]) : undefined;
       const dirs = hover ? this.reach.get(this.world.index(plan ? plan.from : hover)) : undefined;
       if (dirs !== undefined) {
@@ -2177,6 +2459,81 @@
         ctx.setLineDash([s * 0.22, s * 0.24]);
         V.arrow(ctx, V.centers(Kit.walk(unit.hex, dirs)));
         ctx.setLineDash([]);
+      }
+      ctx.restore();
+    }
+
+    /** @param {number} id */
+    routePath(id) {
+      const order = this.routes.get(id);
+      const u = this.kit.view.units.get(id);
+      return order && u ? this.paths.path(u, order.to, order.after >= v.state.round) : null;
+    }
+
+    /** Pending orders stay visible after deselecting. A preview temporarily
+     * replaces the selected paths. Shared legs need just one arrow.
+     * @param {CanvasRenderingContext2D} ctx @param {any[]} preview @param {boolean} direct */
+    drawRoutes(ctx, preview, direct) {
+      if (!this.routes.size && !preview.length) return;
+      const s = v.geo.size;
+      const selected = new Set(this.selectedIds());
+      const lines = new Map();
+      const points = new Map();
+      const trace = (path, queued, focus) => {
+        if (!path) return;
+        for (const leg of path.legs) {
+          const future = queued || leg.turn > 0;
+          const key = future + ":" + leg.hexes.join(" ");
+          if (!lines.get(key)?.focus) lines.set(key, { leg, future, focus });
+          const end = leg.hexes.at(-1);
+          if (focus && future && leg.turn && s >= 15 && !this.kit.view.unitsAt(end).length) {
+            const i = this.world.index(end);
+            points.set(i, Math.max(leg.turn, points.get(i) || 0));
+          }
+        }
+      };
+      for (const id of this.routes.keys()) {
+        if (selected.has(id) && (direct || preview.some(m => m.id === id))) continue;
+        trace(this.routePath(id), true, selected.has(id));
+      }
+      for (const m of preview) trace(m.path, false, true);
+      ctx.save();
+      ctx.lineCap = ctx.lineJoin = "round";
+      ctx.setLineDash([s * 0.24, s * 0.21]);
+      for (const { leg, future, focus } of lines.values()) {
+        const pts = V.centers(leg.hexes);
+        ctx.globalAlpha = focus || !selected.size ? 0.98 : 0.48;
+        ctx.fillStyle = ctx.strokeStyle = future ? "#392249" : V.cssVar("--panel");
+        ctx.lineWidth = Math.max(3, s * 0.18);
+        V.arrow(ctx, pts, s * 0.47);
+        ctx.fillStyle = ctx.strokeStyle = future ? PILOT_COLOR : V.cssVar("--text");
+        ctx.lineWidth = Math.max(1.8, s * 0.095);
+        V.arrow(ctx, pts, s * 0.38);
+      }
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+      const size = Math.max(10, Math.min(13, s * 0.44));
+      ctx.font = "600 " + size + "px system-ui";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (const [i, turn] of points) {
+        const hex = this.world.hex(i);
+        let [x, y] = V.center(...hex);
+        if (this.kit.view.cityAt(hex) || this.kit.view.siteAt(hex)) {
+          x += s * 0.52;
+          y -= s * 0.47;
+        }
+        const label = "+" + turn;
+        const r = Math.max(size * 0.84, ctx.measureText(label).width / 2 + 2);
+        ctx.fillStyle = "#692492";
+        ctx.strokeStyle = "#efceff";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "white";
+        ctx.fillText(label, x, y);
       }
       ctx.restore();
     }
@@ -2258,25 +2615,35 @@
       this.drawTasks(ctx);
       this.drawPlan(ctx);
       // A unit aboard isn't drawn: the ring goes on its transport.
-      const ring = $("unit-ring");
-      const unit = this.unit();
-      const at = unit ? v.unitPos.get(unit.carrier || unit.id) : null;
-      ring.hidden = this.over || !at;
+      const layer = $("unit-ring-layer");
+      const shown = new Set();
+      if (!this.over) for (const id of this.selectedIds()) {
+        const u = this.kit.view.units.get(id);
+        if (u) shown.add(u.carrier || id);
+      }
+      while (layer.children.length > Math.max(1, shown.size)) layer.lastElementChild.remove();
+      $("unit-ring").hidden = !shown.size;
       if (this.over || !this.sel) return;
       const s = v.geo.size;
       ctx.save();
-      if (at) {
+      let index = 0;
+      for (const id of shown) {
+        if (index === layer.children.length) layer.append(el("div", ""));
+        const ring = layer.children[index++];
+        const at = v.unitPos.get(id);
+        ring.hidden = !at;
+        if (!at) continue;
         // Size the ring to the token, which is smaller in a stack. Leave
         // half a stroke of space between the token and the border.
         const [x, y, radius] = at;
         const width = Math.max(2, radius * 0.2);
-        const shown = unit.carrier ? this.kit.view.units.get(unit.carrier) : unit;
-        ring.classList.toggle("naval", !!shown && this.kit.unitType(shown).naval);
+        ring.classList.toggle("naval", this.kit.unitType(this.kit.view.units.get(id)).naval);
         ring.style.left = x + "px";
         ring.style.top = y + "px";
         ring.style.width = 2 * radius + 3 * width + "px";
         ring.style.borderWidth = width + "px";
-      } else {
+      }
+      if (!shown.size) {
         const [x, y] = V.center(this.sel.hex[0], this.sel.hex[1]);
         ctx.strokeStyle = V.cssVar("--text");
         ctx.lineWidth = Math.max(2, s * 0.1);
@@ -2346,6 +2713,7 @@
       $("map-info").textContent = this.mapName + " · " + this.world.width + " × " + this.world.height + " · " + v.replay.header.map;
       let status = this.botName + " is moving…";
       if (this.over && result) status = !result.winner ? "Draw" : (result.winner === this.human ? "You won by " : "You lost by ") + result.reason;
+      else if (this.marching) status = "Giving orders…";
       else if (this.piloting) status = this.auto ? "Autopilot playing" : "Giving orders…";
       else if (mine) status = "Your turn";
       $("play-status").textContent = status;
@@ -2363,7 +2731,11 @@
         note.textContent = (this.failNote ? this.failNote + " " : "") + "Step through the game below, or save it as a replay.";
         return;
       }
-      if (this.picking || this.marking) {
+      if (this.marching) {
+        const stop = el("button", "Stop", "sel-link");
+        stop.onclick = () => { this.stopOrders = true; };
+        note.append(el("span", "Press Esc to stop after this order."), stop);
+      } else if (this.picking || this.marking) {
         const done = el("button", this.marking ? "Done" : "Cancel", "sel-link");
         done.onclick = () => this.stopPointing();
         note.append(el("span", this.problem || (this.picking ? this.pickingNote() : "Click hexes to add or remove markers.")), done);
@@ -2373,10 +2745,10 @@
       const suggesting = mine && !!this.plan;
       $("pilot-suggest").hidden = $("pilot-turn").hidden = $("pilot-run").hidden = suggesting || !!this.auto;
       $("pilot-suggest").disabled = $("pilot-turn").disabled = !mine || !!this.picking;
-      $("pilot-run").disabled = $("pilot-accept").disabled = !!this.picking;
+      $("pilot-run").disabled = $("pilot-accept").disabled = !!this.picking || this.marching;
       $("pilot-accept").hidden = $("pilot-dismiss").hidden = !suggesting;
       $("pilot-pause").hidden = !this.auto;
-      $("pilot-settings").disabled = !!this.picking;
+      $("pilot-settings").disabled = !!this.picking || this.marching;
       this.renderTasks();
       this.renderHistory();
       this.renderSelection(mine);
@@ -2439,13 +2811,15 @@
     renderSelection(mine) {
       const box = $("selection");
       const focused = box.contains(document.activeElement);
-      box.inert = !!this.picking;
+      box.inert = !!this.picking || this.marching;
       box.replaceChildren();
       if (!this.kit) return;
       if (!this.sel && this.plan?.length) {
         this.fillPlan(box);
       } else if (!this.sel) {
         this.fillRoster(box, mine);
+      } else if (this.sel.group) {
+        this.fillGroup(box, this.sel.group);
       } else {
         this.fillSelection(box, mine);
       }
@@ -2480,10 +2854,19 @@
       if (this.world.supply && (!own || this.hungry(u))) extra.push(u.rations + " rations");
       if (type.carry && (u.wheat || u.bread)) extra.push(cargoWords(u));
       if (type.transport) extra.push(this.kit.view.passengers(u).length + " aboard");
-      if (extra.length) text.append(el("small", extra.join(" · "), this.hungry(u) ? "hungry" : ""));
       let status = !own ? "Enemy" : u.fresh ? "New" : u.acted ? "Done" : u.mp + " MP";
       if (own && this.onTask(u.id)) status = this.tasks.assignments[u.id].task === "gather" ? "Gathering" : "On task";
       if (own && this.handedBack.has(u.id)) status = "Needs orders";
+      const route = own && this.routes.get(u.id);
+      if (route) {
+        status = "→ " + route.to.join(", ");
+        row.classList.add("routed");
+        if (this.myTurn()) {
+          const path = this.routePath(u.id);
+          extra.push(!path ? "Route blocked" : path.turns === 1 ? "Arrives this turn" : "Arrives in round " + (v.state.round + path.turns - 1));
+        }
+      }
+      if (extra.length) text.append(el("small", extra.join(" · "), this.hungry(u) ? "hungry" : ""));
       row.append(this.token(u), text, el("span", status, ready ? "ready" : "muted"));
       if (own) {
         row.onclick = () => this.inspect(u.hex, u.id);
@@ -2491,6 +2874,59 @@
         else if (u.fresh) row.title = "Available next turn";
       }
       return row;
+    }
+
+    /** @param {HTMLElement} box @param {number[]} ids */
+    fillGroup(box, ids) {
+      const title = el("div", "", "sel-title");
+      const clear = el("button", "Deselect", "sel-link");
+      clear.onclick = () => this.select(null);
+      title.append(el("strong", ids.length + " units selected"), clear);
+      box.append(title, el("div", "Right-click to move or attack. Shift-click to change the group.", "sel-hint"));
+      this.fillRoutes(box, ids);
+      const list = el("div", "", "sel-list");
+      for (const id of ids) {
+        const row = el("div", "", "group-member");
+        const remove = el("button", "×");
+        remove.title = "Remove " + this.unitName(id) + " from selection";
+        remove.setAttribute("aria-label", remove.title);
+        remove.onclick = () => this.selectGroup(ids.filter(other => other !== id));
+        row.append(this.unitRow(this.kit.view.units.get(id)), remove);
+        list.append(row);
+      }
+      box.append(list);
+    }
+
+    /** @param {HTMLElement} box @param {number[]} ids */
+    fillRoutes(box, ids) {
+      const active = ids.filter(id => this.routes.has(id));
+      if (!active.length) return;
+      const card = el("div", "", "route-card");
+      const due = active.filter(id => this.routes.get(id).after < v.state.round);
+      const one = active.length === 1;
+      const title = one ? "Route to (" + this.routes.get(active[0]).to.join(", ") + ")" : active.length + " routes";
+      const head = el("div", "", "sel-title");
+      head.append(el("b", title));
+      const cancel = el("button", one ? "Cancel route" : "Cancel routes", "sel-link");
+      cancel.title = "Cancel pending moves" + (this.sel ? " (Backspace)" : "");
+      cancel.onclick = () => this.cancelRoutes(active);
+      head.append(cancel);
+      card.append(head);
+      if (this.myTurn()) {
+        const paths = active.map(id => this.routePath(id));
+        const blocked = paths.filter(p => !p).length;
+        const round = v.state.round + Math.max(...paths.map(p => p?.turns || 1)) - 1;
+        const info = blocked ? (one ? "Route blocked" : blocked + " blocked") :
+          (one ? "Arrival" : "Last arrival") + " in round " + round;
+        const when = due.length ? "Moves at turn end" : "Resumes next round";
+        card.append(el("div", info + (blocked === active.length ? "" : " · " + when), "route-info"));
+        if (due.length && blocked < active.length) {
+          const now = el("button", "Move now");
+          now.onclick = () => this.continueRoutes(due);
+          card.append(now);
+        }
+      }
+      box.append(card);
     }
 
     /** @param {HTMLElement} box @param {boolean} mine */
@@ -2507,7 +2943,10 @@
       const list = el("div", "", "sel-list");
       for (const u of units) list.append(this.unitRow(u));
       if (!units.length) list.append(el("div", "Select a city to build a unit.", "sel-hint"));
-      box.append(title, list);
+      box.append(title);
+      if (units.length > 1 && !this.routes.size && mine) box.append(el("div", "Drag to select a group. Alt-drag to pan.", "sel-hint"));
+      this.fillRoutes(box, [...this.routes.keys()]);
+      box.append(list);
       // City shortcuts also work for a garrison hidden under a stack.
       const cities = view.myCities();
       if (!cities.length) return;
@@ -2571,6 +3010,7 @@
       back.onclick = () => this.showRoster();
       title.append(name, back);
       box.append(title);
+      if (unit) this.fillRoutes(box, [unit.id]);
 
       const metrics = el("div", "", "sel-metrics");
       /** @param {string | number} n @param {string} label @param {boolean} [warn] */
@@ -2765,8 +3205,12 @@
     requestEnd() {
       const n = this.ready.length;
       if (!n) return this.finishTurn();
+      const pending = [];
+      if ([...this.routes.values()].some(r => r.after < v.state.round)) pending.push("Queued moves");
+      if (this.dueTasks().length) pending.push("assigned tasks");
+      const detail = pending.length ? V.capitalize(pending.join(" and ")) + " will run before the turn ends." : "";
       this.confirmAction("End turn?", n + (n === 1 ? " unit can still act." : " units can still act."),
-        this.dueTasks().length ? "Assigned tasks will run before the turn ends." : "", "End turn", () => this.finishTurn(), true);
+        detail, "End turn", () => this.finishTurn(), true);
     }
   }
 
@@ -3047,7 +3491,7 @@
       $("draw-alert").hidden = $("decline-draw").hidden;
       $("draw-match").textContent = !this.drawOffer ? "Offer draw" : this.drawOffer === this.human ? "Withdraw draw offer" : "Accept draw";
       $("draw-match").disabled = $("decline-draw").disabled = $("resign-match").disabled = !!this.sending;
-      if (!this.myTurn() && !this.piloting) $("play-status").textContent = this.sending ? "Saving…"
+      if (!this.myTurn() && !this.piloting && !this.marching) $("play-status").textContent = this.sending ? "Saving…"
         : this.hosted && this.hostOnline === false ? "Waiting for " + this.botName + ": the PC it runs on is off, and the game goes on when it's back"
         : "Waiting for " + this.botName;
     }

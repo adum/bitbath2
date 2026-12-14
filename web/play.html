@@ -52,6 +52,7 @@
   <div id="board">
     <canvas id="canvas" tabindex="0" aria-label="Game board"></canvas>
     <div id="unit-ring-layer" aria-hidden="true"><div id="unit-ring" hidden></div></div>
+    <div id="selection-box" aria-hidden="true" hidden></div>
     <div id="menu" hidden></div>
     <div id="turn-banner" aria-hidden="true"><b></b><span></span></div>
     <div id="forecast" hidden></div>
@@ -231,15 +232,19 @@
     <button aria-label="Close">×</button>
   </form>
   <div id="live-help">
-    <p>Left-click to select a unit or inspect a hex. Right-click inside the outline to move, or right-click a ringed enemy to attack. On Mac, you can also use ⌘-click.</p>
+    <p>Left-click to select or inspect. Drag around several units to select a group. Shift-click toggles a unit and Shift-drag adds to the group.</p>
+    <p>Right-click a destination to move, or a ringed enemy to attack. On Mac, you can also use ⌘-click. The outline shows where at least one selected unit can move this turn.</p>
+    <p>Choose a distant hex to start now and continue at the end of each later turn. Purple arrows show queued moves. A +1 marks next turn’s stop. Choose <b>Move now</b> to take that turn’s step early.</p>
     <p>On a touchscreen, tap a unit, then tap its destination or a ringed enemy.</p>
     <p>Select a city to see its garrison and builds. Repeated clicks cycle through the stack. Press a build letter to build immediately. Open the map menu for settings and new games.</p>
     <dl>
       <dt><kbd>N</kbd> or <kbd>Tab</kbd></dt><dd>Next ready unit</dd>
       <dt><kbd>E</kbd> or <kbd>Enter</kbd></dt><dd>End turn</dd>
-      <dt><kbd>Esc</kbd></dt><dd>Return to all units or cancel the current action</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Stop a drag or a group order in progress, or deselect</dd>
+      <dt><kbd>Backspace</kbd></dt><dd>Cancel selected routes. Completed moves stand.</dd>
       <dt><kbd>C</kbd></dt><dd>Capture now. Eligible units also capture at turn end.</dd>
-      <dt>Scroll / drag</dt><dd>Zoom / pan</dd>
+      <dt>Scroll</dt><dd>Zoom</dd>
+      <dt>Alt-drag</dt><dd>Pan the map. Middle-drag also works.</dd>
     </dl>
     <section id="supply-help" hidden>
       <h3>Supply and transport</h3>
@@ -332,6 +337,7 @@
 <script src="bitbath_wasm.js"></script>
 <script src="engine.js"></script>
 <script src="kit.js"></script>
+<script src="routes.js"></script>
 <script src="reference-opponent.js"></script>
 <script src="bot-index.js"></script>
 <script src="bots.js"></script>

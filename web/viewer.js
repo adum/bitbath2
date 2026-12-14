@@ -1772,16 +1772,16 @@
     if (listed.length) {
       const sec = el("div", "", "hc-sec");
       // The unit picked in a game is marked, since on a transport it can't be told from the board.
-      const picked = fog && v.play.sel ? v.play.sel.unit : null;
+      const picked = fog ? v.play.selectedIds() : [];
       for (const u of listed) {
         const type = v.info.units[u[2]];
         const name = type ? type.name : u[2];
         const frac = Math.max(0, Math.min(1, u[5] / (type ? type.max_hp : 100)));
-        const row = el("div", "", "hc-unit" + (u[12] ? " aboard" : "") + (u[0] === picked ? " picked" : ""));
+        const row = el("div", "", "hc-unit" + (u[12] ? " aboard" : "") + (picked.includes(u[0]) ? " picked" : ""));
         const main = el("div", "", "hc-main");
         const top = el("div", "", "hc-top");
         top.append(el("b", capitalize(name)), el("span", "#" + u[0], "hc-id"));
-        if (u[0] === picked) top.append(el("span", "selected", "hc-picked"));
+        if (picked.includes(u[0])) top.append(el("span", "selected", "hc-picked"));
         top.append(el("span", u[5] + " hp", "hc-hp"));
         const bar = el("div", "", "hc-bar");
         const fill = el("span", "");
@@ -2682,6 +2682,11 @@
     if (target.closest("button, label, summary, a") && ["Tab", "Enter", " "].includes(e.key)) return;
     // A game being played stays at its latest step, and has its own keys.
     if (fogged()) {
+      if (drag && e.key === "Escape") {
+        e.preventDefault();
+        dragged = true;
+        return stopDrag();
+      }
       if (e.key === "?" && !e.altKey && !e.ctrlKey && !e.metaKey) return $("help-dialog").showModal();
       return v.play.key(e);
     }
@@ -2703,15 +2708,56 @@
 
   const board = $("board");
   const canvas = $("canvas");
-  /** @type {null | {x: number, y: number, pan: number[], moved: boolean}} */
+  const box = $("selection-box");
+  /** @type {null | {x: number, y: number, pan: number[], group: boolean, add: boolean, ids: number[]}} */
   let drag = null;
   /** Whether the last press on the map became a drag, so it isn't also a click. */
   let dragged = false;
   canvas.addEventListener("mousedown", (/** @type {MouseEvent} */ e) => {
+    if (drag && e.button === 2) {
+      dragged = true;
+      return stopDrag();
+    }
     dragged = false;
-    if (e.button === 0) drag = { x: e.clientX, y: e.clientY, pan: v.pan.slice(), moved: false };
+    if (e.button !== 0 && e.button !== 1) return;
+    if (e.button === 1) e.preventDefault();
+    const group = !!fogged() && e.button === 0 && !e.altKey && !e.metaKey && !v.play.picking && !v.play.marking;
+    drag = { x: e.clientX, y: e.clientY, pan: v.pan.slice(), group, add: e.shiftKey, ids: [] };
   });
-  window.addEventListener("mouseup", () => (drag = null));
+  function stopDrag() {
+    drag = null;
+    box.hidden = true;
+    canvas.style.cursor = "";
+  }
+  window.addEventListener("blur", stopDrag);
+  window.addEventListener("mouseup", () => {
+    const released = drag;
+    stopDrag();
+    if (dragged && released?.group && fogged()) v.play.selectGroup(released.ids, released.add);
+  });
+  // Complete a marquee even when the pointer leaves the board.
+  window.addEventListener("mousemove", (e) => {
+    if (!drag || !v.info || (!dragged && Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) <= 4)) return;
+    dragged = true;
+    if (v.hover) clearHover();
+    if (!drag.group) {
+      canvas.style.cursor = "grabbing";
+      v.pan = [drag.pan[0] + e.clientX - drag.x, drag.pan[1] + e.clientY - drag.y];
+      redrawAll();
+      return;
+    }
+    if (!fogged()) return stopDrag();
+    canvas.style.cursor = "crosshair";
+    const rect = canvas.getBoundingClientRect();
+    const x = Math.max(rect.left, Math.min(rect.right, e.clientX));
+    const y = Math.max(rect.top, Math.min(rect.bottom, e.clientY));
+    const left = Math.min(x, drag.x) - rect.left, top = Math.min(y, drag.y) - rect.top;
+    const w = Math.abs(x - drag.x), h = Math.abs(y - drag.y);
+    drag.ids = v.play.unitsInBox(left, top, left + w, top + h);
+    box.dataset.count = String(drag.ids.length);
+    Object.assign(box.style, { left: left + "px", top: top + "px", width: w + "px", height: h + "px" });
+    box.hidden = false;
+  });
   // Use the actual pointer on hybrid devices. Some browsers send a plain
   // MouseEvent for the click that follows a tap.
   let tap = false;
@@ -2728,19 +2774,12 @@
     if (tap && v.hover) clearHover();
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left, y = e.clientY - rect.top;
-    v.play.click(hexAt(x, y), x, y, order ? "order" : tap ? "tap" : "select");
+    v.play.click(hexAt(x, y), x, y, order ? "order" : tap ? "tap" : e.shiftKey ? "toggle" : "select");
   }
   canvas.addEventListener("click", boardClick);
   canvas.addEventListener("contextmenu", boardClick);
   canvas.addEventListener("mousemove", (/** @type {MouseEvent} */ e) => {
-    if (!v.info) return;
-    if (drag && (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 3 || drag.moved)) {
-      drag.moved = dragged = true;
-      v.pan = [drag.pan[0] + e.clientX - drag.x, drag.pan[1] + e.clientY - drag.y];
-      hideHover();
-      redrawAll();
-      return;
-    }
+    if (!v.info || drag) return;
     const rect = canvas.getBoundingClientRect();
     pointer = [e.clientX - rect.left, e.clientY - rect.top];
     const h = hexAt(pointer[0], pointer[1]);

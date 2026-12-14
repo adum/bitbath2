@@ -388,17 +388,25 @@ body { margin: 0; }
   :scope.live #canvas { cursor: pointer; }
   /* Clip the ring to the canvas when panning. Only the ring animates between board draws. */
   #unit-ring-layer { position: absolute; inset: 0; overflow: clip; pointer-events: none; }
-  #unit-ring {
+  #unit-ring-layer > div {
     position: absolute; translate: -50% -50%; aspect-ratio: 1;
     border: solid var(--text); border-radius: 50%;
     box-shadow: 0 0 0 1px var(--panel);
   }
-  #unit-ring.naval { border-radius: 24%; }
+  #unit-ring-layer > .naval { border-radius: 24%; }
   @media (prefers-reduced-motion: no-preference) {
-    #unit-ring { animation: unit-pulse 2.6s ease-in-out infinite; }
+    #unit-ring-layer > div { animation: unit-pulse 2.6s ease-in-out infinite; }
     @keyframes unit-pulse {
       50% { scale: 1.12; opacity: .58; }
     }
+  }
+  #selection-box {
+    position: absolute; pointer-events: none; border: 1.5px solid var(--accent);
+    box-shadow: 0 0 0 1px #ffffff90; background: color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+  #selection-box::after {
+    content: attr(data-count); position: absolute; left: 0; top: 0;
+    padding: 1px 6px; background: #235fc4; color: white; font-size: 12px; border-radius: 0 0 5px 0;
   }
   :scope.live #turn-panel { padding: 13px var(--pad); border-bottom: 1px solid var(--border); }
   .turn-line, .sel-title, #pilot-head, .pilot-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -449,6 +457,16 @@ body { margin: 0; }
     width: 100%; text-align: left; min-height: 38px; padding: 6px 0; border: none; border-radius: 0; font: inherit;
   }
   .sel-unit + .sel-unit { border-top: 1px solid var(--border); }
+  .group-member { display: flex; align-items: center; gap: 10px; }
+  .group-member + .group-member { border-top: 1px solid var(--border); }
+  .group-member > button:last-child { min-width: 26px; padding: 1px 5px; font-size: 17px; color: var(--muted); }
+  .route-card {
+    margin-top: 9px; border-left: 3px dashed #b052dd; border-radius: 4px;
+    background: color-mix(in srgb, #ad53df 10%, var(--panel)); padding: 5px 10px 8px;
+  }
+  .route-card b, .sel-unit.routed > span.muted { color: light-dark(#742b99, #ddacff); }
+  .route-info { font-size: 12px; }
+  .route-card > button { margin-top: 6px; padding: 3px 9px; font-size: 12px; }
   button.sel-unit::after, #history button::after {
     content: ""; display: inline-block; width: 5px; height: 5px; transform: rotate(45deg); margin-right: 3px;
     border-right: 1.5px solid var(--muted); border-top: 1.5px solid var(--muted);
