@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101413">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="same-origin">
+  <title>Games in progress | Bitbath admin</title>
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="home.css">
+  <link rel="stylesheet" href="admin.css">
+</head>
+<body>
+<header class="site-header">
+  <div class="site-width nav-inner">
+    <a class="brand" href="/" aria-label="Bitbath home"><img src="mark.svg" width="26" height="26" alt="">Bitbath</a>
+    <span class="section-name">Admin</span>
+    <a class="source" href="humans.html">Human scoreboard</a>
+    <button type="button" id="lock" hidden>Lock</button>
+  </div>
+</header>
+<main class="site-width">
+  <form id="login" method="post" hidden>
+    <svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="4" y="10" width="16" height="12" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></svg>
+    <h1>Games in progress</h1>
+    <p>Inspect any player’s latest saved position. Access is read-only and lasts one hour.</p>
+    <label for="token">Admin token</label>
+    <input type="password" id="token" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="token-help">
+    <small id="token-help">Use the shared runner token unless a separate admin token is configured.</small>
+    <button class="play-map" type="submit" id="unlock">Unlock games</button>
+    <p role="alert" id="login-error"></p>
+  </form>
+  <noscript>Enable JavaScript to inspect games.</noscript>
+  <section id="dashboard" hidden aria-labelledby="heading">
+    <div class="heading">
+      <h1 id="heading">Games in progress</h1>
+      <span id="count"></span>
+      <span class="readonly">Read only</span>
+      <span id="updated"></span>
+      <button type="button" id="refresh">Refresh</button>
+    </div>
+    <div class="tools">
+      <label>Player <select id="player"><option value="">All players</option></select></label>
+      <div class="filters" role="group" aria-label="Rating filter">
+        <button type="button" data-rating="all" aria-pressed="true">All</button>
+        <button type="button" data-rating="rated" aria-pressed="false">Rated</button>
+        <button type="button" data-rating="unrated" aria-pressed="false">Unrated</button>
+      </div>
+      <select id="order" aria-label="Sort by last update">
+        <option value="newest">Newest first</option>
+        <option value="oldest">Oldest first</option>
+      </select>
+    </div>
+    <p id="notice" role="status"></p>
+    <div class="table-scroll">
+      <table class="human-table" aria-label="Games in progress">
+        <thead><tr><th>Player</th><th>Opponent</th><th>Source</th><th>Map</th><th>Mode</th><th>Round</th><th>Cities</th><th>Army</th><th>Last saved</th><th aria-label="Inspect game"></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div id="paging" hidden>
+      <button type="button" id="previous">Previous</button>
+      <span id="page"></span>
+      <button type="button" id="next">Next</button>
+    </div>
+    <p class="table-note">City and army totals show the player first. <span class="dot"></span> marks the active side in human and hosted games.</p>
+    <p class="table-note">Boards open in a new tab with both sides visible. The list refreshes every 30 seconds.</p>
+  </section>
+</main>
+<script src="admin.js"></script>
+</body>
+</html>

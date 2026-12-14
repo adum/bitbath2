@@ -180,6 +180,82 @@ function localDatabase(withGuests = false, wanted = () => true) {
   };
 }
 
+test("admin access is separate from player sessions and can inspect either seat without taking over", async () => {
+  const db = localDatabase(), env = { DB: db, BITBATH_RUNNER_TOKEN: "runner-secret" };
+  const [human, hosted, browser, api, done] = Array.from({ length: 5 }, () => crypto.randomUUID());
+  db.exec(`INSERT INTO accounts (id,name,email,password_hash)
+      VALUES ('a','Alice','a@example.test','x'),('b','Bob','b@example.test','x');
+    INSERT INTO games (id,account_id,player_name,second_account_id,opponent,map_name,human_seat,started_at,
+      updated_at,round,opponent_elo,hosted_bot,active_seat,api_revision,outcome,header,api_state,api_write_id) VALUES
+      ('${human}','a','Alice','b','Bob','Micro',1,1,5,2,1000,NULL,2,1,NULL,'{"type":"header"}','private','writer'),
+      ('${hosted}','b','Bob',NULL,'Guest','Islets',2,1,4,1,NULL,'guest',1,0,NULL,'{"type":"header"}','private','writer'),
+      ('${browser}','a','Alice',NULL,'Naval','Islets',2,1,3,0,1000,NULL,NULL,NULL,NULL,'{"type":"header"}',NULL,'writer'),
+      ('${api}','a','Alice',NULL,'Greedy','Micro',1,1,2,1,1000,NULL,NULL,0,NULL,'{"type":"header"}','private','writer'),
+      ('${done}','a','Alice',NULL,'Greedy','Micro',1,1,6,3,NULL,NULL,NULL,NULL,'win','{"type":"header"}',NULL,NULL);
+    INSERT INTO turns VALUES ('${human}',2,2,'{"type":"turn","player":2,"orders":[]}'),
+      ('${human}',1,1,'{"type":"turn","player":1,"orders":["C 1"]}');`);
+  const request = (path, headers = {}, method = "GET") =>
+    worker.fetch(new Request("https://game.test/api/" + path, { method, headers }), env);
+  const signIn = token => request("admin/session", { Authorization: "Bearer " + token }, "POST");
+  const before = () => db.prepare("SELECT * FROM games ORDER BY id").all().results;
+  const original = before();
+  assert.equal((await request("admin/games")).status, 401);
+  assert.equal((await signIn("wrong")).status, 401);
+  assert.equal((await request("admin/games?token=runner-secret")).status, 401);
+  assert.equal((await request("admin/session", { Origin: "https://elsewhere.test" }, "POST")).status, 403);
+  const player = await worker.fetch(new Request("https://game.test/api/account/register", {
+    method: "POST", body: JSON.stringify({ name: "Player", email: "player@example.test", password: "x" }),
+  }), env);
+  const user = { Authorization: "Bearer " + (await player.json()).token };
+  assert.equal((await request("admin/games", user)).status, 401);
+  assert.equal((await request("admin/games/" + human + "/replay", user)).status, 401);
+  const login = await signIn("runner-secret");
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get("Set-Cookie");
+  for (const flag of ["HttpOnly", "Secure", "SameSite=Strict", "Path=/api/admin/", "Max-Age=3600"]) assert.ok(cookie.includes(flag));
+  assert.ok(!cookie.includes("runner-secret"));
+  const admin = { Cookie: cookie.split(";")[0] };
+  const get = path => request("admin/" + path, admin);
+  const response = await get("games");
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+  const data = await response.json();
+  assert.ok(data.sessionMs > 0 && data.sessionMs <= 3600000);
+  assert.equal(data.total, 4);
+  assert.deepEqual(data.games.map(g => g.source), ["Human", "Hosted", "Browser", "API"]);
+  assert.deepEqual(data.players.map(p => [p.name, p.games]), [["Alice", 3], ["Bob", 2]]);
+  assert.doesNotMatch(JSON.stringify(data), /private|writer|@example|runner-secret/);
+  assert.deepEqual((await (await get("games?player=b&order=oldest")).json()).games.map(g => g.id), [hosted, human]);
+  assert.deepEqual((await (await get("games?player=b&rating=rated")).json()).games.map(g => g.id), [human]);
+  assert.deepEqual((await (await get("games?rating=unrated")).json()).games.map(g => g.id), [hosted]);
+  assert.deepEqual((await (await get("games?offset=3")).json()).games.map(g => g.id), [api]);
+  assert.equal((await get("games?offset=-1")).status, 400);
+  assert.equal((await request("admin/games/" + human + "/resume", admin, "POST")).status, 405);
+  assert.equal((await request("games/" + browser + "/resume", admin, "POST")).status, 401);
+  for (const id of [human, hosted]) {
+    assert.equal((await request("games/" + id + "/replay", admin)).status, 404);
+    const replay = await get("games/" + id + "/replay");
+    assert.equal(replay.status, 200);
+    assert.equal(replay.headers.get("Cache-Control"), "no-store");
+    const text = await replay.text();
+    assert.doesNotMatch(text, /private|writer/);
+    if (id === human) assert.deepEqual(Engine.parseReplay(text).script, ["T 1","O C 1","T 2"]);
+  }
+  assert.equal((await get("games/" + done + "/replay")).status, 404);
+  assert.deepEqual(before(), original);
+  assert.equal((await request("admin/games", { Cookie: admin.Cookie.replace(/=\d+/, "=1000000000000") })).status, 401);
+  assert.equal((await request("admin/games", { Cookie: admin.Cookie.slice(0, -3) + "xyz" })).status, 401);
+  const logout = await request("admin/session", admin, "DELETE");
+  assert.match(logout.headers.get("Set-Cookie"), /Max-Age=0/);
+  env.BITBATH_ADMIN_TOKEN = "separate-secret";
+  assert.equal((await get("games")).status, 401);
+  assert.equal((await signIn("runner-secret")).status, 401);
+  assert.equal((await signIn("separate-secret")).status, 200);
+  delete env.BITBATH_ADMIN_TOKEN;
+  delete env.BITBATH_RUNNER_TOKEN;
+  assert.equal((await signIn("undefined")).status, 503);
+  assert.equal((await get("games")).status, 503);
+});
+
 test("upgrade replays settled games once, in ledger order, on independent ladders", async () => {
   const db = localDatabase(false, file => file < "0010");
   db.exec(`INSERT INTO accounts (id,name,email,password_hash)

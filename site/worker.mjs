@@ -6,27 +6,17 @@ import { backfillRatings, personalRatings, rankedStandings, ratedAccounts, resul
 import { uploadsApi } from "./uploads.mjs";
 import { arenaApi } from "./arena.mjs";
 import { hostedBots, startHosted } from "./hosted.mjs";
+import { utf8, hex, random, digest, matches, overLimit } from "./auth.mjs";
+import { adminApi } from "./admin.mjs";
 const finalSeq = 1000000;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const json = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
 
-
-const utf8 = new TextEncoder();
-const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
-const random = size => hex(crypto.getRandomValues(new Uint8Array(size)));
-const digest = async value => hex(await crypto.subtle.digest("SHA-256", utf8.encode(value)));
 const unauthorized = () => json({ error: "Sign in to play." }, 401);
 
 async function hashPassword(password, salt, iterations) {
   const key = await crypto.subtle.importKey("raw", utf8.encode(password), "PBKDF2", false, ["deriveBits"]);
   return hex(await crypto.subtle.deriveBits({ name: "PBKDF2", salt: utf8.encode(salt), iterations, hash: "SHA-512" }, key, 256));
-}
-
-// Compare fixed-size derived keys without exiting on the first differing byte.
-function matches(a, b) {
-  let different = a.length ^ b.length;
-  for (let i = 0; i < a.length; i++) different |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return different === 0;
 }
 
 async function tokenHash(request) {
@@ -76,14 +66,8 @@ async function account(db, action, request) {
   } else if (!who || who.length > 254) {
     return json({ error: "Enter your username or email, and your password." }, 400);
   }
+  if (await overLimit(db, request, "", 40)) return json({ error: "Too many attempts. Try again in ten minutes." }, 429);
   const now = Date.now();
-  const source = await digest(request.headers.get("CF-Connecting-IP") || "local");
-  const [, attempts] = await db.batch([
-    db.prepare("DELETE FROM auth_attempts WHERE until <= ?").bind(now),
-    db.prepare("INSERT INTO auth_attempts (source, until, attempts) VALUES (?, ?, 1) ON CONFLICT(source) DO UPDATE SET attempts = attempts + 1 RETURNING attempts")
-      .bind(source, now + 10 * 60 * 1000),
-  ]);
-  if (attempts.results[0].attempts > 40) return json({ error: "Too many attempts. Try again in ten minutes." }, 429);
   const token = random(32);
   const tokenDigest = await digest(token);
   const writes = [db.prepare("DELETE FROM sessions WHERE expires <= ?").bind(now)];
@@ -273,11 +257,11 @@ async function resume(db, id, user) {
     turns: turns.results.map(t => JSON.parse(t.data)) });
 }
 
-async function replay(db, id) {
+async function replay(db, id, admin = false) {
   // Read the header, turns, and optional result from one consistent snapshot.
   // A game the site referees between two sides that each see only their own,
-  // against a person or a hosted bot, shows no replay until it has finished.
-  const shown = "((second_account_id IS NULL AND hosted_bot IS NULL) OR outcome IS NOT NULL)";
+  // against a person or a hosted bot, has no public replay until it has finished.
+  const shown = admin ? "outcome IS NULL" : "((second_account_id IS NULL AND hosted_bot IS NULL) OR outcome IS NOT NULL)";
   const [games, turns] = await db.batch([
     db.prepare("SELECT header, result FROM games WHERE id = ? AND " + shown).bind(id),
     db.prepare("SELECT data FROM turns WHERE game_id = ? AND EXISTS (SELECT 1 FROM games WHERE id=turns.game_id AND " + shown + ") ORDER BY seq").bind(id),
@@ -296,6 +280,7 @@ export default {
     const url = new URL(request.url), path = url.pathname;
     if (!path.startsWith("/api/")) return env.ASSETS.fetch(request);
     try {
+      if (path.startsWith("/api/admin/")) return await adminApi(env, request, url, replay);
       if (path === "/api/uploads" || path.startsWith("/api/uploads/") || path.startsWith("/api/runner/"))
         return await uploadsApi(env, request, url, currentUser);
       if (path.startsWith("/api/arena/")) return await arenaApi(env, request, url);

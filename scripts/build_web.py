@@ -47,6 +47,7 @@ def main():
                      "reference-bots.zip", "reference-worker.js", "reference-opponent.js", "astra.js", "astra.wasm",
                      "pieces.js", "sounds.js", "end-effects.js", "viewer.js", "play.js",
                      "account.js", "account.css", "player.html", "player.css", "player.js", "settings.html", "settings.js",
+                     "admin.html", "admin.css", "admin.js",
                      "mybots.html", "mybots.css", "mybots.js", "bitbath_upload.py", "agents.md",
                      "bot.html", "bot.css", "bot.js", "bot-names.js",
                      "challenges.html", "challenges.css", "challenges.js", "games.html", "games.js",

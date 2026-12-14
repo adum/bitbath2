@@ -51,6 +51,10 @@ Each account has an independent Bayesian rating for each map. [The model](site/r
 
 The leaderboard ranks players by the rounded mean after their first result. A question mark marks a provisional estimate while the rounded standard deviation exceeds 150. The profile shows the middle 90% of the distribution. On upgrade, [the site](site/ratings.mjs) replays the previous rating ledger in settlement order and keeps each game's before and after estimates.
 
+**Admin view.** Open [Games in progress](https://bitbath-arena.adum.workers.dev/admin) to inspect unfinished games, including the opening round. Filter by either player or by rated status and use **View** to open the latest saved board with both sides visible. This reads the replay without resuming the game or changing who can play. The list refreshes every 30 seconds. Reload a board to see newer moves.
+
+Sign in with the shared runner token (`BITBATH_RUNNER_TOKEN`). Setting a separate `BITBATH_ADMIN_TOKEN` Worker secret replaces the runner token for admin access. With neither secret set, access is disabled. The site exchanges the token for a one-hour, read-only cookie scoped to the admin API. **Lock** clears it from this browser. Close any private boards you have already opened.
+
 The [player API](web/api-docs.html) shares accounts, game records and replays with the Play page. Its Worker runs the Rust rules engine as WebAssembly. Personal API keys are derived from the account ID and a private HMAC signing secret. Set `BITBATH_KEY_SECRET` to a stable random secret in the deployment environment (or in a local Wrangler `.dev.vars`); changing it invalidates existing keys.
 
 To run locally with Node 22.13 or newer, run `npm ci` in `site/`, then `python scripts/build_web.py --dist` from the repository root. In `site/`, run `npx wrangler d1 migrations apply DB --local` and `npm run dev`. Run `npm test` there to verify recording, the scoreboard, and an API game through its final replay.
