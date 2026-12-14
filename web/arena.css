@@ -386,6 +386,20 @@ body { margin: 0; }
     grid-template-columns: minmax(0, 1fr);
   }
   :scope.live #canvas { cursor: pointer; }
+  /* Clip the ring to the canvas when panning. Only the ring animates between board draws. */
+  #unit-ring-layer { position: absolute; inset: 0; overflow: clip; pointer-events: none; }
+  #unit-ring {
+    position: absolute; translate: -50% -50%; aspect-ratio: 1;
+    border: solid var(--text); border-radius: 50%;
+    box-shadow: 0 0 0 1px var(--panel);
+  }
+  #unit-ring.naval { border-radius: 24%; }
+  @media (prefers-reduced-motion: no-preference) {
+    #unit-ring { animation: unit-pulse 2.6s ease-in-out infinite; }
+    @keyframes unit-pulse {
+      50% { scale: 1.12; opacity: .58; }
+    }
+  }
   :scope.live #turn-panel { padding: 13px var(--pad); border-bottom: 1px solid var(--border); }
   .turn-line, .sel-title, #pilot-head, .pilot-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   #play-status, .sel-title strong { font-size: 16px; font-weight: 600; letter-spacing: -.2px; overflow-wrap: anywhere; }

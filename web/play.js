@@ -1862,6 +1862,7 @@
       if (this.bot.stop) this.bot.stop();
       closeMenu();
       $("forecast").hidden = true;
+      $("unit-ring").hidden = true;
       if (current === this) { current = null; $("rating-result").textContent = ""; }
     }
 
@@ -2271,24 +2272,29 @@
       this.drawSupply(ctx);
       this.drawTasks(ctx);
       this.drawPlan(ctx);
+      // A unit aboard isn't drawn: the ring goes on its transport.
+      const ring = $("unit-ring");
+      const unit = this.unit();
+      const at = unit ? v.unitPos.get(unit.carrier || unit.id) : null;
+      ring.hidden = this.over || !at;
       if (this.over || !this.sel) return;
       const s = v.geo.size;
-      const unit = this.unit();
-      // A unit aboard isn't drawn: the ring goes on its transport.
-      const at = unit ? v.unitPos.get(unit.carrier || unit.id) : null;
       ctx.save();
-      ctx.strokeStyle = V.cssVar("--text");
-      ctx.lineWidth = Math.max(2, s * 0.1);
       if (at) {
-        // The ring has the token's shape: a rounded square for a ship, or for the transport a unit is aboard.
+        // Size the ring to the token, which is smaller in a stack. Leave
+        // half a stroke of space between the token and the border.
+        const [x, y, radius] = at;
+        const width = Math.max(2, radius * 0.2);
         const shown = unit.carrier ? this.kit.view.units.get(unit.carrier) : unit;
-        const rad = at[2] + ctx.lineWidth;
-        ctx.beginPath();
-        if (shown && this.kit.unitType(shown).naval) ctx.roundRect(at[0] - rad, at[1] - rad, 2 * rad, 2 * rad, rad * 0.45);
-        else ctx.arc(at[0], at[1], rad, 0, 2 * Math.PI);
-        ctx.stroke();
+        ring.classList.toggle("naval", !!shown && this.kit.unitType(shown).naval);
+        ring.style.left = x + "px";
+        ring.style.top = y + "px";
+        ring.style.width = 2 * radius + 3 * width + "px";
+        ring.style.borderWidth = width + "px";
       } else {
         const [x, y] = V.center(this.sel.hex[0], this.sel.hex[1]);
+        ctx.strokeStyle = V.cssVar("--text");
+        ctx.lineWidth = Math.max(2, s * 0.1);
         V.hexPath(ctx, x, y, s * 0.9);
         ctx.stroke();
       }
