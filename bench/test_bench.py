@@ -707,6 +707,64 @@ class Harnesses(unittest.TestCase):
         self.assertEqual(error_message('{"type":"error","message":"plain"}\nnot json\n'), "plain")
         self.assertEqual(error_message('{"type":"result"}\n'), "")
 
+    def test_codex_reports_an_error_as_its_code_or_as_a_sentence(self):
+        def failed(message):
+            """A Codex session that ended on this error, as `codex exec --json` prints it."""
+            return "".join(json.dumps(event) + "\n" for event in (
+                {"type": "thread.started", "thread_id": "t"}, {"type": "turn.started"},
+                {"type": "error", "message": message}, {"type": "turn.failed", "error": {"message": message}}))
+
+        # A model the account isn't offered. Codex 0.162 passed on the provider's answer whole,
+        # and 0.177 gives its sentence alone: both are the run's to stop on, not to seal on.
+        sentence = "The 'gpt-6-3-astra' model is not supported when using Codex with a ChatGPT account."
+        coded = json.dumps({"type": "error", "status": 400, "error": {
+            "type": "invalid_request_error", "message": sentence, "code": "model_not_found",
+            "subreason": "model_not_in_accessible_catalog"}})
+        for message in (coded, sentence):
+            self.assertEqual((failure_kind(failed(message), "", 1), error_message(failed(message))),
+                             ("configuration", sentence))
+        # What only the account's owner can change stops the run, with its workspace kept.
+        for message in (
+                "You\u2019ve hit your usage limit. Upgrade to Plus to continue using Codex "
+                "(https://chatgpt.com/explore/plus), or try again at 3:15 PM.",
+                "You\u2019ve hit your usage limit for GPT-6.3-Astra. Switch to another model now, or try again later.",
+                "Usage limit reached. You've reached your usage limit. Increase your limits to continue using codex.",
+                "You're out of credits. Your workspace is out of credits. Add credits to continue using Codex.",
+                "Your workspace has reached its spend limit.",
+                "Quota exceeded. Check your plan and billing details.",
+                "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.",
+                "Your access token could not be refreshed because your refresh token was revoked. "
+                "Please log out and sign in again.",
+                "Your authentication session could not be refreshed automatically. Please log out and sign in again.",
+                "Not logged in. Run `codex login` or set CODEX_API_KEY.",
+                "ChatGPT authentication is not permitted for this account"):
+            self.assertEqual(failure_kind(failed(message), "", 1), "configuration", message)
+        # A busy provider and a broken connection are worth another try.
+        for message in (
+                "We\u2019re currently experiencing high demand, which may cause temporary errors.",
+                "Codex is currently experiencing high load.",
+                "Selected model is at capacity. Please try a different model.",
+                "Policy-restricted capacity is unavailable. Please try again later.",
+                "Flex capacity unavailable.",
+                "stream disconnected before completion: error decoding response body",
+                "exceeded retry limit, last status: 500 Internal Server Error",
+                "Error while reading the server response: unexpected end of file",
+                "idle timeout waiting for websocket",
+                "stream closed before response.completed"):
+            self.assertEqual(failure_kind(failed(message), "", 1), "transient", message)
+        # A full context isn't a fault: the next session goes on.
+        self.assertIsNone(failure_kind(failed(
+            "Codex ran out of room in the model's context window. Start a new thread or clear earlier "
+            "history before retrying."), "", 1))
+        # Anything else is the harness's own trouble.
+        self.assertEqual(failure_kind(failed("internal error; agent loop died unexpectedly"), "", 1), "harness")
+        # A provider's rate limit that speaks of a quota is still worth another try.
+        self.assertEqual(failure_kind(failed("429 RESOURCE_EXHAUSTED: Quota exceeded for quota metric "
+                                             "'Generate requests' of service 'x'"), "", 1), "transient")
+        # A retry that ended on a refused sign-in is the sign-in's fault.
+        self.assertEqual(failure_kind(failed("exceeded retry limit, last status: 401 Unauthorized"), "", 1),
+                         "configuration")
+
     def test_activity_is_read_from_both_harnesses(self):
         claude = [{"type": "assistant", "message": {"content": [
             {"type": "text", "text": "Trying  a\nnew build order."},

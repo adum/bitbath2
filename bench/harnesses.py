@@ -327,6 +327,14 @@ PERMANENT_ERRORS = (
     "api key not valid", "api_key_invalid", "authentication required",
     # OpenCode reports a provider's answer with its status: a key that is refused.
     "missing authentication", "no auth credentials", '"statuscode": 401', '"statuscode": 403',
+    # Codex, from 0.177 at the latest, reports an error as a sentence, without the provider's
+    # code or status. These are its sentences for what only the account's owner can change:
+    # a model the account isn't offered, a sign-in that is no longer good, and a plan that
+    # has run out, which is to an account what insufficient_quota is to a key.
+    "not supported when using codex", "could not be refreshed", "not logged in",
+    "authentication is not permitted", "to use codex with your chatgpt plan",
+    "hit your usage limit", "reached your usage limit", "out of credits", "reached its spend limit",
+    "quota exceeded. check your plan",
 )
 TRANSIENT_ERRORS = (
     "rate limit", "rate_limit", "too many requests", "429", "502", "503", "504",
@@ -334,6 +342,15 @@ TRANSIENT_ERRORS = (
     "failed to fetch", "transport error", "connection error", "request timeout",
     # OpenCode says itself whether an error is worth another try.
     '"isretryable": true',
+    # Codex's sentences for a provider that is busy and for a connection that broke.
+    "experiencing high demand", "experiencing high load", "model is at capacity", "capacity is unavailable",
+    "capacity unavailable", "stream disconnected", "exceeded retry limit",
+    "error while reading the server response", "idle timeout waiting", "stream closed before",
+)
+# A session that ran out of room, in each harness's words.
+OUT_OF_ROOM = (
+    "max_tokens_truncation", "error_max_turns", "error_max_output_tokens",
+    "ran out of room in the model",
 )
 
 
@@ -376,7 +393,7 @@ def failure_kind(stdout, stderr, returncode):
     if not returncode and not errors:
         return None
     text = "\n".join(errors + [stderr[-20000:]]).lower()
-    if any(word in text for word in ("max_tokens_truncation", "error_max_turns", "error_max_output_tokens")):
+    if any(word in text for word in OUT_OF_ROOM):
         return None  # The session ran out of room, not into a fault. The next one continues.
     if any(word in text for word in PERMANENT_ERRORS):
         return "configuration"
