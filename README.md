@@ -354,15 +354,18 @@ python benchmark.py arena --track islets --guest otter-2
 
 ### A model playing by hand
 
-`play` has a model play a game itself, where the rest of the benchmark has it build a bot. The model is told the rules and the map, gets a report at the start of each of its turns, and gives its orders by calling tools. It is a pilot: one game of Islets against a reference bot, with no rating yet.
+`play` has a model play a game itself, where the rest of the benchmark has it build a bot. The model is told the rules and the map, gets a report at the start of each of its turns, and gives its orders by calling tools. With `--against` it plays one game of Islets against a reference bot, as a trial. With `--rated` it plays the games that rate it.
 
 ```bash
 python benchmark.py play --model gpt-6-luna --against naval
 python benchmark.py play --model scripted --against naval --rounds 30
 python benchmark.py play --list
+python benchmark.py play --rated --model gpt-6-luna --effort high --max-cost 10
+python benchmark.py play --standings
+python benchmark.py play --publish
 ```
 
-- **No Docker.** The built runner plays the game on this machine, against one of the track's reference bots from `bots/`. The model writes no code and runs none, and it sees only its own side of the game, so there is nothing to sandbox. `play` refuses a runner, or a built opponent, that is older than its source.
+- **No Docker.** The built runner plays the game on this machine, against one of the track's reference bots from `bots/`. The model writes no code and runs none, and it sees only its own side of the game, so there is nothing to sandbox. `play` refuses a runner that is older than its source. A reference bot that has to be built, as Forager does, is built in `target/hand/` when its source is newer than its program there.
 - **What the model is told.** Once, the rules with this game's numbers and the whole map. Each turn, a report: what the enemy did, its cities and units, the enemy units in view, the notes it left itself last turn, the orders it gave then, and what that turn's end captured for it. It remembers nothing else from one turn to the next.
 - **Its tools.** `orders` gives orders in words: `move 3 to 5,2`, `attack 3 17`, `capture 3`, `build 0 infantry`, `load 4`, `unload 4`. A move to a hex more than a turn away goes as far toward it as the unit can. `reach`, `route`, `forecast`, and `look` answer what the Play page shows a person: where a unit can go, how far off a hex is, what an attack would do, and what stands where. They show nothing the player can't see. `end_turn` ends the turn and takes the notes for the next one.
 - **Time.** The model's seat is off the rules' clock, and the opponent keeps it. In the clock's place a turn has a budget: 8 replies, 16,000 tokens of output with the reasoning counted, and 600 seconds. `--turn-replies`, `--turn-tokens`, and `--turn-seconds` change them. When one runs out the turn ends, and the orders given so far stand.
@@ -370,6 +373,17 @@ python benchmark.py play --list
 - **Cost.** `play` counts the tokens and prices them from the list in [bench/models.py](bench/models.py), or from `--prices`. `--max-cost` gives a game up once it has cost that much. `--rounds` cuts a game short, which is cheaper, though it is no longer the track's game.
 - **The record.** `plays/<game>/` holds `play.json`, with what was played, the result, the totals, and the cost, beside the replay, the briefing, and every turn and reply in `turns.jsonl` and `calls.jsonl`. `plays/` isn't committed. `play --list` lists the games.
 - **Games that don't count.** A game is void unless it ended by the rules with the player keeping up. It is void if the model's API failed for more than 15 minutes, if the game reached its cost limit, if either side crashed, or if the model's seat ran out of time. `play.json` says why.
+
+Rated games give a model a rating on the bots' scale:
+
+- **Players.** A player is a model at one reasoning effort, named for both: `gpt-6-luna` at high effort is `gpt-6-luna-high-hand`. Another effort is another player.
+- **The games.** `--rated` plays the games a player hasn't played yet, six at a time (`--at-once`). They come in three stages, the weakest bots first: Supply, Forager, and Naval; then Brigantine and Armada; then Breakwater and Trident. A stage is each of its bots on the tournament's first map, once from each side. A player goes on to the next stage if it took at least half of the stage's points, with a draw as half a point. `--maps N` plays each bot on the tournament's first N maps.
+- **The same for every player.** A rated game is a whole game by the track's rules, with the budget for a turn that `play` has by default, so `--rated` refuses `--rounds`, `--turn-tokens`, and the other options that would make one player's games differ from another's. A game counts if it was played that way and isn't void. One that doesn't count is played again, up to twice in a run. A run that is stopped can be started again, and plays only what is missing.
+- **The same bots.** The bots' ratings are of the bots as the arena played them. A rated game is begun only against a reference bot that is still that bot, file for file, by the arena's record of the season in `arena/<season>/arena.json`, and the game's record keeps the bot's sha256. On a machine without that record the run says that it can't check.
+- **What a run costs.** `--max-cost` is the most the whole run may cost, and `--rated` needs it. Once the run has cost more, its unfinished games are stopped and don't count, so it is a backstop to set well above what the run should cost. At medium effort `gpt-6-luna` used about 5,000 tokens of output a turn, and a 300-round game cost about $1.20.
+- **The rating.** A player is rated as the site rates a person ([site/rating-model.mjs](site/rating-model.mjs)): a distribution over Elo that starts wide around 1000, weighed by each result against the bot's rating on the Islets leaderboard. So it is on the scale of the bots and of the people who play them, and a player that has lost every game still has a rating. The site's rule that keeps a person's rating moving is left out, since a model's play doesn't change. The table gives the mean and the range that holds 90% of the distribution, and marks a rating as provisional while its deviation is over 150. Six lost games leave a range of about 300 points either way, and the 14 games of all three stages about 220.
+- **The table.** `--rated` and `--standings` write [web/islets-hand-standings.js](web/islets-hand-standings.js), and the arena writes it again when the bots' ratings change. Like the bots' table it is committed, and a clone without the games keeps it as it came. It holds no row for `scripted`. Its games belong to the bots' season: they are kept under `<season>-hand`, and a new season of bots starts a new table. The homepage lists the players as "LLMs by hand" once there is one. A player's page has its rating, its record against each bot, what its turns took, and the season's bots that the same model built.
+- **Publishing.** `--publish` sends the site the rated games it doesn't have, as the season `<season>-hand`, with the runner's token from `~/.bitbath/runner.json`. A replay is sent without the command lines that started its players and without what they wrote to stderr. The table reaches the site when the file is committed and pushed.
 
 ### Uploaded bots
 
@@ -451,6 +465,7 @@ cargo test --workspace
 python kits/python/test_bitbath.py
 python -m unittest bench.test_bench
 python -m unittest bench.test_play
+python -m unittest bench.test_rated
 python tests/test_bot_index.py
 node --test tests/autopilot.test.cjs
 ```

@@ -18,10 +18,19 @@ from dataclasses import asdict, dataclass, field
 OPENAI = "https://api.openai.com/v1/responses"
 
 # Dollars per million tokens, for a game's cost. From OpenAI's price list on
-# 2026-12-10; `play --prices` gives others. "written" is input that went
-# into the prompt cache, and "cached" input that came out of it.
+# 2026-12-14, for requests of up to 272,000 tokens of input, which a turn's
+# are far under; `play --prices` gives others. "written" is input that went
+# into the prompt cache, where it is kept for 30 minutes, and "cached" input
+# that came out of it.
 PRICES = {
     "gpt-6-luna": {"input": 0.10, "cached": 0.01, "written": 0.125, "output": 0.50},
+    "gpt-6.1-terra": {"input": 1.00, "cached": 0.05, "written": 1.25, "output": 5.00},
+    "gpt-6-sol": {"input": 2.00, "cached": 0.20, "written": 2.50, "output": 10.00},
+    "gpt-6.1-sol": {"input": 2.00, "cached": 0.10, "written": 2.50, "output": 10.00},
+    "gpt-6.2-sol": {"input": 2.00, "cached": 0.10, "written": 2.50, "output": 10.00},
+    "gpt-6-astra": {"input": 10.00, "cached": 1.00, "written": 12.50, "output": 50.00},
+    "gpt-6.2-astra": {"input": 8.00, "cached": 0.40, "written": 10.00, "output": 40.00},
+    "gpt-6.3-astra": {"input": 8.00, "cached": 0.40, "written": 10.00, "output": 40.00},
 }
 
 

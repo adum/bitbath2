@@ -10,6 +10,11 @@ var BitbathBots = (() => {
       .split("-").map(titleCase).join(" ").replace(/^Deepseek\b/, "DeepSeek");
   }
 
+  /** A model that plays by hand, by its row in the by-hand standings: GPT‑6 Luna · medium, with its reasoning effort. */
+  function handName(row) {
+    return name(row.model.split("/").pop().replace(/[^A-Za-z0-9_-]+/g, "-")) + (row.effort ? " · " + row.effort : "");
+  }
+
   /** The mark of the bot's vendor, or a plain one. */
   function badge(id) {
     const vendor = id.split("-")[0];
@@ -30,5 +35,5 @@ var BitbathBots = (() => {
     return "bot.html?" + new URLSearchParams(map === "micro" ? { id, map } : { id });
   }
 
-  return { name, badge, page };
+  return { name, handName, badge, page };
 })();

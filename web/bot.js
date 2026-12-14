@@ -1,8 +1,10 @@
-/* global ISLETS_STANDINGS, MICRO_STANDINGS, BitbathBotIndex, BitbathBots */
+/* global ISLETS_STANDINGS, ISLETS_HAND_STANDINGS, MICRO_STANDINGS, BitbathBotIndex, BitbathBots */
 "use strict";
 // A bot's page: where it stands on a map's leaderboard, how it does against
 // each other bot, its tournament games with their replays (site/arena.mjs),
-// and the games people played against it on the Play page.
+// and the games people played against it on the Play page. A model that
+// plays Islets by hand (bench/rated.py) has the same page: its rating from
+// its games against the tournament's bots, and those games.
 (() => {
   const $ = id => document.getElementById(id);
   const query = new URLSearchParams(location.search);
@@ -11,11 +13,13 @@
   const map = micro ? "micro" : "islets";
   const board = micro ? MICRO_STANDINGS : ISLETS_STANDINGS;
   const mapName = micro ? "Micro" : "Islets";
+  const handBoard = !micro && typeof ISLETS_HAND_STANDINGS !== "undefined" ? ISLETS_HAND_STANDINGS : null;
+  const hand = handBoard?.rows.find(row => row.player === id);
   const number = new Intl.NumberFormat("en-US");
   const pct = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 });
   const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
   const PAGE = 40;
-  const KINDS = { entry: "LLM bot", reference: "Reference bot", guest: "Uploaded bot" };
+  const KINDS = { entry: "LLM bot", reference: "Reference bot", guest: "Uploaded bot", hand: "LLM playing by hand" };
   const LANGUAGES = { python: "Python", rust: "Rust", "c++": "C++", javascript: "JavaScript", go: "Go" };
   // How a game ended (SPEC §6.4), as the bot won or lost it.
   const ENDINGS = {
@@ -72,7 +76,7 @@
   }
 
   async function games(indexed) {
-    const params = new URLSearchParams({ season: board.season });
+    const params = new URLSearchParams({ season: hand ? handBoard.season : board.season });
     if (indexed?.play_page) params.set("name", indexed.name);
     const response = await fetch("/api/arena/bots/" + encodeURIComponent(id) + "?" + params, { cache: "no-store" });
     if (!response.ok) throw new Error("Couldn't load its games.");
@@ -92,8 +96,17 @@
       owner.href = "player.html?id=" + encodeURIComponent(bot.ownerId);
       origin.append(" by ", owner, ", version " + bot.version);
     }
+    if (hand?.effort) origin.append(" · reasoning effort: " + hand.effort);
     const language = indexed?.language;
     if (language) origin.append(" · " + (LANGUAGES[language] ?? language));
+    if (hand) {
+      $("about").textContent = "It writes no program. Each turn it is shown what a person sees on the Play page and gives " +
+        "its units their orders, within " + number.format(handBoard.limits.tokens) + " tokens of output and " +
+        handBoard.limits.replies + " replies. It met the tournament's bots weakest first, each from both sides, and " +
+        "went on to the next group while it took at least half the points.";
+      $("about").hidden = false;
+      $("games-title").textContent = "Games played by hand";
+    }
     if (indexed?.about) {
       $("about").textContent = indexed.about;
       $("about").hidden = false;
@@ -105,14 +118,37 @@
     if (!bot) return;
     $("rating-label").textContent = mapName + " Elo";
     $("rating").textContent = number.format(Math.round(bot.rating));
-    if (board.anchor?.bot === id && bot.kind !== "guest") $("interval").textContent = "Fixed: the scale's anchor";
+    if (hand) $("interval").textContent = "90%: " + bot.interval.join("–") + (bot.provisional ? " · provisional" : "");
+    else if (board.anchor?.bot === id && bot.kind !== "guest") $("interval").textContent = "Fixed: the scale's anchor";
     else if (bot.interval) $("interval").textContent = "95%: " + bot.interval.map(Math.round).join("–");
-    const all = [...bots.values()];
+    const all = hand ? handBoard.rows : [...bots.values()];
     const above = all.filter(b => Math.round(b.rating) > Math.round(bot.rating)).length;
     $("rank").textContent = "#" + (above + 1);
-    $("rank-of").textContent = "of " + all.length + " bots";
+    $("rank-of").textContent = "of " + all.length + (hand ? " playing by hand" : " bots");
     $("record").textContent = record(bot);
     $("win-rate").textContent = winRate(bot);
+    if (hand) byHand(bots);
+  }
+
+  /** What a model's play by hand took, and the season's bots that the same model wrote. */
+  function byHand(bots) {
+    const parts = [];
+    if (hand.turns) {
+      parts.push("A turn took about " + number.format(hand.tokens) + " tokens of output and " + number.format(Math.round(hand.seconds)) +
+        " seconds. " + number.format(hand.short) + " of its " + number.format(hand.turns) + " turns ran out of budget.");
+    }
+    if (hand.dollars != null) parts.push("A game cost about $" + hand.dollars.toFixed(2) + ".");
+    $("hand-note").textContent = parts.join(" ");
+    $("hand-note").hidden = !parts.length;
+    const built = (hand.bots ?? []).filter(other => bots.has(other));
+    if (!built.length) return;
+    const line = $("built");
+    line.replaceChildren("Bots this model wrote, on the same scale: ");
+    for (const [i, other] of built.entries()) {
+      if (i) line.append(", ");
+      line.append(botLink(other, bots), " " + number.format(Math.round(bots.get(other).rating)));
+    }
+    line.hidden = false;
   }
 
   /** Each opponent's record against this bot, strongest first. */
@@ -257,7 +293,7 @@
     request.catch(() => {});
     const hosting = hosted();
     const bots = await leaderboard();
-    const bot = bots.get(id);
+    const bot = hand ? { ...hand, id, name: BitbathBots.handName(hand), kind: "hand" } : bots.get(id);
     const elsewhere = (micro ? ISLETS_STANDINGS : MICRO_STANDINGS).rows.some(r => r.bot === id);
     if (!bot && !indexed && !elsewhere) {
       document.title = "Bot not found | Bitbath";
@@ -307,6 +343,7 @@
     } else {
       $("games-note").textContent = micro
         ? "The Micro season's games weren't kept, so only its standing is here."
+        : hand ? "None of its games are on the site yet."
         : "None of its games in " + data.season + " are on the site yet. The arena's runner sends them.";
     }
     people(data.people, Boolean(bot && playable));

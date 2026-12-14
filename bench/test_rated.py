@@ -1,0 +1,1089 @@
+"""Tests for the rated games of models that play by hand, and for their
+table (rated.py). Most of them play no game: a stand-in for the runner
+leaves what a game would. The games at the end are played through the
+runner, by the stand-in that plays by rule, and are skipped where the
+runner isn't built.
+
+    python -m unittest bench.test_rated
+"""
+
+import base64
+import contextlib
+import gzip
+import hashlib
+import io
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from bench import arena, cli, play, rated, uploads
+from bench.player import LIMITS
+from bench.sandbox import ROOT, BenchmarkError, archive_of
+from bench.test_play import arguments, entered, runner_built
+
+# The reference bots' ratings as the bots' table has them, and as a rated game takes them.
+RATINGS = {"supply": 138.2, "forager": 604.5, "naval": 1000.0, "brigantine": 1276.6, "armada": 1582.49,
+           "breakwater": 1668.0, "trident": 1735.4}
+ELO = {"supply": 138, "forager": 605, "naval": 1000, "brigantine": 1277, "armada": 1582, "breakwater": 1668,
+       "trident": 1735}
+PRICES = {"input": 0.10, "cached": 0.01, "written": 0.125, "output": 0.50}
+# What a whole game uses here, which costs $1.10 at those prices.
+USAGE = {"input": 1_000_000, "cached": 0, "written": 0, "output": 2_000_000, "reasoning": 1_800_000}
+TOTALS = {"turns": 300, "replies": 900, "orders": 600, "refused": 30, "ended": {"player": 297, "tokens": 2, "replies": 1},
+          "seconds": 9000.0, "sent": 570, "usage": USAGE}
+STAGES = [["supply", "forager", "naval"], ["brigantine", "armada"], ["breakwater", "trident"]]
+
+
+def as_rated(track, name, root=None):
+    """What stands in for a reference bot's sha256, where no bot's files are read."""
+    return "as-rated-" + name
+
+
+def site_files(root, season="islets-9", without=(), sha256=as_rated):
+    """A repository as far as the tables go: the bots' table of a season, two
+    of its bots built by models, and the arena's and the entries' records
+    that say which model built each and what each reference bot was."""
+    rows = [{"bot": bot, "rating": rating, "interval": [rating - 40, rating + 40], "wins": 3, "draws": 0, "losses": 3,
+             "kind": "reference"} for bot, rating in RATINGS.items() if bot not in without]
+    built = {"gpt-6-luna-1h": ("20261201-000000-gpt-6-luna", "gpt-6-luna", 902.4),
+             "gpt-6-sol-gpu": ("20261205-074601-gpt-6-sol-gpu", "gpt-6-sol", 1631.0)}
+    rows += [{"bot": bot, "rating": rating, "interval": [rating - 40, rating + 40], "wins": 3, "draws": 0, "losses": 3,
+              "kind": "entry"} for bot, (_, _, rating) in built.items()]
+    table = {"season": season, "date": "2026-12-14", "games": 6840, "anchor": {"bot": "naval", "rating": 1000.0},
+             "rows": rows}
+    files = {root / "web" / "islets-standings.js":
+             "// Generated from Islets arena results by bench/leaderboard.py.\nconst ISLETS_STANDINGS = "
+             + json.dumps(table, indent=2) + ';\nif (typeof module !== "undefined") module.exports = ISLETS_STANDINGS;\n',
+             root / "arena" / season / "arena.json": json.dumps({"kit_commit": "0123456789abcdef0123", "bots": {
+                 **{bot: {"kind": "reference", "source": f"bots/{bot}_bot.py",
+                          **({"sha256": sha256(None, bot)} if sha256 else {})} for bot in RATINGS},
+                 "a-guest": {"kind": "guest", "source": "guests/a-guest", "sha256": "a-guest's"},
+                 **{bot: {"kind": "entry", "source": entry} for bot, (entry, _, _) in built.items()}}})}
+    for entry, model, _ in built.values():
+        files[root / "entries" / entry / "entry.json"] = json.dumps({"id": entry, "model": model})
+    for path, text in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode())
+    return root
+
+
+def finished(player, opponent, took, side=1, seed=1001, stage=1, season="islets-9-hand", **changes):
+    """The record of a rated game that counts, in which the player took
+    `took` points."""
+    winner = side if took == 1 else 0 if took == 0.5 else 3 - side
+    record = {"id": f"{player}-vs-{opponent}-p{side}-s{seed}", "track": "islets", "config": "configs/islets.toml",
+              "seed": seed, "side": side, "round_limit": None, "model": "gpt-6-luna", "provider": "openai",
+              "effort": "medium", "limits": dict(LIMITS), "opponent": opponent,
+              "started": "2026-12-20T10:00:00+00:00", "finished": "2026-12-20T13:00:00+00:00",
+              "rated": {"player": player, "season": season, "stage": stage},
+              "result": {"winner": winner, "won": took == 1, "drawn": took == 0.5,
+                         "reason": "draw" if took == 0.5 else "cities", "round": 300},
+              "void": None, "totals": TOTALS, "cost": {"dollars": 1.1, "prices": PRICES}}
+    record.update(changes)
+    return record
+
+
+def kept(record):
+    """Keeps a game's record where the games played by hand are, after those there."""
+    number = len(list(play.PLAYS.glob("*/play.json"))) if play.PLAYS.is_dir() else 0
+    record["id"] = f"20261220-10{number:04d}-{record['id']}"
+    directory = play.PLAYS / record["id"]
+    directory.mkdir(parents=True)
+    (directory / "play.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+    return record
+
+
+def replay_of(names, winner, commands=("a command", "another"), stderr=("", "")):
+    """A replay as far as a game's record and its publishing read one."""
+    header = {"type": "header", "bitbath": "0.1.0", "protocol": "1", "generator": "4", "map": "seed:1001",
+              "players": [{"command": command, "name": name} for command, name in zip(commands, names)]}
+    result = {"type": "result", "winner": winner, "reason": "draw" if winner == 0 else "cities", "round": 300,
+              "cities": [2, 2], "units": [9, 9], "army": [900, 900], "stderr": list(stderr),
+              "stats": [{"timeouts": 0, "missed_turns": 0}, {"timeouts": 0, "missed_turns": 0}]}
+    turns = ['{"type":"init","player":1}', '{"type":"turn","round":1,"orders":["move 1 3,4"]}']
+    lines = [json.dumps(header, sort_keys=True, separators=(",", ":")), *turns,
+             json.dumps(result, sort_keys=True, separators=(",", ":"))]
+    return ("\n".join(lines) + "\n").encode()
+
+
+class Runner:
+    """In place of the runner: each game comes out as a table says, and is
+    lost where the table doesn't say. A game's entry is the points its
+    player takes, "void" for a game the player gave up, "slow" for one that
+    goes on until it is stopped, or a list of those, one for each time the
+    game is played."""
+
+    def __init__(self, results=None, takes=0.0):
+        self.results, self.takes, self.lock = results or {}, takes, threading.Lock()
+        self.played, self.commands, self.going, self.most = [], {}, 0, 0
+        self.release = threading.Event()
+
+    def __call__(self, game, stop):
+        record = game.record
+        spec = (record["opponent"], record["side"], record["seed"])
+        with self.lock:
+            self.played.append(spec)
+            self.commands[spec] = game.command
+            self.going += 1
+            self.most = max(self.most, self.going)
+            entry = self.results.get(spec, 0)
+            if isinstance(entry, list):
+                entry = entry[min(self.played.count(spec), len(entry)) - 1]
+        try:
+            return self.game(game, spec[1], entry, stop)
+        finally:
+            with self.lock:
+                self.going -= 1
+
+    def game(self, game, side, entry, stop):
+        record, directory = game.record, game.directory
+        summary = {"round": 300, "stopped": None, "totals": TOTALS}
+        if entry == "slow":
+            # A game that is at round 12 and has used half of what a whole one does.
+            half = {kind: number // 2 for kind, number in USAGE.items()}
+            summary.update(round=12 * side, totals={**TOTALS, "turns": 12, "usage": half})
+            (directory / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+            while not stop.wait(0.01):
+                if self.release.is_set():
+                    break
+            else:
+                return False
+            summary.update(round=300, totals=TOTALS)
+            entry = 0
+        if entry == "void":
+            summary["stopped"], entry = "the model's API has been failing (a test)", 0
+        winner = side if entry == 1 else 0 if entry == 0.5 else 3 - side
+        names = [game.command[game.command.index(option) + 1] for option in ("--name1", "--name2")] \
+            if "--name1" in game.command else [f"player {side}", record["opponent"]][::1 if side == 1 else -1]
+        (directory / "replay.bbr").write_bytes(replay_of(names, winner))
+        (directory / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+        time.sleep(self.takes)
+        return True
+
+
+def setup(model="gpt-6-luna", effort="medium", prices=PRICES):
+    """What a run's games have in common, with nothing checked or built."""
+    track = {"name": "islets", "check_config": "configs/islets.toml", "python_kit": "kits/python/bitbath.py",
+             "maps": [{"config": "configs/islets.toml", "seeds": "1001-1020"}],
+             "references": {bot: f"bots/{bot}_bot.py" for bot in RATINGS}}
+    by_rule = model == "scripted"
+    return play.Setup(track, model, "scripted" if by_rule else "openai", None if by_rule else effort, dict(LIMITS),
+                      None if by_rule else prices, Path("bitbath"),
+                      {bot: f"python bots/{bot}_bot.py" for bot in RATINGS}, None)
+
+
+def unstamped(text):
+    """What a run printed, without the times of day."""
+    return re.sub(r"\[\d\d:\d\d\]", "[..]", text)
+
+
+class Players(unittest.TestCase):
+    def test_a_player_is_a_model_at_an_effort(self):
+        self.assertEqual(rated.player_name("gpt-6-luna", "medium"), "gpt-6-luna-medium-hand")
+        self.assertEqual(rated.player_name("gpt-6.3-astra", "xhigh"), "gpt-6-3-astra-xhigh-hand")
+        self.assertEqual(rated.player_name("openai/gpt-6-sol", "high"), "gpt-6-sol-high-hand")
+        self.assertEqual(rated.player_name("scripted", None), "scripted-hand")
+        # A name is at most 32 characters, and the effort is never what is cut.
+        name = rated.player_name("a-model-with-a-very-long-name-indeed", "medium")
+        self.assertEqual((name, len(name)), ("a-model-with-a-very-medium-hand", 31))
+
+
+class TheSchedule(unittest.TestCase):
+    def stage(self, bots, *took, seed=1001):
+        return dict(zip(((bot, side, seed) for bot in bots for side in (1, 2)), took))
+
+    def test_a_stage_is_each_of_its_bots_from_both_sides(self):
+        self.assertEqual(rated.schedule("islets", {}, [1001]),
+                         (1, [("supply", 1, 1001), ("supply", 2, 1001), ("forager", 1, 1001), ("forager", 2, 1001),
+                              ("naval", 1, 1001), ("naval", 2, 1001)], None))
+        # A game that counts isn't played again.
+        done = {("supply", 1, 1001): 1, ("naval", 2, 1001): 0}
+        self.assertEqual(rated.schedule("islets", done, [1001])[1],
+                         [("supply", 2, 1001), ("forager", 1, 1001), ("forager", 2, 1001), ("naval", 1, 1001)])
+        self.assertEqual([list(stage) for stage in rated.STAGES["islets"]], STAGES)
+
+    def test_half_of_a_stages_points_go_on_to_the_next(self):
+        first = self.stage(STAGES[0], 1, 1, 0.5, 0, 0, 0)
+        self.assertEqual(rated.schedule("islets", first, [1001]),
+                         (1, [], "it took 2.5 of 6 points in stage 1, under the half that goes on to stage 2"))
+        first = self.stage(STAGES[0], 1, 1, 0.5, 0.5, 0, 0)
+        second = [("brigantine", 1, 1001), ("brigantine", 2, 1001), ("armada", 1, 1001), ("armada", 2, 1001)]
+        self.assertEqual(rated.schedule("islets", first, [1001]), (2, second, None))
+        # A stage half played is played out before its points are counted.
+        self.assertEqual(rated.schedule("islets", {**first, second[0]: 0, second[1]: 0}, [1001]), (2, second[2:], None))
+        done = {**first, **self.stage(STAGES[1], 0, 0, 0.5, 1)}
+        self.assertEqual(rated.schedule("islets", done, [1001]),
+                         (2, [], "it took 1.5 of 4 points in stage 2, under the half that goes on to stage 3"))
+        done = {**first, **self.stage(STAGES[1], 1, 0, 1, 0)}
+        self.assertEqual(rated.schedule("islets", done, [1001])[:2],
+                         (3, [("breakwater", 1, 1001), ("breakwater", 2, 1001), ("trident", 1, 1001),
+                              ("trident", 2, 1001)]))
+        # The last stage goes on to nothing, however it went.
+        done.update(self.stage(STAGES[2], 0, 0, 0, 0))
+        self.assertEqual(rated.schedule("islets", done, [1001]), (3, [], "it has played every stage"))
+
+    def test_more_maps_are_more_games_of_each_stage(self):
+        done = self.stage(STAGES[0], 1, 1, 1, 1, 1, 1)
+        number, due, through = rated.schedule("islets", done, [1001, 1002])
+        self.assertEqual((number, through), (1, None))
+        self.assertEqual(due, [(bot, side, 1002) for bot in STAGES[0] for side in (1, 2)])
+        # The points of a stage are those on all of its maps.
+        done.update(self.stage(STAGES[0], 0, 0, 0, 0, 0, 0.5, seed=1002))
+        self.assertEqual(rated.schedule("islets", done, [1001, 1002])[0], 2)
+        track = {"name": "islets", "maps": [{"config": "configs/islets.toml", "seeds": "1001-1020"}]}
+        self.assertEqual((rated.maps(track, 1), rated.maps(track, 3)), ([1001], [1001, 1002, 1003]))
+        for count in (0, 21):
+            with self.assertRaisesRegex(BenchmarkError, "--maps: the islets tournament has 20 maps, so give 1 to 20"):
+                rated.maps(track, count)
+
+    def test_a_game_counts_if_it_was_played_as_every_players_are(self):
+        game = finished("a-player", "naval", 1)
+        self.assertIsNone(rated.uncounted(game))
+        for changes, why in (({"finished": None}, "it isn't over"),
+                             ({"void": "the player gave the game up: it cost too much"},
+                              "the player gave the game up: it cost too much"),
+                             ({"result": None}, "it has no result"),
+                             ({"round_limit": 40}, "it was cut short"),
+                             ({"limits": {**LIMITS, "tokens": LIMITS["tokens"] * 2}},
+                              "it was played with another budget for a turn than the standing one")):
+            self.assertEqual(rated.uncounted({**game, **changes}), why)
+        self.assertEqual([rated.points(finished("a-player", "naval", took)) for took in (1, 0.5, 0)], [1, 0.5, 0])
+
+
+# The site's rating of a person from results against bots, as the cases below ask for it.
+SITES_RATING = """\
+import { pathToFileURL } from "node:url";
+const model = await import(pathToFileURL(process.argv[2]).href);
+console.log(JSON.stringify(JSON.parse(process.argv[3]).map(results => {
+  let weights = model.prior, narrowest = Infinity;
+  for (const [elo, score] of results) {
+    weights = model.againstBot(weights, elo, score);
+    narrowest = Math.min(narrowest, model.estimate(weights).deviation);
+  }
+  return { ...model.estimate(weights), narrowest };
+})));
+"""
+
+
+class TheRating(unittest.TestCase):
+    def games(self, **took):
+        return [(ELO[bot], points) for bot, each in took.items() for points in each]
+
+    def test_it_is_the_sites_rating_of_a_person(self):
+        """These are what site/rating-model.mjs makes of the same results."""
+        for results, rating, deviation, interval in (
+                ({}, 1000, 350, [425, 1575]),
+                ({"supply": [0], "naval": [0]}, 414, 262, [-10, 850]),
+                ({"supply": [0, 0], "forager": [0, 0], "naval": [0, 0]}, 139, 193, [-190, 445]),
+                ({"supply": [1, 1], "forager": [1, 0], "naval": [0, 0]}, 689, 173, [405, 975]),
+                ({"supply": [0.5], "forager": [0.5], "naval": [1], "trident": [0.5]}, 1040, 231, [670, 1430]),
+                ({"supply": [1, 1], "forager": [1, 1], "naval": [1, 1], "brigantine": [1, 1], "armada": [0, 0],
+                  "breakwater": [0, 0], "trident": [0, 0]}, 1310, 135, [1085, 1530])):
+            self.assertEqual(rated.rating(self.games(**results)),
+                             {"rating": rating, "deviation": deviation, "interval": interval,
+                              "provisional": deviation > 150})
+
+    def test_the_order_of_the_games_doesnt_matter(self):
+        games = self.games(supply=[1, 1], forager=[1, 0.5], naval=[0, 1], brigantine=[0, 0], armada=[0.5, 0])
+        first = rated.rating(games)
+        for seed in range(5):
+            shuffled = list(games)
+            random.Random(seed).shuffle(shuffled)
+            self.assertEqual(rated.rating(shuffled), first)
+
+    @unittest.skipUnless(shutil.which("node"), "node isn't installed")
+    def test_it_agrees_with_the_sites_own_code(self):
+        chance = random.Random(7)
+        cases = [[(chance.choice(list(ELO.values())), chance.choice((0, 0, 0.5, 1, 1)))
+                  for _ in range(chance.randrange(15))] for _ in range(40)]
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp, "rating.mjs")
+            script.write_text(SITES_RATING, encoding="utf-8")
+            done = subprocess.run(["node", str(script), str(ROOT / "site" / "rating-model.mjs"), json.dumps(cases)],
+                                  capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        theirs = json.loads(done.stdout)
+        # The site keeps a person's rating at least 80 wide, which a model's isn't held to: no case gets there.
+        self.assertTrue(all(case["narrowest"] is None or case["narrowest"] > 85 for case in theirs))
+        for results, case in zip(cases, theirs):
+            mine = rated.rating(results)
+            self.assertEqual((mine["rating"], mine["deviation"], mine["interval"]),
+                             (case["elo"], case["deviation"], case["interval"]), results)
+
+
+class TheSameBots(unittest.TestCase):
+    """A rated game is against the bot that the season of bots rated."""
+
+    def setUp(self):
+        self.root = Path(entered(self, tempfile.TemporaryDirectory()))
+        self.files = {"bots/one_bot.py": b"import helper\n", "bots/helper.py": b"# helps\n", "bots/two_bot.rs": b"fn main() {}\n",
+                      "kits/python/bitbath.py": b"# the kit\n"}
+        for path, content in self.files.items():
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_bytes(content)
+        self.track = {"name": "islets", "python_kit": "kits/python/bitbath.py", "references": {
+            "one": {"files": ["bots/one_bot.py", "bots/helper.py"], "run": "python one_bot.py"},
+            "two": {"files": ["bots/two_bot.rs"], "run": "./two_bot", "build": "rustc -O two_bot.rs"}}}
+
+    def sha256(self, files):
+        return hashlib.sha256(archive_of(files)).hexdigest()
+
+    def test_a_bot_is_its_files_the_kit_and_its_commands(self):
+        # As the arena makes a reference bot's directory: its files side by side, the kit beside Python, a bot.toml.
+        one = {"one_bot.py": b"import helper\n", "helper.py": b"# helps\n", "bitbath.py": b"# the kit\n",
+               "bot.toml": b'run = "python one_bot.py"\n'}
+        two = {"two_bot.rs": b"fn main() {}\n", "bot.toml": b'run = "./two_bot"\nbuild = "rustc -O two_bot.rs"\n'}
+        self.assertEqual(rated.here(self.track, "one", self.root), self.sha256(one))
+        self.assertEqual(rated.here(self.track, "two", self.root), self.sha256(two))
+        # A change to any of them is another bot.
+        for path, name in (("bots/one_bot.py", "one_bot.py"), ("bots/helper.py", "helper.py"),
+                           ("kits/python/bitbath.py", "bitbath.py")):
+            (self.root / path).write_bytes(self.files[path] + b"# changed\n")
+            self.assertEqual(rated.here(self.track, "one", self.root), self.sha256({**one, name: one[name] + b"# changed\n"}))
+            (self.root / path).write_bytes(self.files[path])
+        self.assertEqual(rated.here(self.track, "one", self.root), self.sha256(one))
+
+    def test_it_is_what_the_arena_has_of_the_repositorys_bots(self):
+        # The arena's own way with the bots of the real track, from the files as they are here.
+        track = play.tracks.load("islets")
+        for name, spec in track["references"].items():
+            files = arena.reference_files(spec, lambda path: (ROOT / path).read_bytes(), track["python_kit"])
+            self.assertEqual(rated.here(track, name), self.sha256(files), name)
+
+    def test_a_changed_bot_isnt_the_one_that_was_rated(self):
+        site_files(self.root, sha256=lambda track, name: rated.here(self.track, "one", self.root))
+        with mock.patch.object(rated, "ROOT", self.root), mock.patch.object(play, "ROOT", self.root):
+            self.assertEqual(rated.as_rated(self.root, "islets-9")["naval"],
+                             (rated.here(self.track, "one", self.root), "0123456789abcdef0123"))
+            self.assertNotIn("a-guest", rated.as_rated(self.root, "islets-9"))
+            track = {**self.track, "references": {"naval": self.track["references"]["one"]}}
+            self.assertEqual(rated.same_bot(track, "islets-9", "naval"), rated.here(self.track, "one", self.root))
+            (self.root / "bots/helper.py").write_bytes(b"# helps otherwise\n")
+            with self.assertRaisesRegex(BenchmarkError, r"^naval isn't the bot that islets-9 rated: bots/one_bot\.py, or a "
+                                                        r"file it runs with, isn't as it is in commit 0123456789ab the "
+                                                        r"season's bots are from\. A rated game against it wouldn't be "
+                                                        r"against the bot its rating is of: put those files back, or have "
+                                                        r"the arena carry the season on with the bots as they are now$"):
+                rated.same_bot(track, "islets-9", "naval")
+            # Without the arena's record of the season there is nothing to hold a bot to.
+            self.assertEqual((rated.as_rated(self.root, "islets-8"), rated.same_bot(track, "islets-8", "naval")), ({}, None))
+
+
+class TheTable(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(entered(self, tempfile.TemporaryDirectory()))
+        entered(self, mock.patch.object(play, "PLAYS", self.tmp / "plays"))
+        self.root = site_files(self.tmp / "root")
+
+    def a_season(self):
+        medium, high = "gpt-6-luna-medium-hand", "gpt-6-luna-high-hand"
+        for bot, side, took in (("supply", 1, 1), ("supply", 2, 1), ("forager", 1, 1), ("forager", 2, 0), ("naval", 1, 0)):
+            kept(finished(medium, bot, took, side))
+        kept(finished(medium, "naval", 0, 2, finished="2026-12-21T02:00:00+00:00", cost=None))
+        for bot in STAGES[0]:
+            for side in (1, 2):
+                kept(finished(high, bot, 0, side, effort="high", cost={"dollars": 2.5, "prices": PRICES},
+                              totals={**TOTALS, "turns": 150, "ended": {"player": 150}, "seconds": 9000.0}))
+        # Games that don't count, and games that aren't this season's players'.
+        kept(finished(medium, "naval", 1, void="the player's seat ran out of time on 2 of its turns"))
+        kept(finished(medium, "naval", 1, round_limit=40))
+        kept(finished(medium, "naval", 1, season="islets-8-hand"))
+        kept(finished(medium, "a-guest", 1))
+        kept(finished("scripted-hand", "naval", 1, model="scripted", provider="scripted", effort=None, cost=None))
+        (play.PLAYS / "20261211-051556-gpt-6-luna-vs-naval").mkdir()
+        (play.PLAYS / "20261211-051556-gpt-6-luna-vs-naval" / "play.json").write_text(
+            json.dumps({k: v for k, v in finished("x", "naval", 1).items() if k != "rated"}), encoding="utf-8")
+
+    def test_each_player_is_rated_from_its_games_that_count(self):
+        self.a_season()
+        table = rated.standings(self.root, "islets")
+        self.assertEqual({k: v for k, v in table.items() if k != "rows"},
+                         {"season": "islets-9-hand", "against": "islets-9", "date": "2026-12-21", "limits": LIMITS,
+                          "stages": STAGES})
+        self.assertEqual(table["rows"], [
+            {"player": "gpt-6-luna-medium-hand", "model": "gpt-6-luna", "effort": "medium", "rating": 689,
+             "deviation": 173, "interval": [405, 975], "provisional": True, "wins": 3, "draws": 0, "losses": 3,
+             "stage": 1, "bots": ["gpt-6-luna-1h"], "turns": 1800, "short": 18, "tokens": 6667, "seconds": 30.0,
+             "dollars": None},
+            {"player": "gpt-6-luna-high-hand", "model": "gpt-6-luna", "effort": "high", "rating": 139,
+             "deviation": 193, "interval": [-190, 445], "provisional": True, "wins": 0, "draws": 0, "losses": 6,
+             "stage": 1, "bots": ["gpt-6-luna-1h"], "turns": 900, "short": 0, "tokens": 13333, "seconds": 60.0,
+             "dollars": 2.5}])
+        # The stand-in that plays by rule is a player only where it is asked for.
+        self.assertEqual([row["player"] for row in rated.standings(self.root, "islets", scripted=True)["rows"]],
+                         ["scripted-hand", "gpt-6-luna-medium-hand", "gpt-6-luna-high-hand"])
+        # What a player has played is its games that count, each once: the first of a game played twice.
+        self.assertEqual(rated.played("islets-9-hand", "gpt-6-luna-medium-hand"),
+                         {("supply", 1, 1001): 1, ("supply", 2, 1001): 1, ("forager", 1, 1001): 1,
+                          ("forager", 2, 1001): 0, ("naval", 1, 1001): 0, ("naval", 2, 1001): 0,
+                          ("a-guest", 1, 1001): 1})
+        kept(finished("gpt-6-luna-medium-hand", "naval", 1, 2))
+        self.assertEqual(rated.played("islets-9-hand", "gpt-6-luna-medium-hand")[("naval", 2, 1001)], 0)
+        self.assertEqual(rated.standings(self.root, "islets")["rows"], table["rows"])
+
+    def test_a_player_is_set_beside_the_bots_its_model_built(self):
+        self.assertEqual(dict(rated.built_by(self.root, "islets-9")),
+                         {"gpt-6-luna": ["gpt-6-luna-1h"], "gpt-6-sol": ["gpt-6-sol-gpu"]})
+        self.assertEqual(dict(rated.built_by(self.root, "islets-8")), {})
+        kept(finished("gpt-6-sol-low-hand", "naval", 1, model="gpt-6-sol", effort="low", stage=3))
+        kept(finished("gpt-unlisted-low-hand", "naval", 0, model="gpt-unlisted", effort="low"))
+        rows = {row["player"]: row for row in rated.standings(self.root, "islets")["rows"]}
+        self.assertEqual([(row["bots"], row["stage"]) for row in rows.values()], [(["gpt-6-sol-gpu"], 3), ([], 1)])
+
+    def test_the_file_the_site_reads(self):
+        dest = self.root / "web" / "islets-hand-standings.js"
+        # With no game played, the table is written without rows, as it is checked in.
+        self.assertEqual(rated.refresh(self.root)["rows"], [])
+        empty = dest.read_bytes()
+        lines = empty.decode().split("\n")
+        self.assertEqual((lines[0], lines[1], lines[-2], lines[-1]),
+                         ("// Generated from the games that models played by hand by bench/rated.py.",
+                          "const ISLETS_HAND_STANDINGS = {",
+                          'if (typeof module !== "undefined") module.exports = ISLETS_HAND_STANDINGS;', ""))
+        self.assertNotIn(b"\r", empty)
+        self.assertEqual(json.loads("{" + "\n".join(lines[2:-2])[:-1]),
+                         {"season": "islets-9-hand", "against": "islets-9", "date": None, "limits": LIMITS,
+                          "stages": STAGES, "rows": []})
+        self.a_season()
+        table = rated.refresh(self.root)
+        full = dest.read_bytes()
+        self.assertEqual(json.loads(full.decode().split(" = ", 1)[1].rsplit(";\nif ", 1)[0]), table)
+        self.assertEqual([row["player"] for row in table["rows"]], ["gpt-6-luna-medium-hand", "gpt-6-luna-high-hand"])
+        self.assertEqual(sorted(p.name for p in dest.parent.iterdir()), ["islets-hand-standings.js", "islets-standings.js"])
+        # It is the same file however often it is written, and a clone without the games keeps it as it came.
+        rated.refresh(self.root)
+        self.assertEqual(dest.read_bytes(), full)
+        with mock.patch.object(play, "PLAYS", self.tmp / "nothing-played"):
+            self.assertEqual(rated.refresh(self.root)["rows"], [])
+        self.assertEqual(dest.read_bytes(), full)
+
+    @unittest.skipUnless(shutil.which("node"), "node isn't installed")
+    def test_the_file_is_one_a_page_and_a_script_can_load(self):
+        self.a_season()
+        rated.refresh(self.root)
+        dest = self.root / "web" / "islets-hand-standings.js"
+        done = subprocess.run(["node", "-e", "const t = require(process.argv[1]); console.log(t.season, t.rows.length)",
+                               str(dest)], capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "islets-9-hand 2"), done.stderr)
+
+    def test_what_is_printed(self):
+        self.assertEqual(rated.shown(rated.standings(self.root, "islets")), "No rated game counts yet in islets-9-hand.")
+        self.a_season()
+        lines = rated.shown(rated.standings(self.root, "islets")).splitlines()
+        self.assertEqual(lines[0], "Played by hand against the bots of islets-9; a rating with a ? is provisional:")
+        self.assertEqual([line.split() for line in lines[1:]], [
+            ["#", "player", "rating", "90%", "range", "W", "D", "L", "tokens", "a", "turn", "ran", "out", "a", "game"],
+            ["1", "gpt-6-luna-medium-hand", "689?", "405..975", "3", "0", "3", "6,667", "18", "of", "1,800", "-"],
+            ["2", "gpt-6-luna-high-hand", "139?", "-190..445", "0", "0", "6", "13,333", "0", "of", "900", "$2.50"]])
+        # The columns line up.
+        self.assertEqual((lines[1].index("rating"), lines[1].index("a game")),
+                         (lines[2].index("689?"), lines[3].index("$2.50")))
+        self.assertEqual(lines[2].index("689?"), lines[3].index("139?"))
+
+    def test_the_command_rates_and_says_what_doesnt_count(self):
+        self.a_season()
+        out = io.StringIO()
+        with mock.patch.object(rated, "ROOT", self.root), contextlib.redirect_stdout(out):
+            play.play(arguments("--standings"))
+        lines = out.getvalue().splitlines()
+        self.assertEqual(lines[0], "Played by hand against the bots of islets-9; a rating with a ? is provisional:")
+        self.assertEqual(lines[4:], [
+            "  doesn't count: 20261220-100012-gpt-6-luna-medium-hand-vs-naval-p1-s1001: the player's seat ran out of "
+            "time on 2 of its turns",
+            "  doesn't count: 20261220-100013-gpt-6-luna-medium-hand-vs-naval-p1-s1001: it was cut short"])
+        self.assertTrue((self.root / "web" / "islets-hand-standings.js").is_file())
+
+
+class GamesAtOnce(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(entered(self, tempfile.TemporaryDirectory()))
+        self.begun, self.said = [], []
+        entered(self, mock.patch.object(rated, "LOOK", 0.02))
+
+    def begin(self, spec):
+        bot, side, seed = spec
+        self.begun.append(spec)
+        directory = self.tmp / f"{bot}-{side}-{seed}"
+        directory.mkdir()
+        return play.Game(directory, {"opponent": bot, "side": side, "seed": seed}, [], {})
+
+    def together(self, runner, specs, at_once, **how):
+        with mock.patch.object(rated, "run", runner):
+            return rated.together(setup(), specs, self.begin, at_once, say=self.said.append, **how)
+
+    def test_so_many_games_are_played_at_a_time(self):
+        specs = [(bot, side, 1001) for bot in ("supply", "forager", "naval", "armada") for side in (1, 2)][:7]
+        runner = Runner({specs[0]: 1, specs[1]: 0.5}, takes=0.05)
+        done, stopped = self.together(runner, specs, 3)
+        self.assertEqual((runner.most, stopped, sorted(done), sorted(self.begun)), (3, None, sorted(specs), sorted(specs)))
+        self.assertEqual([(done[spec]["result"]["won"], done[spec]["result"]["drawn"], done[spec]["void"],
+                           done[spec]["cost"]["dollars"]) for spec in specs[:3]],
+                         [(True, False, None, 1.1), (False, True, None, 1.1), (False, False, None, 1.1)])
+        self.assertEqual(sorted(unstamped(line) for line in self.said)[:3], [
+            "  [..] armada, moving first, map 1001: lost by cities in round 300; $1.10",
+            "  [..] forager, moving first, map 1001: lost by cities in round 300; $1.10",
+            "  [..] forager, moving second, map 1001: lost by cities in round 300; $1.10"])
+        self.assertIn("  [..] supply, moving first, map 1001: won by cities in round 300; $1.10", map(unstamped, self.said))
+        self.assertIn("  [..] supply, moving second, map 1001: a draw in round 300; $1.10", map(unstamped, self.said))
+
+    def test_a_run_is_stopped_at_what_it_may_cost(self):
+        # Two of four games are begun, and what they have used so far is over what the run may cost.
+        specs = [(bot, side, 1001) for bot in ("supply", "naval") for side in (1, 2)]
+        runner = Runner({spec: "slow" for spec in specs})
+        done, stopped = self.together(runner, specs, 2, most=1.0)
+        self.assertEqual(stopped, "the run reached the $1 it was allowed to cost")
+        self.assertEqual((len(done), sorted(done), len(runner.played)), (2, sorted(self.begun), 2))
+        for record in done.values():
+            self.assertEqual((record["void"], record.get("result"), record["cost"]["dollars"], record["totals"]["turns"]),
+                             ("the run reached the $1 it was allowed to cost", None, 0.55, 12))
+        self.assertEqual(sorted(unstamped(line).split(": ", 1)[1] for line in self.said),
+                         ["doesn't count: the run reached the $1 it was allowed to cost; $0.55"] * 2)
+        # What the run cost before these games counts too, and a run under its cost goes on.
+        self.begun.clear()
+        for directory in list(self.tmp.iterdir()):
+            shutil.rmtree(directory)
+        done, stopped = self.together(Runner({specs[0]: "slow"}), specs[:1], 1, most=1.0, before=0.5)
+        self.assertEqual((stopped, done[specs[0]]["void"]), ("the run reached the $1 it was allowed to cost",) * 2)
+        for directory in list(self.tmp.iterdir()):
+            shutil.rmtree(directory)
+        done, stopped = self.together(Runner({specs[0]: 1}), specs[:1], 1, most=1.2)
+        self.assertEqual((stopped, done[specs[0]]["void"]), (None, None))
+
+    def test_a_long_run_says_where_its_games_are(self):
+        specs = [("supply", 2, 1001), ("naval", 1, 1001)]
+        runner = Runner({spec: "slow" for spec in specs})
+
+        def say(text):
+            self.said.append(text)
+            if "going:" in text:
+                runner.release.set()
+
+        with mock.patch.object(rated, "BEAT", 0.05), mock.patch.object(rated, "run", runner):
+            done, stopped = rated.together(setup(), specs, self.begin, 2, say=say)
+        self.assertIsNone(stopped)
+        self.assertEqual(unstamped(self.said[0]), "  [..] going: naval/1 round 12, supply/2 round 24; $1.10 so far")
+        self.assertEqual([done[spec]["void"] for spec in specs], [None, None])
+
+    def test_a_game_that_cant_be_begun_ends_the_run_once_the_others_are_over(self):
+        specs = [(bot, 1, 1001) for bot in ("supply", "forager", "naval")]
+        runner = Runner(takes=0.05)
+
+        def begin(spec):
+            if spec[0] == "forager":
+                raise BenchmarkError("forager couldn't be built")
+            return self.begin(spec)
+
+        with mock.patch.object(rated, "run", runner), self.assertRaisesRegex(BenchmarkError, "forager couldn't be built"):
+            rated.together(setup(), specs, begin, 3, say=self.said.append)
+        self.assertEqual((sorted(runner.played), len(self.said)), ([specs[2], specs[0]], 2))
+
+
+class TheRun(unittest.TestCase):
+    """The command, with games that come out as a table says."""
+
+    def setUp(self):
+        self.tmp = Path(entered(self, tempfile.TemporaryDirectory()))
+        self.root = site_files(self.tmp / "root")
+        self.runner = Runner()
+        self.ready = entered(self, mock.patch.object(
+            play, "ready", side_effect=lambda args, opponents, limits=None: setup(args.model, args.effort,
+                                                                                    play.prices_for(args))))
+        self.here = dict.fromkeys(RATINGS)      # a bot's sha256 where it isn't the one the season has
+        for module, name, value in ((play, "PLAYS", self.tmp / "plays"), (rated, "ROOT", self.root),
+                                    (rated, "run", self.runner), (rated, "LOOK", 0.02),
+                                    (rated, "here", lambda track, name: self.here[name] or as_rated(track, name))):
+            entered(self, mock.patch.object(module, name, value))
+
+    def rate(self, *given):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            play.play(arguments("--rated", *given))
+        return unstamped(out.getvalue()).splitlines()
+
+    def records(self):
+        return [json.loads(path.read_text(encoding="utf-8")) for path in sorted(play.PLAYS.glob("*/play.json"))]
+
+    def table(self):
+        text = (self.root / "web" / "islets-hand-standings.js").read_text(encoding="utf-8")
+        return json.loads(text.split(" = ", 1)[1].rsplit(";\nif ", 1)[0])
+
+    def test_a_players_rated_games(self):
+        player = "gpt-6-luna-medium-hand"
+        self.runner.results = {("supply", 1, 1001): 1, ("supply", 2, 1001): 1, ("forager", 1, 1001): 1}
+        lines = self.rate("--model", "gpt-6-luna", "--max-cost", "20")
+        self.assertEqual(lines[:2], [f"{player}: gpt-6-luna at medium effort, by hand, in islets-9-hand. A turn: "
+                                     "8 replies, 16,000 tokens, 600 seconds.", "Stage 1 of 3: 6 games, 6 at a time."])
+        self.assertEqual(sorted(lines[2:8]), [
+            "  [..] forager, moving first, map 1001: won by cities in round 300; $1.10",
+            "  [..] forager, moving second, map 1001: lost by cities in round 300; $1.10",
+            "  [..] naval, moving first, map 1001: lost by cities in round 300; $1.10",
+            "  [..] naval, moving second, map 1001: lost by cities in round 300; $1.10",
+            "  [..] supply, moving first, map 1001: won by cities in round 300; $1.10",
+            "  [..] supply, moving second, map 1001: won by cities in round 300; $1.10"])
+        self.assertEqual(lines[8], "Stage 2 of 3: 4 games, 4 at a time.")
+        self.assertEqual(sorted(lines[9:13]), [
+            "  [..] armada, moving first, map 1001: lost by cities in round 300; $1.10",
+            "  [..] armada, moving second, map 1001: lost by cities in round 300; $1.10",
+            "  [..] brigantine, moving first, map 1001: lost by cities in round 300; $1.10",
+            "  [..] brigantine, moving second, map 1001: lost by cities in round 300; $1.10"])
+        self.assertEqual(lines[13:16], [
+            f"{player} has no more games to play: it took 0 of 4 points in stage 2, under the half that goes on to "
+            "stage 3.",
+            "This run cost $11.00.",
+            "Played by hand against the bots of islets-9; a rating with a ? is provisional:"])
+        self.assertEqual(lines[17].split()[:7], ["1", player, "671?", "395..940", "3", "0", "7"])
+        self.assertEqual(lines[18:], ["The table is in web/islets-hand-standings.js. `play --publish` sends the games to "
+                                      "the site; the table gets there when that file is committed and pushed."])
+        # It was readied for every bot of the stages, with the standing budget for a turn.
+        args, bots, limits = self.ready.call_args.args
+        self.assertEqual((bots, limits, args.model), ([bot for stage in STAGES for bot in stage], LIMITS, "gpt-6-luna"))
+        # Each game's record says what it is, and the runner was told the player's name and nothing about its length.
+        records = self.records()
+        self.assertEqual(len(records), 10)
+        for record in records:
+            self.assertRegex(record["id"], rf"^\d{{8}}-\d{{6}}-{player}-vs-{record['opponent']}-p{record['side']}-s1001$")
+            self.assertEqual((record["rated"], record["limits"], record["round_limit"], record["seed"], record["void"]),
+                             ({"player": player, "season": "islets-9-hand",
+                               "stage": 1 if record["opponent"] in STAGES[0] else 2,
+                               "opponent_sha256": "as-rated-" + record["opponent"]}, LIMITS, None, 1001, None))
+            command = self.runner.commands[(record["opponent"], record["side"], 1001)]
+            names = [player, record["opponent"]][::1 if record["side"] == 1 else -1]
+            self.assertEqual([command[command.index(option) + 1] for option in ("--name1", "--name2", "--map")],
+                             [*names, "seed:1001"])
+            self.assertIn(f"--time{record['side']}", command)
+            self.assertNotIn("--set", command)
+            settings = json.loads((play.PLAYS / record["id"] / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual((settings["limits"], settings["max_cost"], settings["effort"]), (LIMITS, 20.0, "medium"))
+        row, = self.table()["rows"]
+        results = [(ELO[r["opponent"]], rated.points(r)) for r in records]
+        self.assertEqual({k: row[k] for k in ("player", "wins", "draws", "losses", "stage", "dollars", "turns")},
+                         {"player": player, "wins": 3, "draws": 0, "losses": 7, "stage": 2, "dollars": 1.1,
+                          "turns": 3000})
+        self.assertEqual({k: row[k] for k in ("rating", "deviation", "interval", "provisional")}, rated.rating(results))
+        self.assertEqual((row["rating"], row["interval"]), (671, [395, 940]))
+
+        # Run again, it has nothing left to play, and plays nothing.
+        lines = self.rate("--model", "gpt-6-luna", "--max-cost", "20")
+        self.assertEqual(lines[1:3], [f"{player} has no more games to play: it took 0 of 4 points in stage 2, under the "
+                                      "half that goes on to stage 3.", "This run cost $0.00."])
+        self.assertEqual((len(self.records()), len(self.runner.played)), (10, 10))
+        # On a second map it plays its first stage's bots again, and its points there are those on both maps.
+        self.runner.most, self.runner.takes = 0, 0.05
+        lines = self.rate("--model", "gpt-6-luna", "--max-cost", "20", "--maps", "2", "--at-once", "4")
+        self.assertEqual((lines[1], lines[8]), (
+            "Stage 1 of 3: 6 games, 4 at a time.",
+            f"{player} has no more games to play: it took 3 of 12 points in stage 1, under the half that goes on to "
+            "stage 2."))
+        self.assertEqual(sorted(self.runner.played[10:]), [(bot, side, 1002) for bot in sorted(STAGES[0]) for side in (1, 2)])
+        self.assertEqual(self.runner.most, 4)
+        row, = self.table()["rows"]
+        self.assertEqual((row["wins"], row["losses"]), (3, 13))
+        # Another effort is another player, with its own games.
+        self.runner.results = {}
+        lines = self.rate("--model", "gpt-6-luna", "--effort", "high", "--max-cost", "20")
+        self.assertEqual(lines[0], "gpt-6-luna-high-hand: gpt-6-luna at high effort, by hand, in islets-9-hand. A turn: "
+                                   "8 replies, 16,000 tokens, 600 seconds.")
+        self.assertEqual(lines[8], "gpt-6-luna-high-hand has no more games to play: it took 0 of 6 points in stage 1, "
+                                   "under the half that goes on to stage 2.")
+        self.assertEqual([(r["player"], r["rating"]) for r in self.table()["rows"]],
+                         [(player, rated.rating(results + [(ELO[bot], 0) for bot in STAGES[0] for _ in (1, 2)])["rating"]),
+                          ("gpt-6-luna-high-hand", 139)])
+
+    def test_a_game_that_doesnt_count_is_played_again(self):
+        self.runner.results = {("supply", 1, 1001): ["void", 1]}
+        lines = self.rate("--model", "gpt-6-luna", "--max-cost", "20")
+        self.assertIn("  [..] supply, moving first, map 1001: doesn't count: the player gave the game up: the model's "
+                      "API has been failing (a test); $1.10", lines[2:8])
+        self.assertEqual(lines[8:12], [
+            "Stage 1 of 3: 1 game, 1 at a time.",
+            "  [..] supply, moving first, map 1001: won by cities in round 300; $1.10",
+            "gpt-6-luna-medium-hand has no more games to play: it took 1 of 6 points in stage 1, under the half that "
+            "goes on to stage 2.",
+            "This run cost $7.70."])
+        self.assertEqual((len(self.records()), self.table()["rows"][0]["wins"]), (7, 1))
+
+        # A game that keeps not counting ends the run, which leaves the table with the games that do.
+        self.runner.results, before = {("forager", 2, 1001): "void"}, len(self.runner.played)
+        with self.assertRaisesRegex(BenchmarkError, "1 of gpt-6-luna-high-hand's games didn't count 2 times running, "
+                                                    "the first against forager, moving second, map 1001: see why in "
+                                                    "plays/, and run this again to go on"):
+            self.rate("--model", "gpt-6-luna", "--effort", "high", "--max-cost", "20")
+        self.assertEqual((self.runner.played[before:].count(("forager", 2, 1001)), len(self.runner.played) - before),
+                         (2, 7))
+        self.assertEqual([(r["player"], r["losses"]) for r in self.table()["rows"]],
+                         [("gpt-6-luna-medium-hand", 5), ("gpt-6-luna-high-hand", 5)])
+        # The next run tries it again, and goes on once it counts.
+        self.runner.results = {("forager", 2, 1001): 1}
+        lines = self.rate("--model", "gpt-6-luna", "--effort", "high", "--max-cost", "20")
+        self.assertEqual(lines[1:3], ["Stage 1 of 3: 1 game, 1 at a time.",
+                                      "  [..] forager, moving second, map 1001: won by cities in round 300; $1.10"])
+
+    def test_a_run_ends_at_what_it_may_cost(self):
+        # Between stages: the games played count, and the next stage waits for another run.
+        self.runner.results = {("supply", 1, 1001): 1, ("supply", 2, 1001): 1, ("forager", 1, 1001): 1}
+        with self.assertRaisesRegex(BenchmarkError, r"the run reached the \$5 it was allowed to cost, after \$6\.60, "
+                                                    "with 4 games of stage 2 still to play: run this again to play them"):
+            self.rate("--model", "gpt-6-luna", "--max-cost", "5")
+        self.assertEqual((len(self.records()), self.table()["rows"][0]["wins"]), (6, 3))
+        lines = self.rate("--model", "gpt-6-luna", "--max-cost", "5")
+        self.assertEqual((lines[1], lines[7]), ("Stage 2 of 3: 4 games, 4 at a time.", "This run cost $4.40."))
+
+        # In the middle of a stage: the games still going are stopped, and don't count.
+        self.runner.results = {("naval", 1, 1001): "slow", ("naval", 2, 1001): "slow"}
+        with self.assertRaisesRegex(BenchmarkError, r"the run reached the \$5 it was allowed to cost, after \$5\.50\. "
+                                                    "The games that were going don't count: run this again with a "
+                                                    "higher --max-cost to play them"):
+            self.rate("--model", "gpt-6-luna", "--effort", "low", "--max-cost", "5")
+        mine = [r for r in self.records() if r["rated"]["player"] == "gpt-6-luna-low-hand"]
+        self.assertEqual(sorted((r["opponent"], r["void"]) for r in mine),
+                         [("forager", None)] * 2 + [("naval", "the run reached the $5 it was allowed to cost")] * 2
+                         + [("supply", None)] * 2)
+        self.assertEqual([(r["player"], r["losses"]) for r in self.table()["rows"]][1], ("gpt-6-luna-low-hand", 4))
+
+    def test_the_stand_in_that_plays_by_rule_isnt_in_the_table(self):
+        self.runner.results = {("supply", 1, 1001): 1, ("supply", 2, 1001): 0.5}
+        lines = self.rate("--model", "scripted")
+        self.assertEqual(lines[0], "scripted-hand: scripted, by hand, in islets-9-hand. A turn: 8 replies, 16,000 tokens, "
+                                   "600 seconds.")
+        self.assertIn("  [..] supply, moving second, map 1001: a draw in round 300", lines[2:8])
+        self.assertEqual(lines[8:], [
+            "scripted-hand has no more games to play: it took 1.5 of 6 points in stage 1, under the half that goes on "
+            "to stage 2.",
+            "No rated game counts yet in islets-9-hand.",
+            "scripted-hand plays by rule, so it isn't in the table. It would stand at 428, 135..715, with 1 won of 6."])
+        self.assertEqual(self.table()["rows"], [])
+        self.assertEqual([r["provider"] for r in self.records()], ["scripted"] * 6)
+
+    def test_what_it_refuses(self):
+        for given, said in (
+                ((), "play --rated needs --model, and --effort unless it is medium"),
+                (("--model", "gpt-6-luna", "--max-cost", "9", "--against", "naval"),
+                 "every player's rated games are played the same way, so --rated doesn't take --against"),
+                (("--model", "gpt-6-luna", "--max-cost", "9", "--seed", "2", "--side", "2", "--rounds", "40",
+                  "--turn-replies", "9", "--turn-tokens", "32000", "--turn-seconds", "60", "--notes", "100"),
+                 "--rated doesn't take --seed, --side, --rounds, --turn-replies, --turn-tokens, --turn-seconds, --notes"),
+                (("--model", "gpt-6-luna", "--max-cost", "9", "--at-once", "0"), "--at-once: give at least 1"),
+                (("--model", "gpt-6-luna"), "play --rated needs --max-cost: the most the whole run may cost, in dollars"),
+                (("--model", "gpt-unlisted", "--max-cost", "9"),
+                 "rated games need prices, and there are none on file for gpt-unlisted: give --prices"),
+                (("--model", "gpt-6-luna", "--max-cost", "9", "--maps", "0"), "--maps: the islets tournament has 20 maps"),
+                (("--model", "gpt-6-luna", "--max-cost", "9", "--standings"),
+                 "--rated plays games: give --standings or --publish on their own, afterward"),
+                (("--model", "gpt-6-luna", "--max-cost", "9", "--publish"),
+                 "--rated plays games: give --standings or --publish on their own, afterward")):
+            with self.assertRaisesRegex(BenchmarkError, said):
+                self.rate(*given)
+        # A model that isn't on the list of prices is rated with the prices it is given.
+        self.assertEqual(self.rate("--model", "gpt-unlisted", "--prices", "1,2", "--max-cost", "90")[9], "This run cost $30.00.")
+        # Every bot a player meets has to be on the bots' table, whose ratings the games are rated by.
+        site_files(self.root, without=("trident", "armada"))
+        with self.assertRaisesRegex(BenchmarkError, "web/islets-standings.js has no rating for armada, trident in "
+                                                    "islets-9, and a player's rated games are rated by the bots' "
+                                                    "ratings there"):
+            self.rate("--model", "gpt-6-luna", "--max-cost", "9")
+        self.assertEqual((len(self.records()), len(self.runner.played)), (6, 6))
+
+    def test_a_bot_that_has_changed_isnt_played(self):
+        self.here["naval"] = "another"
+        with self.assertRaisesRegex(BenchmarkError, "^naval isn't the bot that islets-9 rated: bots/naval_bot.py, or a "
+                                                    "file it runs with, isn't as it is in commit 0123456789ab"):
+            self.rate("--model", "gpt-6-luna", "--max-cost", "20")
+        # No game of the stage was begun, against that bot or another.
+        self.assertEqual((self.records(), self.runner.played), ([], []))
+        # A bot that changes while a stage is played: the games not yet begun against it aren't begun.
+        self.here["naval"] = None
+        begun = self.runner.begun = []
+
+        def changes(game, stop, run=self.runner):
+            begun.append(game.record["opponent"])
+            if len(begun) == 2:
+                self.here["naval"] = "another"
+            return run(game, stop)
+
+        with mock.patch.object(rated, "run", changes), self.assertRaisesRegex(BenchmarkError, "^naval isn't the bot"):
+            self.rate("--model", "gpt-6-luna", "--max-cost", "20", "--at-once", "1")
+        records = self.records()
+        self.assertEqual(sorted(r["opponent"] for r in records), sorted(begun))
+        self.assertLess(begun.count("naval"), 2)
+        self.assertEqual({r["rated"]["opponent_sha256"] for r in records}, {"as-rated-" + r["opponent"] for r in records})
+        # With the bot as it was, the run goes on with the games that weren't played.
+        self.here["naval"] = None
+        lines = self.rate("--model", "gpt-6-luna", "--max-cost", "20")
+        self.assertEqual(lines[1], f"Stage 1 of 3: {6 - len(records)} games, {6 - len(records)} at a time.")
+        self.assertEqual(len(self.records()), 6)
+
+    def test_without_the_arenas_record_the_bots_cant_be_checked(self):
+        site_files(self.root, sha256=None)
+        self.here["naval"] = "another"
+        lines = self.rate("--model", "gpt-6-luna", "--max-cost", "20")
+        self.assertEqual(lines[1:3], ["This machine hasn't the arena's record of islets-9, so the bots can't be checked "
+                                      "against the ones it rated.", "Stage 1 of 3: 6 games, 6 at a time."])
+        self.assertEqual({r["rated"]["opponent_sha256"] for r in self.records()}, {None})
+
+    def test_two_runs_dont_play_one_players_games(self):
+        held = rated.hold("gpt-6-luna-medium-hand")
+        try:
+            with self.assertRaisesRegex(BenchmarkError, "another run is playing gpt-6-luna-medium-hand's rated games"):
+                self.rate("--model", "gpt-6-luna", "--max-cost", "9")
+            self.assertEqual(self.runner.played, [])
+            # Another player's games aren't held up.
+            self.assertEqual(self.rate("--model", "gpt-6-luna", "--effort", "low", "--max-cost", "9")[1],
+                             "Stage 1 of 3: 6 games, 6 at a time.")
+        finally:
+            held.close()
+        self.assertEqual(self.rate("--model", "gpt-6-luna", "--max-cost", "9")[1], "Stage 1 of 3: 6 games, 6 at a time.")
+        self.assertEqual(sorted(p.name for p in play.PLAYS.iterdir() if not p.name[0].isdigit()), [".locks"])
+
+    def test_it_is_one_of_the_benchmarks_commands(self):
+        out, self.runner.takes = io.StringIO(), 0.05
+        with mock.patch.object(sys, "argv", ["benchmark.py", "play", "--rated", "--model", "scripted", "--at-once", "2"]), \
+                contextlib.redirect_stdout(out):
+            cli.main()
+        self.assertEqual((out.getvalue().splitlines()[1], self.runner.most), ("Stage 1 of 3: 6 games, 2 at a time.", 2))
+
+
+class FakeSite:
+    url = "https://example.test"
+
+    def __init__(self, names=()):
+        self.names, self.asked, self.sent = list(names), [], []
+
+    def call(self, path, data=None):
+        if data is None:
+            self.asked.append(path)
+            return {"names": self.names}
+        self.sent.append((path, data))
+        self.names += [game["name"] for game in data["games"]]
+        return {"stored": len(data["games"])}
+
+
+class Publishing(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(entered(self, tempfile.TemporaryDirectory()))
+        entered(self, mock.patch.object(play, "PLAYS", self.tmp / "plays"))
+        self.root = site_files(self.tmp / "root")
+
+    def test_a_replay_is_published_without_this_machines_paths(self):
+        commands = ('"C:\\Users\\someone\\python.exe" "C:\\Users\\someone\\bitbath\\bench\\player.py" '
+                    '"C:\\Users\\someone\\bitbath\\plays\\a-game\\settings.json"',
+                    '"C:\\Users\\someone\\python.exe" bots/naval_bot.py')
+        replay = replay_of(["a-player", "naval"], 2, commands,
+                           ('Traceback: File "C:\\Users\\someone\\bitbath\\bench\\player.py"', "a warning"))
+        self.assertIn(b"someone", replay)
+        public = rated.public(replay)
+        self.assertNotIn(b"someone", public)
+        before, after = replay.split(b"\n"), public.split(b"\n")
+        self.assertEqual((len(after), after[1:3], after[-1]), (len(before), before[1:3], b""))
+        header, result = json.loads(after[0]), json.loads(after[3])
+        self.assertEqual(header["players"], [{"command": "", "name": "a-player"}, {"command": "", "name": "naval"}])
+        self.assertEqual({**json.loads(before[0]), "players": header["players"]}, header)
+        self.assertEqual((result["stderr"], {**json.loads(before[3]), "stderr": ["", ""]}), (["", ""], result))
+        # The lines are written as the runner writes them: compact, with their keys in order.
+        self.assertEqual(after[0], json.dumps(header, sort_keys=True, separators=(",", ":")).encode())
+
+    def games(self):
+        player = "gpt-6-luna-medium-hand"
+        records = [kept(finished(player, "supply", 1, 1)), kept(finished(player, "supply", 0.5, 2)),
+                   kept(finished(player, "naval", 0, 2)),
+                   kept(finished(player, "naval", 1, 1, void="the player gave the game up: it cost too much")),
+                   kept(finished("scripted-hand", "naval", 1, model="scripted", provider="scripted", effort=None))]
+        for record in records:
+            names = [record["rated"]["player"], record["opponent"]][::1 if record["side"] == 1 else -1]
+            (play.PLAYS / record["id"] / "replay.bbr").write_bytes(
+                replay_of(names, record["result"]["winner"], (f"C:\\Users\\someone\\{record['id']}", "python")))
+        return records
+
+    def test_the_site_is_sent_the_games_it_doesnt_have(self):
+        first, second, third, _, _ = self.games()
+        site, out = FakeSite([first["id"]]), io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(rated.publish(self.root, "islets", site), 2)
+        self.assertEqual(out.getvalue(), "Sent 2 games of islets-9-hand to https://example.test.\n")
+        self.assertEqual(site.asked, ["/api/runner/games?season=islets-9-hand"])
+        (path, sent), = site.sent
+        self.assertEqual((path, sent["season"], len(sent["games"])), ("/api/runner/games", "islets-9-hand", 2))
+        replays = [gzip.decompress(base64.b64decode(game.pop("replay"))) for game in sent["games"]]
+        self.assertEqual(sent["games"], [
+            {"name": second["id"], "p1": "supply", "p2": "gpt-6-luna-medium-hand", "seed": 1001, "winner": 0,
+             "round": 300, "reason": "draw"},
+            {"name": third["id"], "p1": "naval", "p2": "gpt-6-luna-medium-hand", "seed": 1001, "winner": 1,
+             "round": 300, "reason": "cities"}])
+        for record, replay in zip((second, third), replays):
+            self.assertEqual(replay, rated.public((play.PLAYS / record["id"] / "replay.bbr").read_bytes()))
+            self.assertNotIn(b"someone", replay)
+        # Sent again, nothing goes: the site has them.
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(rated.publish(self.root, "islets", site), 0)
+        self.assertEqual(out.getvalue().splitlines()[1], "https://example.test has every game of islets-9-hand that counts.")
+        self.assertEqual(len(site.sent), 1)
+
+    def test_they_go_a_few_at_a_time(self):
+        self.games()
+        site = FakeSite()
+        with mock.patch.object(uploads, "PUBLISH_GAMES", 2), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(rated.publish(self.root, "islets", site), 3)
+        self.assertEqual([len(data["games"]) for _, data in site.sent], [2, 1])
+        site = FakeSite()
+        with mock.patch.object(uploads, "PUBLISH_BYTES", 10), contextlib.redirect_stdout(io.StringIO()):
+            rated.publish(self.root, "islets", site)
+        self.assertEqual([len(data["games"]) for _, data in site.sent], [1, 1, 1])
+        # A replay too big for the site is left out, and said.
+        site, out = FakeSite(), io.StringIO()
+        with mock.patch.object(uploads, "MAX_REPLAY", 10), contextlib.redirect_stdout(out):
+            self.assertEqual(rated.publish(self.root, "islets", site), 0)
+        self.assertEqual((site.sent, out.getvalue().count("its replay is too big to publish")), ([], 3))
+
+    def test_the_command_sends_them_with_the_runners_token(self):
+        self.games()
+        saved = self.tmp / "runner.json"
+        saved.write_text(json.dumps({"site": "https://example.test", "token": "a-token"}), encoding="utf-8")
+        before = saved.read_bytes()
+        with mock.patch.object(uploads, "SETTINGS", saved), mock.patch.dict(os.environ):
+            for name in ("BITBATH_SITE", "BITBATH_RUNNER_TOKEN"):
+                os.environ.pop(name, None)
+            found = rated.site()
+            self.assertEqual((found.url, found.token), ("https://example.test", "a-token"))
+            # It asks for nothing and keeps the file as it is; without a token it says where one comes from.
+            self.assertEqual(saved.read_bytes(), before)
+            os.environ["BITBATH_SITE"] = "https://another.test"
+            with self.assertRaisesRegex(BenchmarkError, "publishing needs the runner's token for https://another.test"):
+                rated.site()
+            self.assertEqual(saved.read_bytes(), before)
+        site = FakeSite()
+        with mock.patch.object(rated, "site", return_value=site), mock.patch.object(rated, "ROOT", self.root), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            play.play(arguments("--publish"))
+        self.assertEqual((len(site.sent[0][1]["games"]), out.getvalue()),
+                         (3, "Sent 3 games of islets-9-hand to https://example.test.\n"))
+
+
+# An opponent that never moves, and adds to a file for as long as it runs. It
+# runs on for a while after the runner is gone, as a player does that is
+# waiting for its model's reply.
+HEARTBEAT = """\
+import sys, threading, time
+
+
+def beat():
+    while True:
+        with open(sys.argv[1], "a") as f:
+            f.write(".")
+        time.sleep(0.05)
+
+
+threading.Thread(target=beat, daemon=True).start()
+for line in sys.stdin:
+    pass
+time.sleep(3)
+"""
+
+
+@unittest.skipUnless(runner_built(), "the runner isn't built from the source as it stands")
+class ThroughTheRunner(unittest.TestCase):
+    """Rated games through the runner, with no model: the stand-in that
+    plays by rule, in games that the rules end after 8 rounds."""
+
+    def setUp(self):
+        self.tmp = Path(entered(self, tempfile.TemporaryDirectory()))
+        self.root = site_files(self.tmp / "root")
+        short = self.tmp / "short.toml"
+        rules = (ROOT / "configs" / "islets.toml").read_text(encoding="utf-8")
+        self.assertIn("round_limit = 300", rules)
+        short.write_text(rules.replace("round_limit = 300", "round_limit = 8"), encoding="utf-8")
+        load = play.tracks.load
+        site_files(self.root, sha256=lambda track, name: rated.here(load("islets"), name))
+        for module, name, value in ((play, "PLAYS", self.tmp / "plays"), (rated, "ROOT", self.root),
+                                    (rated, "STAGES", {"islets": (("supply",), ("naval",))}),
+                                    (play.tracks, "load", lambda name: {**load(name), "check_config": str(short)})):
+            entered(self, mock.patch.object(module, name, value))
+
+    def test_a_players_games(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            play.play(arguments("--rated", "--model", "scripted", "--at-once", "2"))
+        lines = out.getvalue().splitlines()
+        self.assertEqual(lines[:2], ["scripted-hand: scripted, by hand, in islets-9-hand. A turn: 8 replies, 16,000 "
+                                     "tokens, 600 seconds.", "Stage 1 of 2: 2 games, 2 at a time."])
+        self.assertRegex(lines[-1], r"^scripted-hand plays by rule, so it isn't in the table\. It would stand at -?\d+, ")
+        records = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(play.PLAYS.glob("*/play.json"))]
+        # Each game ended as the rules end one, with the player keeping up, so each counts.
+        self.assertIn(len(records), (2, 4))
+        for record in records:
+            directory = play.PLAYS / record["id"]
+            self.assertEqual((rated.uncounted(record), record["result"]["round"], record["round_limit"],
+                              record["totals"]["turns"], record["rated"]["player"]), (None, 8, None, 8, "scripted-hand"))
+            # It was against the bot the season rated, which the record names.
+            self.assertEqual(record["rated"]["opponent_sha256"], rated.here(play.tracks.load("islets"), record["opponent"]))
+            self.assertIn(record["result"]["reason"], ("cities", "army", "draw"))
+            self.assertRegex(record["id"], rf"^\d{{8}}-\d{{6}}-scripted-hand-vs-{record['opponent']}-p{record['side']}-s1001$")
+            self.assertEqual(sorted(p.name for p in directory.iterdir()),
+                             ["briefing.txt", "calls.jsonl", "play.json", "replay.bbr", "runner.log", "settings.json",
+                              "summary.json", "turns.jsonl"])
+            # The replay has the player by its name, off the clock, on the side it played.
+            replay = (directory / "replay.bbr").read_bytes()
+            players = json.loads(replay.split(b"\n")[0])["players"]
+            mine, theirs = players[::1 if record["side"] == 1 else -1]
+            self.assertEqual((mine["name"], theirs["name"], "turn_ms" in mine, "turn_ms" in theirs),
+                             ("scripted-hand", record["opponent"], True, False))
+            self.assertIn("settings.json", mine["command"])
+            # What is published of it has no path of this machine, and is the same game.
+            public = rated.public(replay)
+            self.assertNotIn(b"settings.json", public)
+            self.assertNotIn(str(self.tmp).encode(), public)
+            self.assertEqual(public.split(b"\n")[1:-2], replay.split(b"\n")[1:-2])
+            self.assertEqual(play.replay_ends(directory / "replay.bbr")[1]["winner"], json.loads(public.split(b"\n")[-2])["winner"])
+        played = rated.played("islets-9-hand", "scripted-hand")
+        self.assertEqual(sorted(played), sorted((record["opponent"], record["side"], 1001) for record in records))
+        # It went on to the second stage if it took half of the first one's points, and has no game left.
+        first = sum(points for (bot, _, _), points in played.items() if bot == "supply")
+        self.assertEqual(len(records), 4 if first >= 1 else 2)
+        self.assertEqual(rated.schedule("islets", played, [1001])[1], [])
+        # It plays by rule, so the table has no row for it and the site is sent nothing of it.
+        table = (self.root / "web" / "islets-hand-standings.js").read_text(encoding="utf-8")
+        self.assertIn('"rows": []', table)
+        site = FakeSite()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(rated.publish(self.root, "islets", site), 0)
+        self.assertEqual(site.sent, [])
+
+    def test_a_run_that_is_stopped_leaves_nothing_running(self):
+        beats, script = self.tmp / "beats.txt", self.tmp / "heartbeat.py"
+        script.write_text(HEARTBEAT, encoding="utf-8")
+        ready = play.ready(arguments("--model", "scripted", "--against", "supply"), ["supply"])
+        ready.opponents["supply"] = " ".join(play.quoted(part) for part in (sys.executable, script, beats))
+        specs = [("supply", 1, 1001), ("supply", 2, 1001)]
+
+        def begin(spec):
+            return play.begin(ready, spec[0], spec[2], spec[1], name="scripted-hand", play_id=f"a-game-p{spec[1]}",
+                              rated={"player": "scripted-hand", "season": "islets-9-hand", "stage": 1})
+
+        def spent(setup, directory):
+            # Nothing, until both games' opponents are running.
+            return 1.0 if beats.is_file() and beats.stat().st_size > 8 else 0.0
+
+        started = time.monotonic()
+        with mock.patch.object(rated, "spent", spent), mock.patch.object(rated, "LOOK", 0.2):
+            done, stopped = rated.together(ready, specs, begin, 2, most=1.5, say=lambda text: None)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual(stopped, "the run reached the $1.5 it was allowed to cost")
+        self.assertEqual([(done[spec]["void"], done[spec].get("result")) for spec in specs], [(stopped, None)] * 2)
+        # On Windows the programs a game started are stopped with it. Elsewhere they end once the runner is gone.
+        if os.name != "nt":
+            time.sleep(4)
+        size = beats.stat().st_size
+        time.sleep(0.6)
+        self.assertEqual((beats.stat().st_size, size > 8), (size, True))
+
+
+if __name__ == "__main__":
+    unittest.main()

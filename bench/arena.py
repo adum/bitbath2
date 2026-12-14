@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import guests, tracks
 from .leaderboard import refresh as refresh_leaderboard
+from .rated import refresh as refresh_hand
 from .process import run_process
 from .run import ENTRIES, bot_name, now, write_json
 from .sandbox import ROOT, BenchmarkError, Docker, archive_of, extract_archive
@@ -386,6 +387,11 @@ def arena(args):
             finally:
                 download(container, GUEST_OUT, guest_results)
     refresh_leaderboard(ROOT)
+    # The models that play by hand are rated against the bots' ratings, which may just have moved.
+    try:
+        refresh_hand(ROOT)
+    except (BenchmarkError, OSError, ValueError, KeyError) as e:
+        print(f"The table of the models that play by hand wasn't written again: {e}", flush=True)
     if not args.keep_seasons:
         gone = clear_seasons(season)
         if gone:

@@ -1,0 +1,652 @@
+"""The rated games of models that play by hand, and the table they make:
+`python benchmark.py play --rated`, `--standings`, and `--publish`.
+
+A player is a model at one reasoning effort, such as gpt-6-luna at high.
+Every player plays the same games in the same way, so that their results
+can be set side by side:
+
+- by the track's own rules and with the budget for a turn that player.py
+  gives (LIMITS), against the track's reference bots, which run on this
+  machine;
+- in stages, the weakest bots first (STAGES): each bot on the tournament's
+  first maps, once from each side. A player goes on to the next stage if it
+  took at least half the points of the one before, so a weak player isn't
+  put through games it would lose.
+
+A game counts if it was played as one of these and came to an end that the
+rules give (play.void). A game that counts isn't played again; the others
+are.
+
+The bots' ratings are of the bots as the arena played them, so a rated game
+is only begun against a bot that is still that one, file for file (same_bot).
+
+A player's rating is worked out as the site rates a person
+(site/rating-model.mjs): a distribution over Elo that starts wide around
+1000 and is weighed by each result against the bot's rating on the
+leaderboard (web/islets-standings.js). So it is on the scale of the bots and
+of the people who play them, and a player that has lost every game still
+has one. The site's rule that keeps a person's rating moving as they learn
+is left out: a model's play doesn't change, and without the rule the order
+of the games doesn't matter.
+
+The table goes to web/islets-hand-standings.js, which the homepage and the
+players' pages read and which is committed, like the bots' table. The games
+go to the site as a season of their own, <the bots' season>-hand, with the
+runner's token (uploads.py).
+"""
+
+import base64
+import collections
+import gzip
+import hashlib
+import json
+import math
+import os
+import subprocess
+import tempfile
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import play as games
+from .kit import seeds_of
+from .models import cost
+from .player import LIMITS
+from .run import bot_name
+from .sandbox import ROOT, BenchmarkError, archive_of
+from .tracks import reference
+
+# A track's reference bots in the order a player meets them, a stage at a time.
+STAGES = {"islets": (("supply", "forager", "naval"), ("brigantine", "armada"), ("breakwater", "trident"))}
+# For each track, the bots' table on the site and the players'.
+BOTS = {"islets": "islets-standings.js"}
+TABLE = {"islets": "islets-hand-standings.js"}
+# Seconds between the lines that say where a run's games have got to, and
+# between looks at what the run has cost.
+BEAT = 300
+LOOK = 5
+# How often one run starts a game that keeps not counting, before it gives up.
+TRIES = 2
+# The site's rating of a person (site/rating-model.mjs): the Elo each point of
+# its grid stands for, where a player starts, and when a rating is provisional.
+STEP, RADIUS, START, SPREAD, PROVISIONAL = 5, 600, 1000, 350, 150
+GRID = [START + (i - RADIUS) * STEP for i in range(2 * RADIUS + 1)]
+
+
+def player_name(model, effort):
+    """A player's name, as its games and the site have it: the model's, its
+    effort, and -hand, within the 32 characters a name may have."""
+    tail = (bot_name(effort) + "-" if effort else "") + "hand"
+    return bot_name(model)[:31 - len(tail)].rstrip("-") + "-" + tail
+
+
+def leaderboard(root, track):
+    """The bots' table that the site shows for a track: its season, and each
+    bot's rating as the site rounds it for a rated game (web/ranked-maps.js)."""
+    text = (root / "web" / BOTS[track]).read_text(encoding="utf-8")
+    table = json.loads(text[text.index("{"):text.rindex("}") + 1])
+    return table["season"], {row["bot"]: math.floor(row["rating"] + 0.5) for row in table["rows"]}
+
+
+def maps(track, count):
+    """The seeds of the tournament's first `count` maps."""
+    seeds = sorted(seeds_of(str(track["maps"][0]["seeds"])))
+    if not 1 <= count <= len(seeds):
+        raise BenchmarkError(f"--maps: the {track['name']} tournament has {len(seeds)} maps, so give 1 to {len(seeds)}")
+    return seeds[:count]
+
+
+def records(season):
+    """The record of every rated game of a season of them, oldest first."""
+    found = (games.read_json(path) for path in sorted(games.PLAYS.glob("*/play.json")))
+    return [r for r in found if r and (r.get("rated") or {}).get("season") == season]
+
+
+def uncounted(record):
+    """Why a rated game doesn't count toward its player's rating, or None if
+    it does."""
+    if not record.get("finished"):
+        return "it isn't over"
+    if record.get("void"):
+        return record["void"]
+    if not record.get("result"):
+        return "it has no result"
+    if record.get("round_limit"):
+        return "it was cut short"
+    if record.get("limits") != LIMITS:
+        return "it was played with another budget for a turn than the standing one"
+    return None
+
+
+def points(record):
+    result = record["result"]
+    return 1 if result["won"] else 0.5 if result["drawn"] else 0
+
+
+def counted(season):
+    """The rated games of a season that count, oldest first. Of two games of
+    one player against one bot from one side on one map, the first counts."""
+    seen, found = set(), []
+    for record in records(season):
+        game = (record["rated"]["player"], record["opponent"], record["side"], record["seed"])
+        if not uncounted(record) and game not in seen:
+            seen.add(game)
+            found.append(record)
+    return found
+
+
+def played(season, player):
+    """A player's games that count, as {(the bot, the side, the map's seed):
+    the points it took}."""
+    return {(record["opponent"], record["side"], record["seed"]): points(record)
+            for record in counted(season) if record["rated"]["player"] == player}
+
+
+def here(track, name, root=None):
+    """The sha256 of a reference bot as the arena would take it from the
+    repository's files as they are now: of its directory, with the Python
+    kit and its commands (arena.reference_files)."""
+    from .arena import reference_files      # arena.py takes this module's refresh
+    files = reference_files(track["references"][name], lambda path: ((root or games.ROOT) / path).read_bytes(),
+                            track["python_kit"])
+    return hashlib.sha256(archive_of(files)).hexdigest()
+
+
+def as_rated(root, against):
+    """Each reference bot of a season of bots as the arena played it: the
+    sha256 of its directory and the commit its files are from, by the
+    arena's record of the season. Empty where this machine hasn't the record."""
+    state = games.read_json(root / "arena" / against / "arena.json") or {}
+    return {name: (bot["sha256"], state.get("kit_commit")) for name, bot in (state.get("bots") or {}).items()
+            if bot.get("kind") == "reference" and bot.get("sha256")}
+
+
+def same_bot(track, against, name):
+    """Raises unless a reference bot is the one the season of bots rated,
+    where the arena's record of the season says which that was. Returns its
+    sha256, or None without the record."""
+    sha256, commit = as_rated(ROOT, against).get(name) or (None, None)
+    if sha256 and here(track, name) != sha256:
+        source = reference(track["references"][name])[0][0]
+        raise BenchmarkError(f"{name} isn't the bot that {against} rated: {source}, or a file it runs with, isn't as it "
+                             f"is in {'commit ' + commit[:12] if commit else 'the commit'} the season's bots are from. "
+                             "A rated game against it wouldn't be against the bot its rating is of: put those files "
+                             "back, or have the arena carry the season on with the bots as they are now")
+    return sha256
+
+
+def schedule(track, done, seeds):
+    """What a player plays next, from its games that count: the stage's
+    number, the games of it still to play as (bot, side, seed), and, where
+    there are none, why the player is through."""
+    stages = STAGES[track]
+    for number, bots in enumerate(stages, 1):
+        stage = [(bot, side, seed) for bot in bots for seed in seeds for side in (1, 2)]
+        due = [game for game in stage if game not in done]
+        if due:
+            return number, due, None
+        took = sum(done[game] for game in stage)
+        if number < len(stages) and 2 * took < len(stage):
+            return number, [], (f"it took {took:g} of {len(stage)} points in stage {number}, under the half that "
+                                f"goes on to stage {number + 1}")
+    return len(stages), [], "it has played every stage"
+
+
+def total(numbers):
+    """A sum taken in order, as the site's JavaScript takes it."""
+    result = 0.0
+    for number in numbers:
+        result += number
+    return result
+
+
+def rating(results):
+    """A player's rating from its results, each (the bot's rating, the
+    points taken): the mean of the site's distribution for a person, how
+    wide it is, and the range that holds 90% of it."""
+    weights = [math.exp(-0.5 * ((r - START) / SPREAD) ** 2) for r in GRID]
+    whole = total(weights)
+    weights = [w / whole for w in weights]
+    for elo, took in results:
+        for i, r in enumerate(GRID):
+            odds = 10 ** ((r - elo) / 400)
+            weights[i] *= (odds if took == 1 else 1 if took == 0 else math.sqrt(odds)) / (1 + odds)
+        whole = total(weights)
+        weights = [w / whole for w in weights]
+    mean = total(w * r for w, r in zip(weights, GRID))
+    deviation = math.floor(math.sqrt(total(w * (r - mean) ** 2 for w, r in zip(weights, GRID))) + 0.5)
+
+    def quantile(share):
+        below = 0.0
+        for w, r in zip(weights, GRID):
+            below += w
+            if below >= share:
+                return r
+        return GRID[-1]
+
+    return {"rating": math.floor(mean + 0.5), "deviation": deviation, "interval": [quantile(0.05), quantile(0.95)],
+            "provisional": deviation > PROVISIONAL}
+
+
+def built_by(root, season):
+    """The bots of a season that models built, by the id of the model that
+    built each, from the arena's record of the season and the entries'. They
+    are what a model's play by hand is set beside."""
+    found = collections.defaultdict(list)
+    state = games.read_json(root / "arena" / season / "arena.json") or {}
+    for name, bot in (state.get("bots") or {}).items():
+        if bot.get("kind") == "entry":
+            entry = games.read_json(root / "entries" / Path(str(bot.get("source"))).name / "entry.json") or {}
+            if entry.get("model"):
+                found[entry["model"]].append(name)
+    return found
+
+
+def standings(root, track, scripted=False):
+    """The players' table: what it was played under, and a row for each
+    player with a game that counts, best first. The stand-in that plays by
+    rule isn't a player unless `scripted` says so."""
+    season, elo = leaderboard(root, track)
+    built = built_by(root, season)
+    by_player = collections.defaultdict(list)
+    for record in counted(season + "-hand"):
+        if (record["track"] == track and record["opponent"] in elo
+                and (scripted or record["provider"] != "scripted")):
+            by_player[record["rated"]["player"]].append(record)
+    rows = []
+    for player, theirs in by_player.items():
+        took = [points(r) for r in theirs]
+        totals = [r.get("totals") or {} for r in theirs]
+        turns = sum(t.get("turns", 0) for t in totals)
+        dollars = [r["cost"]["dollars"] for r in theirs if r.get("cost")]
+        rows.append({
+            "player": player, "model": theirs[0]["model"], "effort": theirs[0]["effort"],
+            **rating([(elo[r["opponent"]], p) for r, p in zip(theirs, took)]),
+            "wins": took.count(1), "draws": took.count(0.5), "losses": took.count(0),
+            # The last stage it has played a game of, and the season's bots that the same model built.
+            "stage": max(r["rated"]["stage"] for r in theirs),
+            "bots": sorted(bot for bot in built.get(theirs[0]["model"], ()) if bot in elo),
+            # What its play took: turns, those that ran out of their budget, the tokens of output and the
+            # seconds of an average turn, and the dollars of an average game where its prices are known.
+            "turns": turns,
+            "short": sum(n for t in totals for why, n in (t.get("ended") or {}).items() if why in games.SHORT),
+            "tokens": round(sum((t.get("usage") or {}).get("output", 0) for t in totals) / turns) if turns else 0,
+            "seconds": round(sum(t.get("seconds", 0) for t in totals) / turns, 1) if turns else 0,
+            "dollars": round(sum(dollars) / len(dollars), 2) if dollars and len(dollars) == len(theirs) else None,
+        })
+    rows.sort(key=lambda row: (-row["rating"], row["player"]))
+    finished = [r["finished"] for theirs in by_player.values() for r in theirs]
+    return {"season": season + "-hand", "against": season, "date": max(finished)[:10] if finished else None,
+            "limits": dict(LIMITS), "stages": [list(stage) for stage in STAGES[track]], "rows": rows}
+
+
+def refresh(root, track="islets"):
+    """Writes the players' table for the site from the rated games on this
+    machine, and returns it. Where no game here counts, a table that is
+    there is left as it is: a fresh clone has the table and not the games."""
+    table = standings(root, track)
+    dest = root / "web" / TABLE[track]
+    if table["rows"] or not dest.is_file():
+        write(dest, track, table)
+    return table
+
+
+def write(dest, track, table):
+    variable = f"{track.upper()}_HAND_STANDINGS"
+    data = "// Generated from the games that models played by hand by bench/rated.py.\n"
+    data += f"const {variable} = " + json.dumps(table, indent=2, allow_nan=False) + ";\n"
+    data += f'if (typeof module !== "undefined") module.exports = {variable};\n'
+    with tempfile.NamedTemporaryFile("w", dir=dest.parent, delete=False, encoding="utf-8", newline="\n") as tmp:
+        tmp.write(data)
+    os.replace(tmp.name, dest)
+
+
+def shown(table):
+    """The players' table as it's printed."""
+    if not table["rows"]:
+        return f"No rated game counts yet in {table['season']}."
+    rows = [("#", "player", "rating", "90% range", "W", "D", "L", "tokens a turn", "ran out", "a game")]
+    for place, row in enumerate(table["rows"], 1):
+        rows.append((place, row["player"], f"{row['rating']}{'?' if row['provisional'] else ''}",
+                     f"{row['interval'][0]}..{row['interval'][1]}", row["wins"], row["draws"], row["losses"],
+                     f"{row['tokens']:,}", f"{row['short']} of {row['turns']:,}",
+                     "-" if row["dollars"] is None else f"${row['dollars']:.2f}"))
+    widths = [max(len(str(row[i])) for row in rows) for i in range(len(rows[0]))]
+    lines = [f"Played by hand against the bots of {table['against']}; a rating with a ? is provisional:"]
+    lines += ["  " + "  ".join(str(cell).ljust(width) for cell, width in zip(row, widths)).rstrip() for row in rows]
+    return "\n".join(lines)
+
+
+def hold(player):
+    """Holds a player's lock while a run plays its games, so that two runs
+    don't play the same ones. The lock goes when the process does."""
+    path = games.PLAYS / ".locks" / f"{player}.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "a+")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        raise BenchmarkError(f"another run is playing {player}'s rated games: {path} is locked") from None
+    return handle
+
+
+def halt(process):
+    """Stops a game's runner and the two programs it started. On Windows the
+    runner's end takes the two with it, each being in a job of its own, and
+    the whole tree is stopped in case one isn't. Elsewhere the two end when
+    the runner's pipes to them close: the opponent at once, the player with
+    the reply it is waiting for."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True)
+    else:
+        process.terminate()
+    try:
+        process.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def run(game, stop):
+    """Plays a game to its end with nothing printed: what the runner says
+    goes to runner.log in the game's directory. Returns False if `stop`
+    ended it first."""
+    with open(game.directory / "runner.log", "w", encoding="utf-8") as log:
+        # The runner starts where the repository's bots and configs are.
+        process = subprocess.Popen(game.command, cwd=games.ROOT, env=game.env, stdout=log,
+                                   stderr=subprocess.STDOUT)
+        while process.poll() is None:
+            if stop.wait(0.5):
+                halt(process)
+                return False
+    return True
+
+
+def spent(setup, directory):
+    """What a game has cost so far, by the summary its player keeps."""
+    usage = ((games.read_json(directory / "summary.json") or {}).get("totals") or {}).get("usage")
+    return cost(usage, setup.prices) if usage and setup.prices else 0.0
+
+
+def title(spec):
+    bot, side, seed = spec
+    return f"{bot}, moving {'first' if side == 1 else 'second'}, map {seed}"
+
+
+def outcome(record):
+    """A finished game in a line."""
+    result, void = record.get("result"), record.get("void")
+    price = f"; ${record['cost']['dollars']:.2f}" if record.get("cost") else ""
+    if void:
+        return f"doesn't count: {void}{price}"
+    how = "a draw" if result["drawn"] else ("won" if result["won"] else "lost") + " by " + result["reason"]
+    return f"{how} in round {result['round']}{price}"
+
+
+def together(setup, specs, begin, at_once, most=None, before=0.0, say=print):
+    """Plays games several at a time, each begun by `begin(spec)`. `most` is
+    the most the run may cost, with `before` already spent: once it has cost
+    more, which is looked at every LOOK seconds, the games still going are
+    stopped, and none of those counts. Returns the games' records by spec,
+    and why the run was stopped, if that kept a game from its end."""
+    stop, slots, lock = threading.Event(), threading.Semaphore(at_once), threading.Lock()
+    going, done, why, failed, cut = {}, {}, [], [], []
+
+    def one(spec):
+        with slots:
+            if stop.is_set():
+                cut.append(spec)
+                return
+            try:
+                game = begin(spec)
+                with lock:
+                    going[spec] = game
+                finished = run(game, stop)
+                if not finished:
+                    cut.append(spec)
+                record = games.finish(setup, game, None if finished else why[0])
+            except Exception as e:      # raised again below, once the other games are over
+                with lock:
+                    going.pop(spec, None)
+                    failed.append(e)
+                return
+            with lock:
+                del going[spec]
+                done[spec] = record
+                say(f"  [{datetime.now():%H:%M}] {title(spec)}: {outcome(record)}")
+
+    def so_far():
+        with lock:
+            return (before + sum(r["cost"]["dollars"] for r in done.values() if r.get("cost"))
+                    + sum(spent(setup, game.directory) for game in going.values()))
+
+    threads = [threading.Thread(target=one, args=(spec,), daemon=True) for spec in specs]
+    for thread in threads:
+        thread.start()
+    told = looked = time.monotonic()
+    try:
+        while any(thread.is_alive() for thread in threads):
+            time.sleep(0.1)
+            if most is not None and not stop.is_set() and time.monotonic() - looked >= LOOK:
+                looked = time.monotonic()
+                if so_far() > most:
+                    why.append(f"the run reached the ${most:g} it was allowed to cost")
+                    stop.set()
+            if time.monotonic() - told >= BEAT:
+                told = time.monotonic()
+                with lock:
+                    rounds = [(spec, (games.read_json(game.directory / "summary.json") or {}).get("round", 0))
+                              for spec, game in going.items()]
+                where = ", ".join(f"{spec[0]}/{spec[1]} round {number}" for spec, number in sorted(rounds))
+                if where:
+                    price = f"; ${so_far():.2f} so far" if setup.prices else ""
+                    say(f"  [{datetime.now():%H:%M}] going: {where}{price}")
+    except KeyboardInterrupt:
+        why.append("the run was interrupted")
+        stop.set()
+        for thread in threads:
+            thread.join()
+        raise
+    if failed:
+        raise failed[0]
+    return done, why[0] if cut else None
+
+
+def play_rated(args):
+    """Plays the rated games a player hasn't played yet, a stage at a time."""
+    if not args.model:
+        raise BenchmarkError("play --rated needs --model, and --effort unless it is medium")
+    defaults = (("--against", args.against, None), ("--seed", args.seed, 1), ("--side", args.side, 1),
+                ("--rounds", args.rounds, None), ("--turn-replies", args.turn_replies, LIMITS["replies"]),
+                ("--turn-tokens", args.turn_tokens, LIMITS["tokens"]),
+                ("--turn-seconds", args.turn_seconds, LIMITS["seconds"]), ("--notes", args.notes, LIMITS["notes"]))
+    given = [option for option, value, default in defaults if value != default]
+    if given:
+        raise BenchmarkError(f"every player's rated games are played the same way, so --rated doesn't take "
+                             f"{', '.join(given)}")
+    if args.at_once < 1:
+        raise BenchmarkError("--at-once: give at least 1")
+    track = args.track
+    if track not in STAGES:
+        raise BenchmarkError(f"rated games are played on these tracks so far: {', '.join(STAGES)}")
+    by_rule = args.model == "scripted"
+    if not by_rule:
+        if not games.prices_for(args):
+            raise BenchmarkError(f"rated games need prices, and there are none on file for {args.model}: give --prices")
+        if args.max_cost is None:
+            raise BenchmarkError("play --rated needs --max-cost: the most the whole run may cost, in dollars")
+    season, elo = leaderboard(ROOT, track)
+    bots = [bot for stage in STAGES[track] for bot in stage]
+    unrated = [bot for bot in bots if bot not in elo]
+    if unrated:
+        raise BenchmarkError(f"web/{BOTS[track]} has no rating for {', '.join(unrated)} in {season}, and a player's "
+                             "rated games are rated by the bots' ratings there")
+    setup = games.ready(args, bots, LIMITS)
+    seeds = maps(setup.track, args.maps)
+    player = player_name(args.model, setup.effort)
+    held = hold(player)
+    try:
+        return stages(args, setup, season, player, seeds)
+    finally:
+        held.close()
+
+
+def stages(args, setup, against, player, seeds):
+    track, limits, season = setup.track["name"], setup.limits, against + "-hand"
+    print(f"{player}: {args.model}" + (f" at {setup.effort} effort" if setup.effort else "")
+          + f", by hand, in {season}. A turn: {limits['replies']} replies, {limits['tokens']:,} tokens, "
+          f"{limits['seconds']} seconds.")
+    if not as_rated(ROOT, against):
+        print(f"This machine hasn't the arena's record of {against}, so the bots can't be checked against the ones "
+              "it rated.")
+    tries, before, most = collections.Counter(), 0.0, args.max_cost
+    try:
+        while True:
+            number, due, through = schedule(track, played(season, player), seeds)
+            if not due:
+                print(f"{player} has no more games to play: {through}.")
+                break
+            if most is not None and before > most:
+                raise BenchmarkError(f"the run reached the ${most:g} it was allowed to cost, after ${before:.2f}, with "
+                                     f"{games.some(len(due), 'game')} of stage {number} still to play: run this "
+                                     "again to play them")
+            again = [spec for spec in due if tries[spec] >= TRIES]
+            if again:
+                raise BenchmarkError(f"{len(again)} of {player}'s games didn't count {TRIES} times running, the "
+                                     f"first against {title(again[0])}: see why in plays/, and run this again to "
+                                     "go on")
+            tries.update(due)
+            for bot in sorted({bot for bot, _, _ in due}):
+                same_bot(setup.track, against, bot)
+            print(f"Stage {number} of {len(STAGES[track])}: {games.some(len(due), 'game')}, "
+                  f"{min(args.at_once, len(due))} at a time.", flush=True)
+
+            def begin(spec, number=number):
+                bot, side, seed = spec
+                # Looked at again as each game begins: a stage's last games may begin hours after its first.
+                sha256 = same_bot(setup.track, against, bot)
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+                return games.begin(setup, bot, seed, side, max_cost=most, name=player,
+                                   play_id=f"{stamp}-{player}-vs-{bot}-p{side}-s{seed}",
+                                   rated={"player": player, "season": season, "stage": number,
+                                          "opponent_sha256": sha256})
+
+            done, stopped = together(setup, due, begin, args.at_once, most, before,
+                                     lambda text: print(text, flush=True))
+            before += sum(r["cost"]["dollars"] for r in done.values() if r.get("cost"))
+            if stopped:
+                raise BenchmarkError(f"{stopped}, after ${before:.2f}. The games that were going don't count: run "
+                                     "this again with a higher --max-cost to play them")
+    finally:
+        # Whatever ended the run, the table has the games that were played to their ends.
+        table = refresh(ROOT, track)
+    if setup.prices:
+        print(f"This run cost ${before:.2f}.")
+    print(shown(table))
+    if setup.provider == "scripted":
+        mine = next((row for row in standings(ROOT, track, scripted=True)["rows"] if row["player"] == player), None)
+        if mine:
+            print(f"{player} plays by rule, so it isn't in the table. It would stand at {mine['rating']}, "
+                  f"{mine['interval'][0]}..{mine['interval'][1]}, with {mine['wins']} won of "
+                  f"{mine['wins'] + mine['draws'] + mine['losses']}.")
+    elif any(row["player"] == player for row in table["rows"]):
+        print(f"The table is in web/{TABLE[track]}. `play --publish` sends the games to the site; the table gets "
+              "there when that file is committed and pushed.")
+
+
+def site():
+    """The site and the runner's token, as the uploads runner keeps them. It
+    asks for nothing and writes nothing."""
+    from . import uploads
+    try:
+        saved = json.loads(uploads.SETTINGS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    url = (os.environ.get("BITBATH_SITE") or saved.get("site") or uploads.SITE).rstrip("/")
+    token = os.environ.get("BITBATH_RUNNER_TOKEN") or (saved.get("token") if saved.get("site") == url else None)
+    if not token:
+        raise BenchmarkError(f"publishing needs the runner's token for {url}, and {uploads.SETTINGS} doesn't have "
+                             "it: `python benchmark.py uploads` asks for it once and keeps it")
+    return uploads.Site(url, token)
+
+
+def public(replay):
+    """A replay as it's published: without the commands that started its
+    two players, which are paths on this machine, and without what the two
+    wrote to stderr."""
+    lines = replay.split(b"\n")
+    last = max(i for i, line in enumerate(lines) if line.strip())
+    head, end = json.loads(lines[0]), json.loads(lines[last])
+    for player in head["players"]:
+        player["command"] = ""
+    end["stderr"] = ["" for _ in end.get("stderr") or ()]
+    for at, record in ((0, head), (last, end)):
+        lines[at] = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    return b"\n".join(lines)
+
+
+def publish(root, track, to=None):
+    """Sends the site the games of the players in the table that it doesn't
+    have yet, each replay gzipped, for the players' pages."""
+    from . import uploads
+    table = standings(root, track)
+    season, listed = table["season"], {row["player"] for row in table["rows"]}
+    to = to or site()
+    have = set(to.call("/api/runner/games?season=" + season)["names"])
+    batch, size, sent = [], 0, 0
+
+    def send():
+        nonlocal batch, size, sent
+        if batch:
+            to.call("/api/runner/games", {"season": season, "games": batch})
+            sent += len(batch)
+            batch, size = [], 0
+
+    for record in counted(season):
+        player = record["rated"]["player"]
+        if record["track"] != track or player not in listed or record["id"] in have:
+            continue
+        replay = public((games.PLAYS / record["id"] / "replay.bbr").read_bytes())
+        replay = base64.b64encode(gzip.compress(replay, 6, mtime=0)).decode()
+        if len(replay) > uploads.MAX_REPLAY:
+            print(f"{record['id']}: its replay is too big to publish")
+            continue
+        if len(batch) >= uploads.PUBLISH_GAMES or size + len(replay) > uploads.PUBLISH_BYTES:
+            send()
+        result, sides = record["result"], [player, record["opponent"]]
+        if record["side"] == 2:
+            sides.reverse()
+        batch.append({"name": record["id"], "p1": sides[0], "p2": sides[1], "seed": record["seed"],
+                      "winner": result["winner"], "round": result["round"], "reason": result["reason"],
+                      "replay": replay})
+        size += len(replay)
+    send()
+    print(f"Sent {games.some(sent, 'game')} of {season} to {to.url}." if sent
+          else f"{to.url} has every game of {season} that counts.")
+    return sent
+
+
+def command(args):
+    """`play --rated`, `--standings` and `--publish`."""
+    if args.rated:
+        if args.standings or args.publish:
+            raise BenchmarkError("--rated plays games: give --standings or --publish on their own, afterward")
+        return play_rated(args)
+    track = args.track
+    if track not in STAGES:
+        raise BenchmarkError(f"rated games are played on these tracks so far: {', '.join(STAGES)}")
+    if args.standings:
+        table = refresh(ROOT, track)
+        print(shown(table))
+        left = [(r["id"], uncounted(r)) for r in records(table["season"]) if uncounted(r)]
+        for name, why in left:
+            print(f"  doesn't count: {name}: {why}")
+    if args.publish:
+        publish(ROOT, track)

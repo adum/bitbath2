@@ -412,7 +412,7 @@ class FakeArena:
 
     def __init__(self):
         self.files, self.tournaments, self.failing, self.refreshed, self.minutes = {}, [], set(), 0, 0
-        self.seeds = []
+        self.seeds, self.by_hand = [], 0
         # The image's kit, and the files of it that a reference bot has beside its own.
         self.kit, self.commit, self.kit_files = "kit", "c" * 40, {}
 
@@ -481,6 +481,10 @@ class FakeArena:
     def refresh(self, root):
         self.refreshed += 1
 
+    def refresh_hand(self, root):
+        """The table of the models that play by hand, which follows the bots' ratings."""
+        self.by_hand += 1
+
 
 class GuestsInTheArena(unittest.TestCase):
     def play(self, world, home, **options):
@@ -495,7 +499,8 @@ class GuestsInTheArena(unittest.TestCase):
             for name in ("naval", "forager")}
         with mock.patch.multiple(arena, Docker=world.docker, stream=world.stream, download=world.download,
                                  committed=lambda commit, path: b"", reference_bots=references, now=world.now,
-                                 refresh_leaderboard=world.refresh, SEASONS=home / "arena", ENTRIES=home / "entries"), \
+                                 refresh_leaderboard=world.refresh, refresh_hand=world.refresh_hand, SEASONS=home / "arena",
+                                 ENTRIES=home / "entries"), \
                 mock.patch.object(guests, "GUESTS", home / "guests"), \
                 contextlib.redirect_stdout(io.StringIO()) as said:
             arena.arena(argparse.Namespace(**{**args, **options}))
@@ -571,7 +576,7 @@ class GuestsInTheArena(unittest.TestCase):
             self.play(world, home)
             self.assertEqual(world.tournaments[-1], ("/workspace/arena/out", ["naval", "forager"], 0))
             self.assertEqual(((with_guests / "games.jsonl").read_bytes(), own()), (guests_before, before))
-            self.assertEqual(world.refreshed, 5)
+            self.assertEqual((world.refreshed, world.by_hand), (5, 5))
 
             # A season's date is that of its own last game, and the homepage shows it with the
             # standings. None of those runs played one, and a run that does moves the date.

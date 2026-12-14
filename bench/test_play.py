@@ -1210,18 +1210,55 @@ class TheCommand(unittest.TestCase):
     def test_an_opponent_is_one_of_the_tracks_reference_bots(self):
         track = {"name": "islets", "references": {
             "one": "bots/naval_bot.py",
-            "several": {"files": ["bots/naval_bot.py", "bots/supply_bot.py"], "run": "python supply_bot.py"},
-            "built": {"files": ["bots/forager_bot.rs"], "run": "nowhere_bot", "build": "rustc -O forager_bot.rs"}}}
+            "several": {"files": ["bots/naval_bot.py", "bots/supply_bot.py"], "run": "python supply_bot.py"}}}
         python = play.quoted(sys.executable)
         self.assertEqual(play.opponent(track, "one"), f"{python} bots/naval_bot.py")
         self.assertEqual(play.opponent(track, "several"), f"{python} bots/supply_bot.py")
         with self.assertRaisesRegex(BenchmarkError, "'two' isn't a reference bot of the islets track: they are one, "):
             play.opponent(track, "two")
-        with self.assertRaisesRegex(BenchmarkError, "built has to be built first: its files are bots/forager_bot.rs, "
-                                                    "built with `rustc -O forager_bot.rs`"):
-            play.opponent(track, "built")
         self.assertEqual(play.quoted(Path("C:/Program Files/Python/python.exe")),
                          '"C:/Program Files/Python/python.exe"')
+
+    def test_a_bot_that_has_to_be_built_is_built_in_a_place_of_its_own(self):
+        track = {"name": "islets", "references": {
+            "built": {"files": ["bots/forager_bot.rs"], "run": "its_bot --fast", "build": "rustc -O forager_bot.rs -o its_bot"},
+            "unbuildable": {"files": ["bots/forager_bot.rs"], "run": "its_bot"}}}
+        builds = []
+
+        def build(command, cwd, **how):
+            builds.append((command, sorted(p.name for p in Path(cwd).iterdir())))
+            if made:
+                (Path(cwd) / made).write_bytes(b"a program")
+            return subprocess.CompletedProcess(command, 0 if made else 1, "", "error: it doesn't compile")
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(play, "BUILT", Path(tmp, "hand")), \
+                mock.patch.object(play.subprocess, "run", side_effect=build):
+            made = "its_bot.exe"
+            command = play.opponent(track, "built")
+            program = Path(tmp, "hand", "built", "its_bot.exe")
+            self.assertEqual(command, f"{play.quoted(program)} --fast")
+            # It was built from its own copy of the source, by the track's command.
+            self.assertEqual(builds, [(["rustc", "-O", "forager_bot.rs", "-o", "its_bot"], ["forager_bot.rs"])])
+            self.assertEqual((program.parent / "forager_bot.rs").read_bytes(), (ROOT / "bots/forager_bot.rs").read_bytes())
+            # Once built it is played as it is, until its source changes.
+            self.assertEqual(play.opponent(track, "built"), command)
+            self.assertEqual(len(builds), 1)
+            os.utime(program, (1_000, 1_000))
+            self.assertEqual(play.opponent(track, "built"), command)
+            self.assertEqual(len(builds), 2)
+            # A build that fails, or leaves the old program, isn't played.
+            os.utime(program, (1_000, 1_000))
+            made = None
+            with self.assertRaisesRegex(BenchmarkError, "built couldn't be built with `rustc -O forager_bot.rs -o "
+                                                        "its_bot` in .*: error: it doesn't compile"):
+                play.opponent(track, "built")
+            with self.assertRaisesRegex(BenchmarkError, "unbuildable runs `its_bot`, and the track has no command"):
+                play.opponent(track, "unbuildable")
+        # A program with no suffix is found too, and the built runner's own folder isn't touched.
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(play, "BUILT", Path(tmp, "hand")), \
+                mock.patch.object(play.subprocess, "run", side_effect=build):
+            made = "its_bot"
+            self.assertEqual(play.opponent(track, "built"), f"{play.quoted(Path(tmp, 'hand', 'built', 'its_bot'))} --fast")
 
     def test_a_program_older_than_its_source_isnt_played(self):
         with tempfile.TemporaryDirectory() as tmp:

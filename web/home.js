@@ -1,4 +1,4 @@
-/* global ISLETS_STANDINGS, MICRO_STANDINGS, BitbathBots */
+/* global ISLETS_STANDINGS, ISLETS_HAND_STANDINGS, MICRO_STANDINGS, BitbathBots */
 "use strict";
 
 (() => {
@@ -36,12 +36,19 @@
   const pct = new Intl.NumberFormat("en-US", {style: "percent", maximumFractionDigits: 1});
   const { name: botName, badge } = BitbathBots;
 
+  // Models that play Islets by hand give their orders a turn at a time, with no
+  // program, and are rated from their games against the tournament's bots
+  // (bench/rated.py). Their category shows once one of them has a rating.
+  const hand = micro || typeof ISLETS_HAND_STANDINGS === "undefined" ? [] : ISLETS_HAND_STANDINGS.rows.map(row => ({
+    ...row, kind: "hand", id: row.player, name: BitbathBots.handName(row), games: row.wins + row.draws + row.losses,
+  }));
   const bots = board.rows.map(bot => ({
     ...bot, id: bot.bot, name: botName(bot.bot), games: bot.wins + bot.draws + bot.losses,
-  }));
+  })).concat(hand);
   const categories = {
     account: ["Accounts", "Account"],
     entry: ["LLM bots", "LLM"],
+    hand: ["LLMs by hand", "By hand"],
     reference: ["Reference bots", "Reference"],
     guest: ["Guest bots", "Guest"],
   };
@@ -106,7 +113,7 @@
       origin.textContent = categories[entry.kind][1];
       type.append(origin);
       if (entry.kind === "entry") tr.className = "llm-entry";
-      const account = entry.kind === "account";
+      const account = entry.kind === "account", byHand = entry.kind === "hand";
       // An account's name links to its profile. A bot's links to its page,
       // inside the name, so an upload's owner can have a link of its own.
       const name = document.createElement(account ? "a" : "span");
@@ -131,7 +138,7 @@
       }
       const elo = cell(String(rating) + (entry.provisional ? "?" : ""), "rating");
       if (entry.interval) elo.title = (entry.provisional ? "Provisional · " : "") +
-        (account ? "90% credible interval " : "95% interval ") + entry.interval.map(Math.round).join("–");
+        (account || byHand ? "90% credible interval " : "95% interval ") + entry.interval.map(Math.round).join("–");
       const share = entry.games ? entry.wins / entry.games : 0;
       const rate = document.createElement("span");
       rate.className = "rate";
@@ -142,7 +149,8 @@
       fill.style.width = (100 * share) + "%";
       bar.append(fill);
       rate.append(bar, entry.games ? pct.format(share) : "—");
-      rate.title = number.format(entry.wins) + " wins in " + number.format(entry.games) + (account ? " rated games" : " tournament games");
+      rate.title = number.format(entry.wins) + " wins in " + number.format(entry.games) +
+        (account ? " rated games" : byHand ? " games against the tournament bots" : " tournament games");
       cell("").append(rate);
       result.append(tr);
     }
@@ -160,7 +168,8 @@
   const botScale = board.anchor ? "Tournament Elo is anchored to " + botName(board.anchor.bot) + " at " +
     number.format(board.anchor.rating) + "." : "Tournament Elo is centered at 1,500.";
   $("rating-note").textContent = "Accounts appear after their first rated result. A question mark indicates a provisional rating. " + botScale +
-    (micro ? "" : " Bots that players upload on My bots are rated against the tournament bots as guests, in a table of their own.");
+    (micro ? "" : " Bots that players upload on My bots are rated against the tournament bots as guests, in a table of their own.") +
+    (hand.length ? " An LLM playing by hand writes no program: it gives its orders a turn at a time, and is rated as an account is, from its games against the tournament bots." : "");
   syncMapLink();
   showStandings();
   let fetching = false, lastSnapshot;

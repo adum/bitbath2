@@ -22,9 +22,12 @@ A game's record is a directory in plays/:
   settings.json  what the player was started with
 """
 
+import dataclasses
 import datetime as dt
 import json
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -39,6 +42,10 @@ from .run import bot_name, now, write_json
 from .sandbox import ROOT, BenchmarkError
 
 PLAYS = ROOT / "plays"
+# Where play builds its own copy of a reference bot that has to be built: the
+# bot as its source stands, apart from the copy in target/release/ that other
+# things run.
+BUILT = ROOT / "target" / "hand"
 # The briefing describes the strategic rules, so those are the tracks a
 # model can play by hand.
 TRACKS = ("islets",)
@@ -92,7 +99,8 @@ def quoted(path):
 
 def opponent(track, name):
     """The command that runs one of the track's reference bots from the
-    repository, as the practice games run them."""
+    repository. A bot that has to be built is built first, if it hasn't been
+    since its source last changed."""
     references = track["references"]
     if name not in references:
         raise BenchmarkError(f"'{name}' isn't a reference bot of the {track['name']} track: "
@@ -102,15 +110,37 @@ def opponent(track, name):
     if program[0] == "python":
         script = next(f for f in files if PurePosixPath(f).name == program[1])
         return " ".join([quoted(sys.executable), script, *program[2:]])
-    binary = ROOT / "target" / "release" / (program[0] + (".exe" if os.name == "nt" else ""))
-    how = f"its files are {', '.join(files)}, built with `{build}`, and its program goes in target/release/"
-    if not binary.is_file():
-        raise BenchmarkError(f"{name} has to be built first: {how}")
-    changed = changed_since(binary, [ROOT / f for f in files])
-    if changed:
-        raise BenchmarkError(f"{name}'s program is older than {changed[0].relative_to(ROOT).as_posix()}, so it "
-                             f"has to be built again: {how}")
-    return quoted(binary.relative_to(ROOT))
+    binary = built(name, files, program[0], build)
+    return " ".join([quoted(binary.relative_to(ROOT) if binary.is_relative_to(ROOT) else binary), *program[1:]])
+
+
+def built(name, files, program, build):
+    """The program of a reference bot that has to be built, in a directory of
+    its own under BUILT that holds its files side by side, as the arena
+    builds it. It is built again when a file of its source is newer."""
+    directory = BUILT / name
+    sources = [ROOT / f for f in files]
+
+    def found():
+        return next((p for p in (directory / (program + ".exe"), directory / program) if p.is_file()), None)
+
+    binary = found()
+    if binary and not changed_since(binary, sources):
+        return binary
+    if not build:
+        raise BenchmarkError(f"{name} runs `{program}`, and the track has no command that builds it")
+    directory.mkdir(parents=True, exist_ok=True)
+    for source in sources:
+        shutil.copyfile(source, directory / source.name)
+    try:
+        done = subprocess.run(shlex.split(build), cwd=directory, capture_output=True, text=True)
+    except OSError as e:
+        raise BenchmarkError(f"{name} has to be built with `{build}`, which couldn't be started: {e}") from None
+    binary = found()
+    if done.returncode or not binary or changed_since(binary, sources):
+        raise BenchmarkError(f"{name} couldn't be built with `{build}` in {directory}: "
+                             + (done.stderr.strip()[-600:] or "it left no new program"))
+    return binary
 
 
 def player_command(settings):
@@ -137,17 +167,40 @@ def prices_for(args):
                          "input,cached,written,output")
 
 
-def play(args):
-    if args.list:
-        return listing()
-    if not args.model or not args.against:
-        raise BenchmarkError("play needs --model and --against, or --list for the games played so far")
+@dataclasses.dataclass
+class Setup:
+    """What the games of one command have in common."""
+    track: dict
+    model: str
+    provider: str
+    effort: str
+    limits: dict
+    prices: dict
+    binary: Path
+    opponents: dict     # each reference bot the command plays, with the command that runs it
+    key: str
+
+
+@dataclasses.dataclass
+class Game:
+    """One game, with its record begun and its runner's command ready."""
+    directory: Path
+    record: dict
+    command: list
+    env: dict
+
+
+def ready(args, opponents, limits=None):
+    """Checks what a command asks for and what its games need: the track, a
+    turn's limits, the prices, the built runner, each opponent, the
+    provider's key, and that the model answers. `limits` stands in for the
+    command line's."""
     if args.track not in TRACKS:
         raise BenchmarkError(f"a model can play by hand on these tracks so far: {', '.join(TRACKS)}")
     track = tracks.load(args.track)
     provider = "scripted" if args.model == "scripted" else args.provider
-    limits = {"replies": args.turn_replies, "tokens": args.turn_tokens, "seconds": args.turn_seconds,
-              "notes": args.notes}
+    limits = dict(limits) if limits else {"replies": args.turn_replies, "tokens": args.turn_tokens,
+                                          "seconds": args.turn_seconds, "notes": args.notes}
     if min(limits.values()) < 1 or (args.rounds is not None and args.rounds < 1):
         raise BenchmarkError("a turn's limits, and --rounds, are all at least 1")
     if limits["tokens"] < FLOOR:
@@ -157,7 +210,7 @@ def play(args):
         raise BenchmarkError(f"--max-cost needs prices, and there are none on file for {args.model}: give "
                              "--prices too")
     binary = runner()
-    other = opponent(track, args.against)
+    others = {name: opponent(track, name) for name in opponents}
     effort = None if provider == "scripted" else args.effort
     key = None
     if provider == "openai":
@@ -170,66 +223,105 @@ def play(args):
             except ModelError as e:
                 raise BenchmarkError(f"{args.model} can't be played: {e}") from None
             print(f"{args.model} answers: the check used {used.input:,} tokens in and {used.output:,} out.")
+    return Setup(track, args.model, provider, effort, limits, prices, binary, others, key)
 
-    play_id = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S-") + f"{bot_name(args.model)}-vs-{args.against}"
-    directory = PLAYS / play_id
+
+def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, play_id=None, rated=None):
+    """Begins a game's record in a new directory of PLAYS, and returns the
+    game ready for the runner. `name` is what the model's side is called in
+    the replay, and `rated` what makes the game one of a player's rated ones."""
+    track, limits, other = setup.track, setup.limits, setup.opponents[against]
+    play_id = play_id or (dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S-")
+                          + f"{bot_name(setup.model)}-vs-{against}")
+    directory, again = PLAYS / play_id, 1
+    while directory.exists():       # a game begun twice within a second, as one that failed at once can be
+        again += 1
+        directory = PLAYS / f"{play_id}-{again}"
+    play_id = directory.name
     directory.mkdir(parents=True)
-    settings = {"id": play_id, "model": args.model, "provider": provider, "effort": effort, "limits": limits,
-                "directory": directory.as_posix(), "timeout": TIMEOUT, "patience": PATIENCE,
-                "prices": prices, "max_cost": args.max_cost}
+    settings = {"id": play_id, "model": setup.model, "provider": setup.provider, "effort": setup.effort,
+                "limits": limits, "directory": directory.as_posix(), "timeout": TIMEOUT, "patience": PATIENCE,
+                "prices": setup.prices, "max_cost": max_cost}
     write_json(directory / "settings.json", settings)
-    record = {"id": play_id, "track": args.track, "config": track["check_config"], "seed": args.seed,
-              "side": args.side, "round_limit": args.rounds, "model": args.model, "provider": provider,
-              "effort": effort, "limits": limits, "opponent": args.against, "opponent_command": other,
+    record = {"id": play_id, "track": track["name"], "config": track["check_config"], "seed": seed,
+              "side": side, "round_limit": rounds, "model": setup.model, "provider": setup.provider,
+              "effort": setup.effort, "limits": limits, "opponent": against, "opponent_command": other,
               "commit": commit(), "started": now()}
+    if rated:
+        record["rated"] = rated
     write_json(directory / "play.json", record)
 
     mine = player_command(directory / "settings.json")
-    players = [(mine, bot_name(args.model)[:24] + "-by-hand"), (other, args.against)]
-    if args.side == 2:
+    players = [(mine, name or bot_name(setup.model)[:24] + "-by-hand"), (other, against)]
+    if side == 2:
         players.reverse()
     # The seat's time is a backstop, longer than a turn can take: the
     # player's own limit on a turn, then one more reply, which waits out a
     # failing API for PATIENCE between a first try and a last.
     seat_seconds = limits["seconds"] + 2 * TIMEOUT + PATIENCE + 180
-    command = [str(binary), "play", "--p1", players[0][0], "--p2", players[1][0],
+    command = [str(setup.binary), "play", "--p1", players[0][0], "--p2", players[1][0],
                "--name1", players[0][1], "--name2", players[1][1],
-               "--map", f"seed:{args.seed}", "--config", track["check_config"],
-               f"--time{args.side}", str(seat_seconds), "--replay", str(directory / "replay.bbr")]
-    if args.rounds:
-        command += ["--set", f"round_limit={args.rounds}"]
-    print(f"Play {play_id}: {args.model} by hand against {args.against}, the {args.track} track's seed {args.seed}, "
-          f"moving {'first' if args.side == 1 else 'second'}"
-          + (f", in a game cut to {args.rounds} rounds." if args.rounds else "."))
-    print(f"  A turn: {limits['replies']} replies, {limits['tokens']:,} tokens, {limits['seconds']} seconds."
-          + (f" Effort: {effort}." if effort else ""))
-    try:
-        follow(command, directory, args.verbose, environment("OPENAI_API_KEY", key))
-    except KeyboardInterrupt:
-        record.update(finished=now(), void="the game was interrupted")
-        write_json(directory / "play.json", record)
-        raise
+               "--map", f"seed:{seed}", "--config", track["check_config"],
+               f"--time{side}", str(seat_seconds), "--replay", str(directory / "replay.bbr")]
+    if rounds:
+        command += ["--set", f"round_limit={rounds}"]
+    return Game(directory, record, command, environment("OPENAI_API_KEY", setup.key))
 
+
+def finish(setup, game, void_as=None):
+    """Completes a game's record from its replay and the player's summary,
+    and returns it. A game with no result never ended. `void_as` is why the
+    game doesn't count, whatever it came to: that it was stopped, say."""
+    record, directory = game.record, game.directory
+    side = record["side"]
     header, result = replay_ends(directory / "replay.bbr")
     summary = read_json(directory / "summary.json") or {}
+    record["finished"] = now()
     if result is None:
-        record.update(finished=now(), void="the game didn't finish")
-        write_json(directory / "play.json", record)
-        raise BenchmarkError(f"the game didn't finish: see {directory}")
-    winner = result["winner"]
-    record.update(
-        finished=now(),
-        versions={part: header.get(part) for part in ("bitbath", "protocol", "generator")},
-        result={"winner": winner, "won": winner == args.side, "drawn": winner == 0, "reason": result["reason"],
-                "round": result["round"], "cities": result["cities"], "units": result["units"],
-                "army": result["army"]},
-        void=void(summary, result, args.side, args.against),
-        totals=summary.get("totals"),
-        runner=result["stats"][args.side - 1])
+        record["void"] = void_as or "the game didn't finish"
+        if summary.get("totals"):
+            record["totals"] = summary["totals"]
+    else:
+        winner = result["winner"]
+        record.update(
+            versions={part: header.get(part) for part in ("bitbath", "protocol", "generator")},
+            result={"winner": winner, "won": winner == side, "drawn": winner == 0, "reason": result["reason"],
+                    "round": result["round"], "cities": result["cities"], "units": result["units"],
+                    "army": result["army"]},
+            void=void_as or void(summary, result, side, record["opponent"]),
+            totals=summary.get("totals"),
+            runner=result["stats"][side - 1])
     usage = (summary.get("totals") or {}).get("usage")
-    if prices and usage:
-        record["cost"] = {"dollars": round(cost(usage, prices), 4), "prices": prices}
+    if setup.prices and usage:
+        record["cost"] = {"dollars": round(cost(usage, setup.prices), 4), "prices": setup.prices}
     write_json(directory / "play.json", record)
+    return record
+
+
+def play(args):
+    if args.list:
+        return listing()
+    if args.rated or args.standings or args.publish:
+        from . import rated
+        return rated.command(args)
+    if not args.model or not args.against:
+        raise BenchmarkError("play needs --model and --against, or --list for the games played so far")
+    setup = ready(args, [args.against])
+    game = begin(setup, args.against, args.seed, args.side, args.rounds, args.max_cost)
+    directory, limits = game.directory, setup.limits
+    print(f"Play {game.record['id']}: {args.model} by hand against {args.against}, the {args.track} track's seed "
+          f"{args.seed}, moving {'first' if args.side == 1 else 'second'}"
+          + (f", in a game cut to {args.rounds} rounds." if args.rounds else "."))
+    print(f"  A turn: {limits['replies']} replies, {limits['tokens']:,} tokens, {limits['seconds']} seconds."
+          + (f" Effort: {setup.effort}." if setup.effort else ""))
+    try:
+        follow(game.command, directory, args.verbose, game.env)
+    except KeyboardInterrupt:
+        finish(setup, game, "the game was interrupted")
+        raise
+    record = finish(setup, game)
+    if not record.get("result"):
+        raise BenchmarkError(f"the game didn't finish: see {directory}")
     print(describe(record))
     where = directory.relative_to(ROOT).as_posix() if directory.is_relative_to(ROOT) else directory
     print(f"  Its record is in {where}. To watch the game, open web/play.html and drop replay.bbr on the page.")
@@ -435,7 +527,8 @@ def add_arguments(p):
     p.add_argument("--notes", type=int, default=LIMITS["notes"], metavar="N",
                    help=f"characters of notes it can leave itself for its next turn (default: {LIMITS['notes']})")
     p.add_argument("--max-cost", type=float, metavar="DOLLARS",
-                   help="give the game up once it has cost more than this; such a game isn't a measure of play")
+                   help="give the game up once it has cost more than this; such a game isn't a measure of play. "
+                        "With --rated, the most the whole run may cost")
     p.add_argument("--prices", metavar="IN,CACHED,WRITTEN,OUT",
                    help="dollars per million tokens, for the cost: input, input read from the cache, input written "
                         "to it, output; or just input,output (default: the list in bench/models.py, if the model "
@@ -443,3 +536,15 @@ def add_arguments(p):
     p.add_argument("--no-check", action="store_true", help="skip the two small requests that check the model answers")
     p.add_argument("--verbose", action="store_true", help="print each turn's orders and notes as it's played")
     p.add_argument("--list", action="store_true", help="list the games played so far")
+    p.add_argument("--rated", action="store_true",
+                   help="play the model's rated games, which every player plays the same way: those it hasn't "
+                        "played yet of the reference bots, weakest first, from both sides, several at once. Takes "
+                        "--model, --effort, and --max-cost")
+    p.add_argument("--at-once", type=int, default=6, metavar="N",
+                   help="with --rated, how many games are played at once (default: 6)")
+    p.add_argument("--maps", type=int, default=1, metavar="N",
+                   help="with --rated, how many of the tournament's maps the model plays each bot on (default: 1)")
+    p.add_argument("--standings", action="store_true",
+                   help="rate the players from their rated games, print the table, and write it for the site")
+    p.add_argument("--publish", action="store_true",
+                   help="send the site the rated games it doesn't have, for the players' pages")
