@@ -45,7 +45,7 @@ const ISLETS_STANDINGS = {
       "kind": "entry"
     },
     {
-      "bot": "gpt-6-3-astra",
+      "bot": "gpt-6-3-astra-4h",
       "rating": 1686.3,
       "interval": [
         1627.9,
