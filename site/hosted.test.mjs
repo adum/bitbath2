@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import worker from "./worker.mjs";
 import Engine from "../web/engine.js";
 import bots from "../web/bots.js";
+import standings from "../web/islets-standings.js";
 
 // D1 as worker.test.mjs fakes it: every migration, in order, in memory.
 function localDatabase() {
@@ -71,7 +72,10 @@ test("games against bots the arena's PC hosts", async () => {
   const offered = (await call("hosted")).data;
   assert.equal(offered.online, true);
   // A season bot plays at its leaderboard rating, and a guest at the one the PC sends.
-  assert.deepEqual(offered.bots.map(b => [b.id, b.elo]), [["gunwale", 1500], ["claude-opus-5-5", 1319], ["newbie", null]]);
+  // The leaderboard's ratings move with every arena run, so the season bot's is read from it.
+  const leaderboard = Math.round(standings.rows.find(r => r.bot === "claude-opus-5-5").rating);
+  assert.notEqual(leaderboard, 1);
+  assert.deepEqual(offered.bots.map(b => [b.id, b.elo]), [["gunwale", 1500], ["claude-opus-5-5", leaderboard], ["newbie", null]]);
   assert.equal(offered.bots[0].extra, undefined);
 
   // Starting a game.
