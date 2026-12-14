@@ -622,7 +622,7 @@ class TheRun(unittest.TestCase):
         self.runner.results = {("supply", 1, 1001): 1, ("supply", 2, 1001): 1, ("forager", 1, 1001): 1}
         lines = self.rate("--model", "gpt-6-luna", "--max-cost", "20")
         self.assertEqual(lines[:2], [f"{player}: gpt-6-luna at medium effort, by hand, in islets-9-hand. A turn: "
-                                     "8 replies, 16,000 tokens, 600 seconds.", "Stage 1 of 3: 6 games, 6 at a time."])
+                                     "8 replies, 32,000 tokens, 600 seconds.", "Stage 1 of 3: 6 games, 6 at a time."])
         self.assertEqual(sorted(lines[2:8]), [
             "  [..] forager, moving first, map 1001: won by cities in round 300; $1.10",
             "  [..] forager, moving second, map 1001: lost by cities in round 300; $1.10",
@@ -692,7 +692,7 @@ class TheRun(unittest.TestCase):
         self.runner.results = {}
         lines = self.rate("--model", "gpt-6-luna", "--effort", "high", "--max-cost", "20")
         self.assertEqual(lines[0], "gpt-6-luna-high-hand: gpt-6-luna at high effort, by hand, in islets-9-hand. A turn: "
-                                   "8 replies, 16,000 tokens, 600 seconds.")
+                                   "8 replies, 32,000 tokens, 600 seconds.")
         self.assertEqual(lines[8], "gpt-6-luna-high-hand has no more games to play: it took 0 of 6 points in stage 1, "
                                    "under the half that goes on to stage 2.")
         self.assertEqual([(r["player"], r["rating"]) for r in self.table()["rows"]],
@@ -753,7 +753,7 @@ class TheRun(unittest.TestCase):
     def test_the_stand_in_that_plays_by_rule_isnt_in_the_table(self):
         self.runner.results = {("supply", 1, 1001): 1, ("supply", 2, 1001): 0.5}
         lines = self.rate("--model", "scripted")
-        self.assertEqual(lines[0], "scripted-hand: scripted, by hand, in islets-9-hand. A turn: 8 replies, 16,000 tokens, "
+        self.assertEqual(lines[0], "scripted-hand: scripted, by hand, in islets-9-hand. A turn: 8 replies, 32,000 tokens, "
                                    "600 seconds.")
         self.assertIn("  [..] supply, moving second, map 1001: a draw in round 300", lines[2:8])
         self.assertEqual(lines[8:], [
@@ -770,7 +770,7 @@ class TheRun(unittest.TestCase):
                 (("--model", "gpt-6-luna", "--max-cost", "9", "--against", "naval"),
                  "every player's rated games are played the same way, so --rated doesn't take --against"),
                 (("--model", "gpt-6-luna", "--max-cost", "9", "--seed", "2", "--side", "2", "--rounds", "40",
-                  "--turn-replies", "9", "--turn-tokens", "32000", "--turn-seconds", "60", "--notes", "100"),
+                  "--turn-replies", "9", "--turn-tokens", "64000", "--turn-seconds", "60", "--notes", "100"),
                  "--rated doesn't take --seed, --side, --rounds, --turn-replies, --turn-tokens, --turn-seconds, --notes"),
                 (("--model", "gpt-6-luna", "--max-cost", "9", "--at-once", "0"), "--at-once: give at least 1"),
                 (("--model", "gpt-6-luna"), "play --rated needs --max-cost: the most the whole run may cost, in dollars"),
@@ -1012,7 +1012,7 @@ class ThroughTheRunner(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             play.play(arguments("--rated", "--model", "scripted", "--at-once", "2"))
         lines = out.getvalue().splitlines()
-        self.assertEqual(lines[:2], ["scripted-hand: scripted, by hand, in islets-9-hand. A turn: 8 replies, 16,000 "
+        self.assertEqual(lines[:2], ["scripted-hand: scripted, by hand, in islets-9-hand. A turn: 8 replies, 32,000 "
                                      "tokens, 600 seconds.", "Stage 1 of 2: 2 games, 2 at a time."])
         self.assertRegex(lines[-1], r"^scripted-hand plays by rule, so it isn't in the table\. It would stand at -?\d+, ")
         records = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(play.PLAYS.glob("*/play.json"))]

@@ -35,7 +35,7 @@ from .models import ModelError, Usage, cost, make
 # replies, their tokens of output with the reasoning counted, seconds, and
 # the characters of notes kept for the next turn. This is the player's
 # clock, in place of the rules' (SPEC §7).
-LIMITS = {"replies": 8, "tokens": 16000, "seconds": 600, "notes": 2000}
+LIMITS = {"replies": 8, "tokens": 32000, "seconds": 600, "notes": 2000}
 # A turn with fewer tokens left than this is over: a reply cut off before
 # its first order is no use.
 FLOOR = 600

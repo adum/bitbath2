@@ -5,7 +5,7 @@ const ISLETS_HAND_STANDINGS = {
   "date": null,
   "limits": {
     "replies": 8,
-    "tokens": 16000,
+    "tokens": 32000,
     "seconds": 600,
     "notes": 2000
   },

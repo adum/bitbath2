@@ -826,12 +826,12 @@ class Turns(unittest.TestCase):
         self.assertEqual((self.directory / "briefing.txt").read_text(encoding="utf-8"), instructions)
         self.assertTrue(self.model.reports[0].startswith("Round 1 of 300. You are player 1."))
         # It asks with what is left of the turn's tokens, and is told the results and what is left then.
-        self.assertEqual(self.model.asked, [16000, 15700])
+        self.assertEqual(self.model.asked, [32000, 31700])
         (results, note), = self.model.told
         self.assertEqual(results[0][0], "call0")
         self.assertTrue(results[0][1].startswith("infantry 1 at (3,0) has 3 MP"))
         self.assertEqual(results[1], ("call1", "1. move 1 to 2,1 -> moved to (2,1); 2 MP left"))
-        self.assertEqual(note, "[This turn you have 7 replies and about 15,700 tokens left.]")
+        self.assertEqual(note, "[This turn you have 7 replies and about 31,700 tokens left.]")
         self.assertEqual((player.notes, player.cut_short), ("go south", False))
         # The game's record.
         turn, = self.records("turns.jsonl")
@@ -869,7 +869,7 @@ class Turns(unittest.TestCase):
                              say(end("second turn")), limits={"replies": 2})
         player.play()
         self.assertEqual(referee.sent, ["READY", "M 1 4", "END 1", "END 2"])    # the orders given stand
-        self.assertEqual(self.model.told[0][1], "[This turn you have 1 reply and about 15,900 tokens left. Give any "
+        self.assertEqual(self.model.told[0][1], "[This turn you have 1 reply and about 31,900 tokens left. Give any "
                                                 "orders you still have, and call end_turn, in that reply.]")
         self.assertEqual(len(self.model.told), 1)       # nothing is told after the last reply
         first, second = self.records("turns.jsonl")
@@ -1191,7 +1191,7 @@ class TheModelsApi(unittest.TestCase):
         self.assertEqual(second["input"][-1], {
             "type": "function_call_output", "call_id": "call_1",
             "output": "1. move 1 to 2,1 -> moved to (2,1); 2 MP left\n\n"
-                      "[This turn you have 7 replies and about 15,700 tokens left.]"})
+                      "[This turn you have 7 replies and about 31,700 tokens left.]"})
         self.assertEqual(summary["totals"]["usage"],
                          {"input": 1800, "cached": 1600, "written": 100, "output": 600, "reasoning": 400})
 
