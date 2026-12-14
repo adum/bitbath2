@@ -7,7 +7,7 @@
 # engine and toolchains it was built against.
 FROM node:24-bookworm-slim
 
-ARG CODEX_VERSION=0.162.1
+ARG CODEX_VERSION=0.177.4
 ARG CLAUDE_VERSION=2.1.325
 ARG OPENCODE_VERSION=1.19.6
 ARG RUST_VERSION=1.99.1
