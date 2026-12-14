@@ -1807,11 +1807,11 @@
     }
     if (fog && !seen) parts.push(el("div", "Out of sight", "hc-sec hc-fog"));
 
-    // What a click would do, in a game being played. A fight has its own card.
-    const acts = fog ? v.play.hoverLines(q, r).filter((/** @type {string} */ l) => !l.startsWith("attack:")) : [];
+    // Movement orders in a live game. A fight has its own card.
+    const acts = fog ? v.play.hoverLines(q, r) : [];
     if (acts.length) {
       const sec = el("div", "", "hc-sec hc-acts");
-      for (const a of acts) sec.append(el("div", capitalize(a)));
+      for (const a of acts) sec.append(el("div", a));
       parts.push(sec);
     }
 
@@ -2712,20 +2712,26 @@
     if (e.button === 0) drag = { x: e.clientX, y: e.clientY, pan: v.pan.slice(), moved: false };
   });
   window.addEventListener("mouseup", () => (drag = null));
-  // In a game being played, a click picks a unit or gives it an order. A
-  // right click gives the order too, and drops the selection where there is none to give.
-  canvas.addEventListener("click", (/** @type {MouseEvent} */ e) => {
-    if (!v.info || !fogged() || dragged) return;
-    const rect = canvas.getBoundingClientRect();
-    v.play.click(hexAt(e.clientX - rect.left, e.clientY - rect.top), e.clientX - rect.left, e.clientY - rect.top, e.shiftKey);
+  // Use the actual pointer on hybrid devices. Some browsers send a plain
+  // MouseEvent for the click that follows a tap.
+  let tap = false;
+  canvas.addEventListener("pointerdown", (/** @type {PointerEvent} */ e) => {
+    tap = e.pointerType === "touch" || e.pointerType === "pen";
   });
-  canvas.addEventListener("contextmenu", (/** @type {MouseEvent} */ e) => {
+  /** @param {MouseEvent} e */
+  function boardClick(e) {
     if (!fogged()) return;
-    e.preventDefault();
+    const order = e.type === "contextmenu" || e.metaKey;
+    if (order) e.preventDefault();
     if (!v.info || dragged) return;
+    // A tap may also synthesize a mousemove just before the click.
+    if (tap && v.hover) clearHover();
     const rect = canvas.getBoundingClientRect();
-    v.play.context(hexAt(e.clientX - rect.left, e.clientY - rect.top), e.clientX - rect.left, e.clientY - rect.top);
-  });
+    const x = e.clientX - rect.left, y = e.clientY - rect.top;
+    v.play.click(hexAt(x, y), x, y, order ? "order" : tap ? "tap" : "select");
+  }
+  canvas.addEventListener("click", boardClick);
+  canvas.addEventListener("contextmenu", boardClick);
   canvas.addEventListener("mousemove", (/** @type {MouseEvent} */ e) => {
     if (!v.info) return;
     if (drag && (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 3 || drag.moved)) {
@@ -2744,11 +2750,12 @@
       draw();
     } else placeHover();
   });
-  canvas.addEventListener("mouseleave", () => {
+  function clearHover() {
     v.hover = null;
     updateHover();
     draw();
-  });
+  }
+  canvas.addEventListener("mouseleave", clearHover);
   canvas.addEventListener(
     "wheel",
     (/** @type {WheelEvent} */ e) => {
@@ -2767,7 +2774,7 @@
     { passive: false },
   );
   canvas.addEventListener("dblclick", () => {
-    if (fogged()) return; // clicks give orders there, and often come in pairs
+    if (fogged()) return; // repeated clicks cycle through a stack
     v.zoom = 1;
     v.pan = [0, 0];
     redrawAll();

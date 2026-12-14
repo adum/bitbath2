@@ -657,10 +657,8 @@
     }
 
     /**
-     * Moves the unit picked to the hex a plan attacks from, and attacks from
-     * there: what a click on an enemy out of range does, and what the
-     * forecast for it showed. If a hidden enemy stops the move short, the
-     * attack is off.
+     * Moves the picked unit into range and attacks from the hex shown in
+     * the forecast. If a hidden enemy stops the move short, the attack is off.
      * @param {any} unit @param {{t: any, from: number[]}} plan
      */
     advance(unit, plan) {
@@ -804,20 +802,19 @@
     }
 
     /**
-     * A click on the map: an order for the unit picked, if the hex is one
-     * it can move to or attack, and otherwise a pick of what is on the hex.
-     * @param {number[] | null} hex null for a click that drops the selection
-     * @param {number} x @param {number} y where on the board @param {boolean} shift
+     * A mouse click either selects or gives an order. A tap can do both:
+     * it gives an available order unless there's a friendly unit to select.
+     * @param {number[] | null} hex @param {number} x @param {number} y where on the board
+     * @param {"select" | "order" | "tap"} input
      */
-    click(hex, x, y, shift) {
+    click(hex, x, y, input) {
       if (menuWasOpen || !this.kit) return;
+      if (input === "order" && (this.picking || this.marking)) return this.stopPointing();
       if (this.picking) return this.pickAt(hex);
       if (this.marking) return this.markAt(hex);
-      if (!hex) return this.select(null);
-      const view = this.kit.view;
+      if (input !== "order" && input !== "tap") return this.selectHex(hex);
       const unit = this.unit();
-      const mine = view.unitsAt(hex).filter((/** @type {any} */ u) => u.owner === this.human);
-      if (unit && this.myTurn()) {
+      if (unit && hex && this.myTurn()) {
         const targets = this.targets.filter((t) => t.q === hex[0] && t.r === hex[1]);
         if (targets.length === 1) return this.order("A " + unit.id + " " + targets[0].id);
         if (targets.length > 1) {
@@ -829,11 +826,17 @@
         if (chase.length > 1) {
           return openMenu(x, y, chase.map((p) => ({ label: "Move and attack the " + this.kit.unitType(p.t).name + " · " + p.t.hp + " hp" + this.cargoNote(p.t), run: () => this.advance(unit, p) })));
         }
-        // A click on the human's own units picks one of them, so joining
-        // them takes a right click, or Shift.
         const dirs = this.reach.get(this.world.index(hex));
-        if (dirs !== undefined && (shift || !mine.length)) return this.order("M " + unit.id + " " + dirs);
+        if (dirs !== undefined && (input === "order" || !this.kit.view.friendsAt(hex))) return this.order("M " + unit.id + " " + dirs);
       }
+      if (input === "tap") this.selectHex(hex);
+    }
+
+    /** Inspect the hex or pick a friendly unit on it. @param {number[] | null} hex */
+    selectHex(hex) {
+      if (!hex) return this.select(null);
+      const view = this.kit.view;
+      const mine = view.unitsAt(hex).filter((/** @type {any} */ u) => u.owner === this.human);
       if (!mine.length) return this.select({ hex, unit: null });
       // On a friendly city, show the garrison and builds first. Repeated
       // clicks cycle through the stack and back to the city.
@@ -843,21 +846,6 @@
       if (city?.owner === this.human && (!same || at === mine.length - 1)) return this.select({ hex, unit: null });
       const pick = at >= 0 || city?.owner === this.human ? mine[(at + 1) % mine.length] : mine.find((/** @type {any} */ u) => this.ready.includes(u.id)) || mine[0];
       this.select({ hex, unit: pick.id });
-    }
-
-    /**
-     * A right click on the map: the picked unit goes to the hex or attacks
-     * it, even where a click would pick one of the human's own units instead.
-     * Anywhere else, it drops the selection.
-     * @param {number[] | null} hex @param {number} x @param {number} y
-     */
-    context(hex, x, y) {
-      if (menuWasOpen || !this.kit) return;
-      if (this.picking || this.marking) return this.stopPointing();
-      const on = (/** @type {any} */ t) => !!hex && t.q === hex[0] && t.r === hex[1];
-      const can = hex && this.unit() && this.myTurn() && (this.reach.has(this.world.index(hex)) || this.targets.some(on) || this.chase.some((p) => on(p.t)));
-      if (can) this.click(hex, x, y, true);
-      else this.select(null);
     }
 
     /** @param {KeyboardEvent} e */
@@ -1908,26 +1896,21 @@
       return !this.reach.has(this.world.index([q, r])) && !this.targets.some(on) && !this.chase.some((p) => on(p.t));
     }
 
-    /** Extra lines for the viewer's hover box: what a click on the hex would do. @param {number} q @param {number} r @returns {string[]} */
+    /** Movement hint and cost for the hex under the pointer. @param {number} q @param {number} r @returns {string[]} */
     hoverLines(q, r) {
       const unit = this.unit();
-      if (!unit || !this.myTurn()) return [];
-      const out = this.targets.filter((t) => t.q === q && t.r === r).map((t) => "attack: " + this.forecast(t));
-      if (this.chase.some((p) => p.t.q === q && p.t.r === r)) out.push("click to move into range and attack");
+      if (!unit || !this.myTurn() || this.picking || this.marking) return [];
       const i = this.world.index([q, r]);
       const dirs = this.reach.get(i);
-      if (dirs !== undefined) {
-        const type = this.kit.unitType(unit);
-        // A hex the unit couldn't otherwise enter is a transport to board, for 1 MP.
-        const boards = !type.naval && !unit.carrier && !this.world.passable([q, r]);
-        const cost = Kit.walk(unit.hex, dirs).slice(1).reduce((/** @type {number} */ sum, /** @type {number[]} */ h) => sum + (this.world.cost(h, type.naval) || 1), 0);
-        const stops = this.zoc.has(i) && !type.skirmish;
-        if (boards) out.push("board the transport: " + cost + " of " + unit.mp + " mp, and it ends the move");
-        else if (unit.carrier) out.push("land: it ends the move, but the unit can still attack or capture");
-        else out.push("move: " + cost + " of " + unit.mp + " mp" + (stops ? ", and stop in a zone of control" : ""));
-        if (this.kit.view.friendsAt([q, r])) out.push(boards ? "right-click to board" : "right-click to move onto your own units");
-      }
-      return out;
+      if (dirs === undefined) return [];
+      if (unit.carrier) return ["Right-click to land here.", "Landing ends movement. You keep your action."];
+      const type = this.kit.unitType(unit);
+      // A hex the unit couldn't otherwise enter is a transport to board, for 1 MP.
+      const cost = Kit.walk(unit.hex, dirs).slice(1).reduce((/** @type {number} */ sum, /** @type {number[]} */ h) => sum + (this.world.cost(h, type.naval) || 1), 0);
+      const points = cost + " of " + unit.mp + " MP";
+      if (!type.naval && !this.world.passable([q, r])) return ["Right-click to board the transport.", points + " · Ends movement"];
+      const stops = this.zoc.has(i) && !type.skirmish;
+      return ["Right-click to move here.", points + (stops ? " · Stops in a zone of control" : "")];
     }
 
     /**
@@ -1982,7 +1965,7 @@
       const card = $("forecast");
       const unit = this.unit();
       const hex = v.hover;
-      const can = unit && hex && this.myTurn() && v.state.player === this.human && !v.anim && $("menu").hidden;
+      const can = unit && hex && this.myTurn() && !this.picking && !this.marking && v.state.player === this.human && !v.anim && $("menu").hidden;
       // Not the units aboard a transport, which can't be attacked, nor the
       // ones this unit can't hurt, nor anything for a unit that is aboard.
       const hurts = can && !unit.carrier ? this.world.damage[unit.type] || {} : {};
@@ -2028,9 +2011,11 @@
         }),
       );
       const when = fights[0].when;
-      if (when === "move") card.append(el("div", "After moving into range. Click to move there and attack.", "fc-hint"));
-      else if (when === "later") card.append(el("div", "Not this turn: this unit can't attack it yet.", "fc-hint"));
-      else if (fights.length > 1) card.append(el("div", "Click to choose which one to attack.", "fc-hint"));
+      let hint = "Right-click to attack.";
+      if (when === "move") hint = "Right-click to move into range and attack.";
+      else if (when === "later") hint = "This unit can't attack here this turn.";
+      else if (fights.length > 1) hint = "Right-click to choose a target.";
+      card.append(el("div", hint, "fc-hint"));
       card.hidden = false;
 
       // Beside the target, and preferably beyond it as the attacker sees it.
