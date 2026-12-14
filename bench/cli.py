@@ -117,11 +117,12 @@ def main():
 
     def sign_in(p):
         p.add_argument("--auth-file",
-                       help="a saved sign-in to use where the provider's key isn't set: a Codex auth.json "
-                            "(default: ~/.codex/auth.json), or Antigravity's from `login` "
+                       help="a saved sign-in to use where the provider's key isn't set, or with --account: "
+                            "a Codex auth.json (default: ~/.codex/auth.json), or Antigravity's from `login` "
                             "(default: ~/.bitbath/agy-signin.tar)")
         p.add_argument("--account", action="store_true",
-                       help="for agy: run on the saved account sign-in even if GEMINI_API_KEY is set")
+                       help="for codex and agy: run on the account's saved sign-in, and so on its plan, even if "
+                            "the provider's key is set")
 
     p = commands.add_parser("export", help="write a track's starter kit to a directory")
     track(p)

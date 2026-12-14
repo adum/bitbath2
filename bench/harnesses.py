@@ -151,7 +151,8 @@ class Harness:
     name: str
     model: str
     effort: str = None
-    # Antigravity only: run on a Google account's saved sign-in, not on a key.
+    # Run on an account's saved sign-in, not on a key: Antigravity on a Google
+    # account, or Codex on a ChatGPT one.
     account: bool = False
 
     @property
@@ -171,7 +172,8 @@ class Harness:
 
     @property
     def hosts(self):
-        return AGY_ACCOUNT_HOSTS if self.account else PROVIDERS[self.provider][0]
+        # Codex reaches the same hosts on a sign-in as on a key.
+        return AGY_ACCOUNT_HOSTS if self.account and self.name == "agy" else PROVIDERS[self.provider][0]
 
     def credential_names(self):
         """The environment variables, any one of which is the harness's credential."""
@@ -185,7 +187,7 @@ class Harness:
 
     def secret_patterns(self):
         """Expressions for the secrets that can't be listed before a session."""
-        return GOOGLE_TOKENS if self.account else ()
+        return GOOGLE_TOKENS if self.account and self.name == "agy" else ()
 
     def environment(self):
         env = self.credentials()
@@ -250,10 +252,11 @@ class Harness:
                        "umask 022; cd /home/bench && mkdir -p .gemini/config && cat > .gemini/config/hooks.json"
                        " && chmod 1777 .gemini .gemini/config",
                        user="0:0", input_bytes=json.dumps(hooks).encode())
-        if self.account:
+        if self.account and self.name == "agy":
             docker.run(container, "python3", "-c", RESTORE_SIGNIN, AGY_TOKEN, input_bytes=auth_file.read_bytes())
         if self.name != "codex":
             return
+        # On an account it has no key, so it takes the sign-in even where a key is set.
         if self.credentials().get("OPENAI_API_KEY"):
             docker.run(container, "codex", "login", "--with-api-key",
                        input_bytes=os.environ["OPENAI_API_KEY"].encode())

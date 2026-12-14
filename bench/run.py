@@ -298,14 +298,19 @@ def sitting_note(number, left):
             "so is anything still running.\n")
 
 
+# The harnesses that run on a key or on an account's saved sign-in.
+SIGNS_IN = {"codex": "Codex", "agy": "Antigravity"}
+
+
 def credentials_for(harness, auth_file=None, account=False):
     """How a harness signs in: with its key from the environment, or with a
     saved sign-in, which is Codex's own auth.json or Antigravity's from
     `login`. `account` takes the saved sign-in even where a key is set.
-    Returns the harness as it then runs, and its access: the credentials,
-    the sign-in's file, and every secret value to keep out of the logs."""
-    if account and harness.name != "agy":
-        raise BenchmarkError("--account is for the agy harness; Codex takes a sign-in with --auth-file")
+    Returns the harness as it then runs, which is on an account if it has
+    the sign-in and no key, and its access: the credentials, the sign-in's
+    file, and every secret value to keep out of the logs."""
+    if account and harness.name not in SIGNS_IN:
+        raise BenchmarkError("--account is for the codex and agy harnesses, which can run on an account's sign-in")
     credentials = {} if account else harness.credentials()
     if harness.name == "agy":
         auth_file = signin.saved(auth_file)
@@ -317,14 +322,34 @@ def credentials_for(harness, auth_file=None, account=False):
             harness = dataclasses.replace(harness, account=True)
         return harness, (credentials, auth_file, tuple(credentials.values()))
     auth_file = Path(auth_file).expanduser() if auth_file else Path.home() / ".codex" / "auth.json"
-    if harness.name == "codex" and not credentials and not auth_file.is_file():
-        raise BenchmarkError("Codex needs OPENAI_API_KEY, or --auth-file naming a Codex auth.json")
     if harness.name != "codex" and not credentials:
         raise BenchmarkError(f"set one of these first: {', '.join(harness.credential_names())}")
     secrets = tuple(credentials.values())
     if harness.name == "codex" and not credentials:
+        if not auth_file.is_file():
+            raise BenchmarkError(f"--account needs Codex's sign-in, and {auth_file} isn't there: sign in with "
+                                 "`codex login`, or name its auth.json with --auth-file" if account else
+                                 "Codex needs OPENAI_API_KEY, or --auth-file naming a Codex auth.json")
+        # Marked as on an account, the harness gives the container no key.
+        harness = dataclasses.replace(harness, account=True)
         secrets += auth_secrets(auth_file)
     return harness, (credentials, auth_file, secrets)
+
+
+def signin_note(harness, credentials, auth_file):
+    """The line that says what a sitting runs on, for a harness that can run
+    on a key or on an account's sign-in. A key is billed as API use and a
+    sign-in comes out of the account's plan, so a sitting says which it is,
+    and how to get the other where both are there."""
+    title = SIGNS_IN.get(harness.name)
+    if not title:
+        return None
+    if harness.account:
+        return f"{title} runs on the account sign-in in {auth_file}, not on an API key."
+    key = sorted(credentials)[0]
+    if auth_file.is_file():
+        return f"{title} runs on {key}, not on the account sign-in in {auth_file}. --account takes the sign-in."
+    return f"{title} runs on {key}."
 
 
 def rebuild_command(docker, track, image):
@@ -419,9 +444,10 @@ def sit(entry, record, harness, docker, image, access, track, *, limit=None, sea
     sitting = {"started": now(), "image_id": image["id"], "first_session": first + 1,
                "credential_names": sorted(credentials)}
     if harness.account:
-        # An account reaches other hosts than a key does, and a sitting may use either.
+        # An account may reach other hosts than a key does, and a sitting may use either.
         sitting.update(account=True, hosts=harness.hosts)
-        print(f"Antigravity runs on the account sign-in in {auth_file}, not on an API key.")
+    if note := signin_note(harness, credentials, auth_file):
+        print(note, flush=True)
     if limit:
         sitting["hours"] = limit / 3600
     record["sittings"].append(sitting)

@@ -28,8 +28,8 @@ from bench.harnesses import (AGY_ACCOUNT_HOSTS, GOOGLE_TOKENS, Harness, activity
                              load_keys, usage_records)
 from bench.process import run_process, scrub
 from bench.run import (FIRST, FIX, STANDING, bot_name, check_command, contents_hash, credentials_for, duration,
-                       history, idle, practice_command, rebuild_command, sitting_note, sitting_seconds, status,
-                       summary, task)
+                       history, idle, practice_command, rebuild_command, signin_note, sitting_note, sitting_seconds,
+                       status, summary, task)
 from bench.sandbox import BenchmarkError, Docker, archive_of, check_archive, extract_archive
 
 # Each track's practice bots, which are in its kit, and the reference bots it holds back.
@@ -828,6 +828,31 @@ class Harnesses(unittest.TestCase):
                'E1128 g3syslog.go:23] [Post "https://play.googleapis.com/log": Destination unavailable or denied]\n')
         self.assertEqual(signin.HOST.findall(log), ["people.googleapis.com", "play.googleapis.com"])
 
+    def test_codex_on_an_account(self):
+        harness, on_key = Harness("codex", "gpt-6-sol", "high", account=True), Harness("codex", "gpt-6-sol", "high")
+        # It reaches the hosts it does on a key, and has none of Antigravity's tokens to look for.
+        self.assertEqual(harness.hosts, on_key.hosts)
+        self.assertNotEqual(harness.hosts, AGY_ACCOUNT_HOSTS)
+        self.assertEqual(harness.secret_patterns(), ())
+        calls = []
+        docker = types.SimpleNamespace(run=lambda container, *command, **options: calls.append((command, options)))
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-key"}):
+            # It is given no key, even where one is set.
+            self.assertEqual((harness.credentials(), harness.environment()), ({}, {}))
+            self.assertEqual(on_key.environment(), {"OPENAI_API_KEY": "sk-key"})
+            saved = Path(directory) / "auth.json"
+            saved.write_text('{"tokens": {"access_token": "at"}}')
+            # Its sign-in is the saved file, and nothing else of Codex's or of Antigravity's.
+            harness.authenticate(docker, "c", saved)
+            (command, options), = calls
+            self.assertEqual(command[:2], ("sh", "-c"))
+            self.assertIn("cat > /home/bench/.codex/auth.json", command[2])
+            self.assertEqual(options, {"input_bytes": saved.read_bytes()})
+            # On a key it signs in with the key, and the file stays out.
+            del calls[:]
+            on_key.authenticate(docker, "c", saved)
+            self.assertEqual(calls, [(("codex", "login", "--with-api-key"), {"input_bytes": b"sk-key"})])
+
     def test_antigravity_tool_policy(self):
         from bench.agy_policy import decision
         for tool in ("run_command", "read_file", "write_file", "edit_file"):
@@ -898,12 +923,64 @@ class Run(unittest.TestCase):
             os.environ["GEMINI_API_KEY"] = "k"
             harness, (credentials, _, secrets) = credentials_for(agy, saved, account=True)
             self.assertEqual((harness.account, credentials, secrets), (True, {}, ()))
-            with self.assertRaisesRegex(BenchmarkError, "agy harness"):
+            with self.assertRaisesRegex(BenchmarkError, "for the codex and agy harnesses"):
                 credentials_for(Harness("claude", "m"), None, account=True)
             # The others sign in as before.
             os.environ["ANTHROPIC_API_KEY"] = "a"
             harness, (credentials, _, secrets) = credentials_for(Harness("claude", "m"))
             self.assertEqual((harness.account, sorted(credentials), "a" in secrets), (False, ["ANTHROPIC_API_KEY"], True))
+
+    def test_codex_signs_in_with_a_key_or_its_saved_sign_in(self):
+        codex = Harness("codex", "m")
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ):
+            saved = Path(directory) / "auth.json"
+            os.environ["OPENAI_API_KEY"] = "sk-key"
+            # A key is all a run needs.
+            harness, (credentials, file, secrets) = credentials_for(codex, saved)
+            self.assertEqual((harness.account, credentials, file, secrets),
+                             (False, {"OPENAI_API_KEY": "sk-key"}, saved, ("sk-key",)))
+            self.assertEqual(signin_note(harness, credentials, saved), "Codex runs on OPENAI_API_KEY.")
+            # --account takes the sign-in over the key, and the sign-in has to be there.
+            with self.assertRaisesRegex(BenchmarkError, r"--account needs Codex's sign-in, and .*auth\.json isn't there: "
+                                                        "sign in with `codex login`"):
+                credentials_for(codex, saved, account=True)
+            saved.write_text(json.dumps({"OPENAI_API_KEY": None, "tokens": {
+                "access_token": "at", "refresh_token": "rt", "account_id": "id"}}))
+            harness, (credentials, file, secrets) = credentials_for(codex, saved, account=True)
+            self.assertEqual((harness.account, harness.model, credentials, file, secrets),
+                             (True, "m", {}, saved, ("at", "rt")))
+            # The container then gets no key, and the sitting says what it runs on.
+            self.assertEqual(harness.environment(), {})
+            self.assertEqual(signin_note(harness, credentials, saved),
+                             f"Codex runs on the account sign-in in {saved}, not on an API key.")
+            # Without --account the key still wins, and the sitting says how to get the sign-in.
+            harness, (credentials, _, secrets) = credentials_for(codex, saved)
+            self.assertEqual((harness.account, sorted(credentials), secrets), (False, ["OPENAI_API_KEY"], ("sk-key",)))
+            self.assertEqual(harness.environment(), {"OPENAI_API_KEY": "sk-key"})
+            self.assertEqual(signin_note(harness, credentials, saved),
+                             f"Codex runs on OPENAI_API_KEY, not on the account sign-in in {saved}. "
+                             "--account takes the sign-in.")
+            # With no key it runs on the sign-in by itself, or says what it needs.
+            del os.environ["OPENAI_API_KEY"]
+            harness, (credentials, _, secrets) = credentials_for(codex, saved)
+            self.assertEqual((harness.account, credentials, secrets), (True, {}, ("at", "rt")))
+            saved.unlink()
+            with self.assertRaisesRegex(BenchmarkError, "Codex needs OPENAI_API_KEY, or --auth-file"):
+                credentials_for(codex, saved)
+            # The file it looks for unasked is Codex's own.
+            with mock.patch.object(Path, "home", return_value=Path(directory)):
+                with self.assertRaisesRegex(BenchmarkError, "Codex needs OPENAI_API_KEY"):
+                    credentials_for(codex)
+                (Path(directory) / ".codex").mkdir()
+                (Path(directory) / ".codex" / "auth.json").write_text("{}")
+                harness, (_, file, _) = credentials_for(codex)
+                self.assertEqual((harness.account, file), (True, Path(directory) / ".codex" / "auth.json"))
+            # Antigravity's line is as it was, and a harness that has a key alone says nothing.
+            self.assertEqual(signin_note(Harness("agy", "m", account=True), {}, saved),
+                             f"Antigravity runs on the account sign-in in {saved}, not on an API key.")
+            self.assertEqual(signin_note(Harness("agy", "m"), {"GEMINI_API_KEY": "k"}, saved),
+                             "Antigravity runs on GEMINI_API_KEY.")
+            self.assertIsNone(signin_note(Harness("claude", "m"), {"ANTHROPIC_API_KEY": "a"}, saved))
 
     def test_names_and_times(self):
         self.assertEqual(bot_name("anthropic/claude-opus-5.5"), "claude-opus-5-5")
