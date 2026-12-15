@@ -33,6 +33,8 @@ import re
 import subprocess
 import threading
 import time
+from datetime import datetime, timezone
+from pathlib import Path
 
 from .harnesses import PERMANENT_ERRORS
 from .models import Call, ModelError, Reply, Usage
@@ -53,6 +55,13 @@ PLAIN = {"tool_mode": None, "supports_search_tool": False, "apply_patch_tool_typ
 OFF = ("shell_tool", "unified_exec", "view_image", "goals", "apps", "plugins", "image_generation", "browser_use",
        "computer_use", "tool_suggest", "sleep_tool", "hooks", "memories")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# Codex renews a sign-in that is more than about 8 days old before it goes
+# on, and OpenAI says not to share one between jobs that run at once: a job
+# that renews it first can leave the others' copies refused. Every room has
+# a copy of this machine's sign-in. So a game isn't begun on one that was
+# renewed this many days ago, which could come to that age while games are
+# played. Younger than that, no room has a reason to renew it.
+RENEWED = 7
 
 
 def settings(model, effort, *, standin=False):
@@ -122,6 +131,17 @@ def usage(total):
 def serving(container):
     """The command that starts the seat in a room."""
     return ["docker", "exec", "-i", container, "python3", f"{SEAT}/seat.py", "serve", SEAT]
+
+
+def renewed(auth_file, now=None):
+    """How many days ago a sign-in was last renewed, by what its file says,
+    or None where the file doesn't say. Nothing else of the file is used."""
+    try:
+        stamp = json.loads(Path(auth_file).read_text(encoding="utf-8")).get("last_refresh")
+        then = datetime.strptime(str(stamp)[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+    except (OSError, ValueError, AttributeError):
+        return None
+    return ((now or datetime.now(timezone.utc)) - then).total_seconds() / 86400
 
 
 class Codex:
@@ -306,21 +326,27 @@ class Codex:
 
 class Room:
     """The container a game's Codex runs in. It has the sign-in, no kit, and
-    a network that reaches OpenAI alone. Entering it makes it ready and
-    checks it; leaving removes it."""
+    a network that reaches OpenAI alone. Opening it makes it ready and
+    checks it; closing removes it."""
 
     def __init__(self, track, model, effort, auth_file=None):
         self.track, self.model, self.effort, self.auth_file = track, model, effort, auth_file
         self.docker = self.container = None
         self.about = {}
 
-    def __enter__(self):
+    def open(self):
         from . import tracks
         from .harnesses import Harness
         from .run import credentials_for
         from .sandbox import ROOT, BenchmarkError, Docker, archive_of
         harness, (_, auth_file, secrets) = credentials_for(Harness("codex", self.model, self.effort),
                                                            self.auth_file, account=True)
+        age = renewed(auth_file)
+        if age is not None and age >= RENEWED:
+            raise BenchmarkError(f"the sign-in in {auth_file} was last renewed {age:.0f} days ago. Codex renews one "
+                                 "at about 8 days, and a renewal in a game's container can leave this machine's copy, "
+                                 "and every other game's, with a sign-in that no longer works. Sign in again with "
+                                 "`codex login`, then run this again")
         self.docker = Docker(tracks.image(self.track), cpus=2, memory="2g")
         try:
             image = self.docker.preflight(self.track)
@@ -361,5 +387,12 @@ class Room:
             raise
         return self
 
+    def close(self):
+        if self.docker is not None:
+            self.docker.close()
+
+    def __enter__(self):
+        return self.open()
+
     def __exit__(self, *_):
-        self.docker.close()
+        self.close()

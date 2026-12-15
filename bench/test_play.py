@@ -249,6 +249,24 @@ def entered(case, manager):
     return value
 
 
+def no_containers():
+    """For a module of tests: none of them makes a container, which would
+    take the account's sign-in to the network. Where a test needs a room
+    for Codex, it has a stand-in for one."""
+    return mock.patch("bench.sandbox.Docker.agent", side_effect=AssertionError("a test would have made a container"))
+
+
+GUARD = no_containers()
+
+
+def setUpModule():
+    GUARD.start()
+
+
+def tearDownModule():
+    GUARD.stop()
+
+
 def position(*turns, init=INIT):
     """A hand at the start of the last of some turns, and its referee."""
     referee = Referee(init, *turns)

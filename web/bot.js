@@ -97,13 +97,17 @@
       origin.append(" by ", owner, ", version " + bot.version);
     }
     if (hand?.effort) origin.append(" · reasoning effort: " + hand.effort);
+    const throughCodex = hand?.provider === "codex";
+    if (throughCodex) origin.append(" · through Codex" + (hand.codex?.length ? " " + hand.codex.join(", ") : ""));
     const language = indexed?.language;
     if (language) origin.append(" · " + (LANGUAGES[language] ?? language));
     if (hand) {
       $("about").textContent = "It writes no program. Each turn it is shown what a person sees on the Play page and gives " +
         "its units their orders, within " + number.format(handBoard.limits.tokens) + " tokens of output and " +
         handBoard.limits.replies + " replies. It met the tournament's bots weakest first, each from both sides, and " +
-        "went on to the next group while it took at least half the points.";
+        "went on to the next group while it took at least half the points." +
+        (throughCodex ? " It is reached through OpenAI's Codex on a ChatGPT plan, with the game's tools in place of " +
+          "Codex's own, and is rated apart from the same model behind the API: the two needn't play alike." : "");
       $("about").hidden = false;
       $("games-title").textContent = "Games played by hand";
     }

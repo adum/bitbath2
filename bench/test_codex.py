@@ -17,19 +17,31 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from bench import codex, play, seat
+from bench import codex, play, rated, seat
 from bench.codex import Codex
 from bench.models import ModelError, Usage, make
 from bench.player import Journal, Player
 from bench.sandbox import ROOT, BenchmarkError, Docker
-from bench.test_play import INIT, TURN_1, Model, Referee, arguments, end, give, say
+from bench.test_play import INIT, TURN_1, Model, Referee, arguments, end, give, no_containers, say
 
 TOOLS = [{"name": name, "description": f"The {name} tool.",
           "parameters": {"type": "object", "properties": {}, "additionalProperties": True}}
          for name in ("look", "orders", "end_turn")]
+
+GUARD = no_containers()
+
+
+def setUpModule():
+    GUARD.start()
+
+
+def tearDownModule():
+    GUARD.stop()
+
 
 # Stands in for the Codex program. It does what Codex does with a turn, as
 # far as the seat can tell: names its session, starts the MCP server, keeps
@@ -519,11 +531,12 @@ class TheSettings(unittest.TestCase):
 
 class TheCommand(unittest.TestCase):
     def refused(self, *given):
-        # Whatever the command does, no game starts here: not on the account, and not on a key.
+        # Whatever the command does, no game starts here, rated or not: not on the account, and not on a key.
         started = AssertionError("a game would have started")
         with mock.patch.object(play, "one", side_effect=started), mock.patch.object(play, "begin", side_effect=started), \
-                mock.patch("bench.codex.Room.__enter__", side_effect=started), \
-                mock.patch("bench.rated.command", side_effect=started), \
+                mock.patch("bench.codex.Room.open", side_effect=started), \
+                mock.patch.object(rated, "together", side_effect=started), \
+                mock.patch.object(rated, "hold", side_effect=started), \
                 mock.patch.object(play, "runner", return_value="bitbath"), \
                 mock.patch.object(play, "provider_key", return_value=None):
             with self.assertRaises(BenchmarkError) as raised:
@@ -534,10 +547,108 @@ class TheCommand(unittest.TestCase):
         self.assertIn("the scripted player has none to reach",
                       self.refused("--model", "scripted", "--against", "naval", "--account"))
         for extra in (["--max-cost", "5"], ["--prices", "1,2"]):
-            self.assertIn("a game on the account isn't paid for by the token",
-                          self.refused("--model", "gpt-6-luna", "--against", "naval", "--account", *extra))
-        self.assertIn("rated games aren't played on the account yet",
-                      self.refused("--rated", "--model", "gpt-6-luna", "--account"))
+            said = self.refused("--model", "gpt-6-luna", "--against", "naval", "--account", *extra)
+            self.assertIn("a game on the account isn't paid for by the token", said)
+            self.assertNotIn("--max-plan", said)
+        # Rated games are played on the account, with a bound on what they take of the plan and not on what they cost.
+        self.assertIn("play --rated --account needs --max-plan", self.refused("--rated", "--model", "gpt-6-luna", "--account"))
+        self.assertIn("--max-cost and --prices are for a game on an API key. What a run of rated games may take of the "
+                      "plan is --max-plan",
+                      self.refused("--rated", "--model", "gpt-6-luna", "--account", "--max-plan", "40", "--max-cost", "5"))
+        self.assertIn("the scripted player has none to reach",
+                      self.refused("--rated", "--model", "scripted", "--account", "--max-plan", "40"))
+
+    def test_a_sign_in_that_is_about_to_be_renewed_isnt_played_on(self):
+        now = datetime(2026, 12, 15, 12, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            auth = Path(tmp, "auth.json")
+
+            def signed(**fields):
+                auth.write_text(json.dumps({"tokens": {"access_token": "a-secret-token"}, **fields}), encoding="utf-8")
+                return auth
+
+            # How long ago the sign-in was renewed is what its file says, to the second, and nothing where it doesn't say.
+            self.assertEqual(codex.renewed(signed(last_refresh="2026-12-12T12:00:00.123456789Z"), now), 3.0)
+            self.assertEqual(codex.renewed(signed(last_refresh="2026-12-15T06:00:00Z"), now), 0.25)
+            for unsaid in (signed(), signed(last_refresh=None), signed(last_refresh="last week"), Path(tmp, "no-such-file")):
+                self.assertIsNone(codex.renewed(unsaid, now))
+            auth.write_text("not json", encoding="utf-8")
+            self.assertIsNone(codex.renewed(auth, now))
+
+            def opened(days):
+                """What opening a room on a sign-in renewed so long ago comes to, with no container made."""
+                then = datetime.now(timezone.utc) - timedelta(days=days)
+                signed(last_refresh=then.strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+                with mock.patch("bench.sandbox.Docker", side_effect=AssertionError("a container would have been made")):
+                    try:
+                        codex.Room("islets", "gpt-6-luna", "high", auth).open()
+                    except (BenchmarkError, AssertionError) as e:
+                        return f"{type(e).__name__}: {e}"
+
+            # Codex renews a sign-in at about 8 days old, which would end every other copy of it: a day short of
+            # that, no room is opened on it. The refusal names the file and says nothing that is in it.
+            for days, about in ((7.01, 7), (8.4, 8), (40, 40)):
+                said = opened(days)
+                self.assertRegex(said, rf"^BenchmarkError: the sign-in in .*auth\.json was last renewed {about} days "
+                                       "ago\\. Codex renews one at about 8 days")
+                self.assertIn("Sign in again with `codex login`, then run this again", said)
+                self.assertNotIn("a-secret-token", said)
+            for days in (0, 3, 6.9):
+                self.assertEqual(opened(days), "AssertionError: a container would have been made")
+            # Where the file doesn't say when, the room is opened as before.
+            signed()
+            with mock.patch("bench.sandbox.Docker", side_effect=AssertionError("a container would have been made")), \
+                    self.assertRaisesRegex(AssertionError, "a container would have been made"):
+                codex.Room("islets", "gpt-6-luna", "high", auth).open()
+
+    def test_a_game_on_the_account_has_a_room_for_as_long_as_it_is_played(self):
+        events = []
+
+        class Room:
+            def __init__(self, track, model, effort, auth_file=None):
+                self.about = {"version": "0.177.4", "sign_in": "/home/someone/.codex/auth.json"}
+                events.append(("made for", track, model, effort, auth_file))
+
+            def open(self):
+                events.append("opened")
+                return self
+
+            def close(self):
+                events.append("closed")
+
+        def one(args, setup, room):
+            events.append(("played in", type(room).__name__, setup.provider))
+            if args.against == "forager":
+                raise BenchmarkError("the game didn't finish")
+
+        ready = lambda args, opponents, limits=None: play.Setup({}, args.model, "codex", args.effort, {}, None, Path("bitbath"), {}, None)
+        for against, auth in (("naval", None), ("forager", "another.json")):
+            events.clear()
+            given = ["--model", "gpt-6-luna", "--effort", "high", "--against", against, "--account"]
+            with mock.patch.object(play, "ready", ready), mock.patch("bench.codex.Room", Room), \
+                    mock.patch.object(play, "one", one), contextlib.redirect_stdout(io.StringIO()) as out:
+                try:
+                    play.play(arguments(*given, *(["--auth-file", auth] if auth else [])))
+                except BenchmarkError as e:
+                    events.append(str(e))
+            # The room is closed after the game, however the game ends.
+            self.assertEqual(events, [("made for", "islets", "gpt-6-luna", "high", auth), "opened",
+                                      ("played in", "Room", "codex"), "closed",
+                                      *(["the game didn't finish"] if against == "forager" else [])])
+            self.assertEqual(out.getvalue().splitlines(), [
+                "Setting up Codex in a container of its own, with the account's sign-in.",
+                "Codex 0.177.4 plays gpt-6-luna on the sign-in in /home/someone/.codex/auth.json, not on an API key. "
+                "Tried on a stand-in for the model, it offers the game's tools and none to run code with."])
+
+    def test_a_room_is_opened_and_closed_as_it_is_entered_and_left(self):
+        room = codex.Room("islets", "gpt-6-luna", "high")
+        room.close()        # one that was never opened has nothing to remove
+        with mock.patch.object(codex.Room, "open", return_value=room) as opened, \
+                mock.patch.object(codex.Room, "close") as closed:
+            with room as entered:
+                self.assertIs(entered, room)
+                self.assertEqual((opened.call_count, closed.call_count), (1, 0))
+            self.assertEqual((opened.call_count, closed.call_count), (1, 1))
 
     def test_what_a_game_took_of_the_plan(self):
         week = {"used_percent": 20.0, "window_minutes": 10080}

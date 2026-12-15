@@ -10,9 +10,13 @@ var BitbathBots = (() => {
       .split("-").map(titleCase).join(" ").replace(/^Deepseek\b/, "DeepSeek");
   }
 
-  /** A model that plays by hand, by its row in the by-hand standings: GPT‑6 Luna · medium, with its reasoning effort. */
+  /**
+   * A model that plays by hand, by its row in the by-hand standings: GPT‑6 Luna · medium, with its reasoning effort.
+   * One reached through Codex on an account is another player than the model behind the API, and says so.
+   */
   function handName(row) {
-    return name(row.model.split("/").pop().replace(/[^A-Za-z0-9_-]+/g, "-")) + (row.effort ? " · " + row.effort : "");
+    return name(row.model.split("/").pop().replace(/[^A-Za-z0-9_-]+/g, "-")) + (row.effort ? " · " + row.effort : "") +
+      (row.provider === "codex" ? " · Codex" : "");
   }
 
   /** The mark of the bot's vendor, or a plain one. */

@@ -29,7 +29,7 @@ from unittest import mock
 from bench import arena, cli, play, rated, uploads
 from bench.player import LIMITS
 from bench.sandbox import ROOT, BenchmarkError, archive_of
-from bench.test_play import arguments, entered, runner_built
+from bench.test_play import arguments, entered, no_containers, runner_built
 
 # The reference bots' ratings as the bots' table has them, and as a rated game takes them.
 RATINGS = {"supply": 138.2, "forager": 604.5, "naval": 1000.0, "brigantine": 1276.6, "armada": 1582.49,
@@ -42,6 +42,15 @@ USAGE = {"input": 1_000_000, "cached": 0, "written": 0, "output": 2_000_000, "re
 TOTALS = {"turns": 300, "replies": 900, "orders": 600, "refused": 30, "ended": {"player": 297, "tokens": 2, "replies": 1},
           "seconds": 9000.0, "sent": 570, "usage": USAGE}
 STAGES = [["supply", "forager", "naval"], ["brigantine", "armada"], ["breakwater", "trident"]]
+GUARD = no_containers()
+
+
+def setUpModule():
+    GUARD.start()
+
+
+def tearDownModule():
+    GUARD.stop()
 
 
 def as_rated(track, name, root=None):
@@ -123,10 +132,12 @@ class Runner:
     goes on until it is stopped, or a list of those, one for each time the
     game is played."""
 
-    def __init__(self, results=None, takes=0.0):
+    def __init__(self, results=None, takes=0.0, used=None):
         self.results, self.takes, self.lock = results or {}, takes, threading.Lock()
         self.played, self.commands, self.going, self.most = [], {}, 0, 0
         self.release = threading.Event()
+        # For games on an account: the percent of the plan's weekly limit that a game is told is used.
+        self.used = used
 
     def __call__(self, game, stop):
         record = game.record
@@ -148,14 +159,19 @@ class Runner:
     def game(self, game, side, entry, stop):
         record, directory = game.record, game.directory
         summary = {"round": 300, "stopped": None, "totals": TOTALS}
+        if self.used is not None:
+            summary["through"] = through(self.used)
         if entry == "slow":
             # A game that is at round 12 and has used half of what a whole one does.
             half = {kind: number // 2 for kind, number in USAGE.items()}
             summary.update(round=12 * side, totals={**TOTALS, "turns": 12, "usage": half})
             (directory / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+            given_up = time.monotonic() + 30
             while not stop.wait(0.01):
                 if self.release.is_set():
                     break
+                if time.monotonic() > given_up:
+                    raise AssertionError("nothing stopped a game that goes on until it is stopped")
             else:
                 return False
             summary.update(round=300, totals=TOTALS)
@@ -171,15 +187,55 @@ class Runner:
         return True
 
 
-def setup(model="gpt-6-luna", effort="medium", prices=PRICES):
-    """What a run's games have in common, with nothing checked or built."""
+def through(used, first=20):
+    """What a game through Codex keeps of it, for one that was told this
+    much of the plan's weekly limit is used, after `first` at its start."""
+    week = {"window_minutes": 10080, "resets_at": 1797000000}
+    return {"sessions": 300, "own_tools": {}, "warnings": [],
+            "limits": {"first": {"primary": {**week, "used_percent": first}},
+                       "last": {"primary": {**week, "used_percent": used}}}}
+
+
+def setup(model="gpt-6-luna", effort="medium", prices=PRICES, account=False):
+    """What a run's games have in common, with nothing checked or built.
+    With `account`, the model is reached through Codex, and nothing is priced."""
     track = {"name": "islets", "check_config": "configs/islets.toml", "python_kit": "kits/python/bitbath.py",
              "maps": [{"config": "configs/islets.toml", "seeds": "1001-1020"}],
              "references": {bot: f"bots/{bot}_bot.py" for bot in RATINGS}}
     by_rule = model == "scripted"
-    return play.Setup(track, model, "scripted" if by_rule else "openai", None if by_rule else effort, dict(LIMITS),
-                      None if by_rule else prices, Path("bitbath"),
-                      {bot: f"python bots/{bot}_bot.py" for bot in RATINGS}, None)
+    return play.Setup(track, model, "scripted" if by_rule else "codex" if account else "openai",
+                      None if by_rule else effort, dict(LIMITS), None if by_rule or account else prices,
+                      Path("bitbath"), {bot: f"python bots/{bot}_bot.py" for bot in RATINGS}, None)
+
+
+class Room:
+    """In place of a game's container, which nothing here makes: it says
+    when it was opened and closed. `fails` names the rooms, by the order
+    they are asked for, that can't be opened."""
+    lock, asked, opened, closed, fails = threading.Lock(), 0, [], [], ()
+
+    def __init__(self, track, model, effort, auth_file=None):
+        self.given, self.container, self.about = (track, model, effort, auth_file), None, {}
+
+    def open(self):
+        with Room.lock:
+            Room.asked += 1
+            if Room.asked in Room.fails:
+                raise BenchmarkError("Docker isn't running: start Docker Desktop or the Docker service")
+            self.container = f"room-{Room.asked}"
+            Room.opened.append(self.container)
+        self.about = {"version": "0.177.4", "image": "sha256:an-image", "sign_in": "/home/someone/.codex/auth.json",
+                      "offered": ["end_turn", "move"]}
+        return self
+
+    def close(self):
+        with Room.lock:
+            Room.closed.append(self.container)
+
+    @classmethod
+    def fresh(cls, fails=()):
+        cls.asked, cls.opened, cls.closed, cls.fails = 0, [], [], fails
+        return cls
 
 
 def unstamped(text):
@@ -196,6 +252,18 @@ class Players(unittest.TestCase):
         # A name is at most 32 characters, and the effort is never what is cut.
         name = rated.player_name("a-model-with-a-very-long-name-indeed", "medium")
         self.assertEqual((name, len(name)), ("a-model-with-a-very-medium-hand", 31))
+
+    def test_a_model_on_an_account_is_a_player_of_its_own(self):
+        self.assertEqual(rated.player_name("gpt-6-luna", "high", "codex"), "gpt-6-luna-high-codex-hand")
+        self.assertEqual(rated.player_name("gpt-6.3-astra", "xhigh", "codex"), "gpt-6-3-astra-xhigh-codex-hand")
+        # Behind an API it is the player it was, whoever's API that is.
+        self.assertEqual(rated.player_name("gpt-6-luna", "high", "openai"), "gpt-6-luna-high-hand")
+        self.assertEqual(rated.player_name("scripted", None, "scripted"), "scripted-hand")
+        name = rated.player_name("a-model-with-a-very-long-name-indeed", "medium", "codex")
+        self.assertEqual((name, len(name)), ("a-model-with-a-medium-codex-hand", 32))
+        self.assertEqual(rated.said("gpt-6-luna", "high", "codex"), "gpt-6-luna at high effort through Codex on an account")
+        self.assertEqual(rated.said("gpt-6-luna", "high", "openai"), "gpt-6-luna at high effort")
+        self.assertEqual(rated.said("scripted", None, "scripted"), "scripted")
 
 
 class TheSchedule(unittest.TestCase):
@@ -411,11 +479,13 @@ class TheTable(unittest.TestCase):
                          {"season": "islets-9-hand", "against": "islets-9", "date": "2026-12-21", "limits": LIMITS,
                           "stages": STAGES})
         self.assertEqual(table["rows"], [
-            {"player": "gpt-6-luna-medium-hand", "model": "gpt-6-luna", "effort": "medium", "rating": 689,
+            {"player": "gpt-6-luna-medium-hand", "model": "gpt-6-luna", "effort": "medium", "provider": "openai",
+             "rating": 689,
              "deviation": 173, "interval": [405, 975], "provisional": True, "wins": 3, "draws": 0, "losses": 3,
              "stage": 1, "bots": ["gpt-6-luna-1h"], "turns": 1800, "short": 18, "tokens": 6667, "seconds": 30.0,
              "dollars": None},
-            {"player": "gpt-6-luna-high-hand", "model": "gpt-6-luna", "effort": "high", "rating": 139,
+            {"player": "gpt-6-luna-high-hand", "model": "gpt-6-luna", "effort": "high", "provider": "openai",
+             "rating": 139,
              "deviation": 193, "interval": [-190, 445], "provisional": True, "wins": 0, "draws": 0, "losses": 6,
              "stage": 1, "bots": ["gpt-6-luna-1h"], "turns": 900, "short": 0, "tokens": 13333, "seconds": 60.0,
              "dollars": 2.5}])
@@ -439,6 +509,29 @@ class TheTable(unittest.TestCase):
         kept(finished("gpt-unlisted-low-hand", "naval", 0, model="gpt-unlisted", effort="low"))
         rows = {row["player"]: row for row in rated.standings(self.root, "islets")["rows"]}
         self.assertEqual([(row["bots"], row["stage"]) for row in rows.values()], [(["gpt-6-sol-gpu"], 3), ([], 1)])
+
+    def test_a_model_on_an_account_has_a_row_of_its_own(self):
+        key, account = "gpt-6-luna-high-hand", "gpt-6-luna-high-codex-hand"
+        for side, version in ((1, "0.180.0"), (2, "0.177.4")):
+            kept(finished(key, "naval", 0, side, effort="high"))
+            kept(finished(account, "naval", 1, side, effort="high", provider="codex", cost=None, through=through(23),
+                          codex={"version": version, "image": "sha256:an-image", "offered": []}))
+        table = rated.standings(self.root, "islets")
+        rows = {row["player"]: row for row in table["rows"]}
+        # The row says how the model is reached, and through which Codex where it is through one.
+        self.assertEqual([(name, row["model"], row["effort"], row["provider"], row.get("codex"), row["wins"],
+                           row["losses"], row["dollars"]) for name, row in rows.items()],
+                         [(account, "gpt-6-luna", "high", "codex", ["0.177.4", "0.180.0"], 2, 0, None),
+                          (key, "gpt-6-luna", "high", "openai", None, 0, 2, 1.1)])
+        self.assertEqual([row["bots"] for row in rows.values()], [["gpt-6-luna-1h"]] * 2)
+        # Nothing is paid by the token on an account, so its games have no cost to print.
+        printed = [line.split() for line in rated.shown(table).splitlines()[2:]]
+        self.assertEqual([(line[1], line[-1]) for line in printed], [(account, "-"), (key, "$1.10")])
+        # What a name stands for is what the games that have it say.
+        self.assertEqual(rated.whose("islets-9-hand", account), ("gpt-6-luna", "high", "codex"))
+        self.assertEqual(rated.whose("islets-9-hand", key), ("gpt-6-luna", "high", "openai"))
+        self.assertIsNone(rated.whose("islets-9-hand", "gpt-6-luna-low-hand"))
+        self.assertIsNone(rated.whose("islets-8-hand", key))
 
     def test_the_file_the_site_reads(self):
         dest = self.root / "web" / "islets-hand-standings.js"
@@ -587,17 +680,107 @@ class GamesAtOnce(unittest.TestCase):
             rated.together(setup(), specs, begin, 3, say=self.said.append)
         self.assertEqual((sorted(runner.played), len(self.said)), ([specs[2], specs[0]], 2))
 
+    def test_a_run_on_an_account_is_stopped_at_what_it_may_take_of_the_plan(self):
+        # Two of four games are begun, and each is told that 45% of the plan's weekly limit is used.
+        specs = [(bot, side, 1001) for bot in ("supply", "naval") for side in (1, 2)]
+        said = "the plan's weekly limit reached 45% used, over the 40% the run may take it to"
+        with mock.patch.object(rated, "run", Runner({spec: "slow" for spec in specs}, used=45)) as runner:
+            done, stopped = rated.together(setup(account=True), specs, self.begin, 2, say=self.said.append, plan=40)
+        self.assertEqual(stopped, said)
+        self.assertEqual((len(done), sorted(done), len(runner.played)), (2, sorted(self.begun), 2))
+        for record in done.values():
+            self.assertEqual((record["void"], record.get("result"), record.get("cost"), record["through"]),
+                             (said, None, None, through(45)))
+        self.assertEqual(sorted(unstamped(line).split(": ", 1)[1] for line in self.said), ["doesn't count: " + said] * 2)
+        # A run that isn't told of more than it may take goes on, and so does one that is told nothing: the game
+        # is looked at for a while before it ends, and isn't stopped.
+        for used, plan in ((45, 45), (None, 40)):
+            for directory in list(self.tmp.iterdir()):
+                shutil.rmtree(directory)
+            runner = Runner({specs[0]: "slow"}, used=used)
+            threading.Timer(0.5, runner.release.set).start()
+            with mock.patch.object(rated, "run", runner):
+                done, stopped = rated.together(setup(account=True), specs[:1], self.begin, 1, say=self.said.append,
+                                               plan=plan)
+            self.assertEqual((stopped, done[specs[0]]["void"], done[specs[0]]["result"]["round"]), (None, None, 300))
+        # The most-used of the plan's limits is the one that counts, by the last word of each game.
+        five = {"used_percent": 61.5, "window_minutes": 300}
+        self.assertEqual(rated.plan_used([through(45), None, {}, {"limits": {"last": {"primary": five}}}, through(50)]),
+                         (61.5, "5-hour limit"))
+        self.assertEqual(rated.plan_used([through(45), through(50, first=99)]), (50, "weekly limit"))
+        self.assertIsNone(rated.plan_used([None, {}, {"limits": {}}, {"limits": {"last": {"primary": {}}}}]))
 
-class TheRun(unittest.TestCase):
-    """The command, with games that come out as a table says."""
+    def test_what_a_run_heard_of_the_plan_is_its_first_games_first_word_and_its_last_games_last(self):
+        def game(started, finished, first, last):
+            return {"started": f"2026-12-20T{started}:00:00+00:00", "finished": f"2026-12-20T{finished}:00:00+00:00",
+                    "through": through(last, first)}
+
+        heard = {}
+        rated.hear(heard, [game(11, 14, 22, 30), game(10, 13, 20, 28), {"started": "a", "finished": "z"},
+                           game(12, 15, 24, 33), {"started": "a", "finished": "z", "through": {"limits": {}}}])
+        self.assertEqual(heard, through(33, 20)["limits"])
+        # A later stage's games change the last word, and not the first.
+        rated.hear(heard, [game(16, 18, 35, 41), game(17, 19, 36, 44)])
+        self.assertEqual(heard, through(44, 20)["limits"])
+        rated.hear(heard, [])
+        self.assertEqual(heard, through(44, 20)["limits"])
+        self.assertEqual(play.plan_use(heard), ": the plan's weekly limit went from 20% used to 44%")
+
+    def test_a_long_run_on_an_account_says_how_much_of_the_plan_is_used(self):
+        specs = [("supply", 2, 1001), ("naval", 1, 1001)]
+        runner = Runner({spec: "slow" for spec in specs}, used=31.5)
+
+        def say(text):
+            self.said.append(text)
+            if "going:" in text:
+                runner.release.set()
+
+        with mock.patch.object(rated, "BEAT", 0.05), mock.patch.object(rated, "run", runner):
+            done, stopped = rated.together(setup(account=True), specs, self.begin, 2, say=say, plan=90)
+        self.assertIsNone(stopped)
+        self.assertEqual(unstamped(self.said[0]),
+                         "  [..] going: naval/1 round 12, supply/2 round 24; the plan's weekly limit at 31.5% used")
+        self.assertEqual([done[spec]["void"] for spec in specs], [None, None])
+
+    def test_a_games_room_is_closed_when_the_game_is_over(self):
+        # One game ends, one is stopped with the run, and one can't be played at all.
+        specs = [(bot, 1, 1001) for bot in ("supply", "forager", "naval")]
+        rooms, inner = Room.fresh(), Runner({specs[0]: 1, specs[2]: "slow"}, used=45)
+
+        def begin(spec):
+            game = self.begin(spec)
+            game.room = rooms("islets", "gpt-6-luna", "high").open()
+            return game
+
+        def runner(game, stop):
+            # The room is there for as long as its game is played.
+            self.assertNotIn(game.room.container, rooms.closed)
+            if game.record["opponent"] == "forager":
+                raise OSError("the runner couldn't be started")
+            return inner(game, stop)
+
+        with mock.patch.object(rated, "run", runner), self.assertRaisesRegex(OSError, "the runner couldn't be started"):
+            rated.together(setup(account=True), specs, begin, 3, say=self.said.append, plan=40)
+        self.assertEqual((sorted(rooms.opened), sorted(rooms.closed)), (["room-1", "room-2", "room-3"],) * 2)
+
+    def test_a_game_isnt_started_once_the_run_is_stopped(self):
+        stop = threading.Event()
+        stop.set()
+        self.assertIs(rated.run(play.Game(self.tmp, {}, ["a-program-that-isnt-there"], {}), stop), False)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+
+class Rating:
+    """What the tests of the command have in common: games that come out as
+    a table says, in a repository and a place for games of their own."""
 
     def setUp(self):
         self.tmp = Path(entered(self, tempfile.TemporaryDirectory()))
         self.root = site_files(self.tmp / "root")
         self.runner = Runner()
         self.ready = entered(self, mock.patch.object(
-            play, "ready", side_effect=lambda args, opponents, limits=None: setup(args.model, args.effort,
-                                                                                    play.prices_for(args))))
+            play, "ready", side_effect=lambda args, opponents, limits=None: setup(
+                args.model, args.effort, play.prices_for(args), account=args.account)))
         self.here = dict.fromkeys(RATINGS)      # a bot's sha256 where it isn't the one the season has
         for module, name, value in ((play, "PLAYS", self.tmp / "plays"), (rated, "ROOT", self.root),
                                     (rated, "run", self.runner), (rated, "LOOK", 0.02),
@@ -616,6 +799,10 @@ class TheRun(unittest.TestCase):
     def table(self):
         text = (self.root / "web" / "islets-hand-standings.js").read_text(encoding="utf-8")
         return json.loads(text.split(" = ", 1)[1].rsplit(";\nif ", 1)[0])
+
+
+class TheRun(Rating, unittest.TestCase):
+    """The command, for a model behind an API."""
 
     def test_a_players_rated_games(self):
         player = "gpt-6-luna-medium-hand"
@@ -850,6 +1037,177 @@ class TheRun(unittest.TestCase):
                 contextlib.redirect_stdout(out):
             cli.main()
         self.assertEqual((out.getvalue().splitlines()[1], self.runner.most), ("Stage 1 of 3: 6 games, 2 at a time.", 2))
+
+
+class OnAnAccount(Rating, unittest.TestCase):
+    """The command, for a model on an account: each game has a room, which
+    here is a stand-in for its container, and is told how much of the
+    account's plan is used."""
+
+    def setUp(self):
+        super().setUp()
+        self.runner.used, self.rooms = 23, Room.fresh()
+        entered(self, mock.patch("bench.codex.Room", self.rooms))
+
+    def test_a_models_rated_games(self):
+        player = "gpt-6-luna-high-codex-hand"
+        self.runner.results = {("supply", 1, 1001): 1, ("supply", 2, 1001): 1, ("forager", 1, 1001): 1}
+        lines = self.rate("--model", "gpt-6-luna", "--effort", "high", "--account", "--max-plan", "60")
+        self.assertEqual(lines[:5], [
+            f"{player}: gpt-6-luna at high effort, by hand through Codex on the account, in islets-9-hand. A turn: "
+            "8 replies, 32,000 tokens, 600 seconds.",
+            "Setting up Codex in a container of its own, with the account's sign-in.",
+            "Codex 0.177.4 plays gpt-6-luna on the sign-in in /home/someone/.codex/auth.json, not on an API key. Tried "
+            "on a stand-in for the model, it offers the game's tools and none to run code with.",
+            "Each game has a container of its own. The run stops once a game is told that more than 60% of one of the "
+            "plan's limits is used.",
+            "Stage 1 of 3: 6 games, 6 at a time."])
+        # Nothing is paid by the token, so a game has no price.
+        self.assertEqual(sorted(lines[5:11]), [
+            "  [..] forager, moving first, map 1001: won by cities in round 300",
+            "  [..] forager, moving second, map 1001: lost by cities in round 300",
+            "  [..] naval, moving first, map 1001: lost by cities in round 300",
+            "  [..] naval, moving second, map 1001: lost by cities in round 300",
+            "  [..] supply, moving first, map 1001: won by cities in round 300",
+            "  [..] supply, moving second, map 1001: won by cities in round 300"])
+        self.assertEqual(lines[11], "Stage 2 of 3: 4 games, 4 at a time.")
+        self.assertEqual(lines[16:19], [
+            f"{player} has no more games to play: it took 0 of 4 points in stage 2, under the half that goes on to "
+            "stage 3.",
+            "Over this run's games, the plan's weekly limit went from 20% used to 23%.",
+            "Played by hand against the bots of islets-9; a rating with a ? is provisional:"])
+        self.assertEqual(lines[20].split()[:7] + lines[20].split()[-1:], ["1", player, "671?", "395..940", "3", "0", "7", "-"])
+        # A room was tried before any game, and closed; then each game had its own, closed when the game was over.
+        self.assertEqual((sorted(self.rooms.opened), sorted(self.rooms.closed), self.rooms.closed[0]),
+                         (sorted(f"room-{n}" for n in range(1, 12)),) * 2 + ("room-1",))
+        self.assertEqual({room for room in self.rooms.opened}, set(self.rooms.closed))
+        records = self.records()
+        self.assertEqual(len(records), 10)
+        containers = set()
+        for record in records:
+            self.assertRegex(record["id"], rf"^\d{{8}}-\d{{6}}-{player}-vs-{record['opponent']}-p{record['side']}-s1001$")
+            self.assertEqual((record["model"], record["effort"], record["provider"], record["rated"]["player"],
+                              record["codex"], record["through"], record.get("cost"), record["void"]),
+                             ("gpt-6-luna", "high", "codex", player,
+                              {"version": "0.177.4", "image": "sha256:an-image", "offered": ["end_turn", "move"]},
+                              through(23), None, None))
+            command = self.runner.commands[(record["opponent"], record["side"], 1001)]
+            self.assertIn(player, [command[command.index(option) + 1] for option in ("--name1", "--name2")])
+            settings = json.loads((play.PLAYS / record["id"] / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual((settings["provider"], settings["limits"], settings["max_cost"]), ("codex", LIMITS, None))
+            containers.add(settings["container"])
+        self.assertEqual(containers, {f"room-{n}" for n in range(2, 12)})
+        row, = self.table()["rows"]
+        self.assertEqual({k: row.get(k) for k in ("player", "model", "effort", "provider", "codex", "wins", "losses",
+                                                   "stage", "dollars", "rating")},
+                         {"player": player, "model": "gpt-6-luna", "effort": "high", "provider": "codex",
+                          "codex": ["0.177.4"], "wins": 3, "losses": 7, "stage": 2, "dollars": None, "rating": 671})
+
+        # Run again, it has nothing left to play: no game, no room, and nothing heard of the plan.
+        lines = self.rate("--model", "gpt-6-luna", "--effort", "high", "--account", "--max-plan", "60")
+        self.assertEqual(lines[1:3], [f"{player} has no more games to play: it took 0 of 4 points in stage 2, under the "
+                                      "half that goes on to stage 3.",
+                                      "Played by hand against the bots of islets-9; a rating with a ? is provisional:"])
+        self.assertEqual((len(self.records()), len(self.runner.played), len(self.rooms.opened)), (10, 10, 11))
+        # The same model at the same effort behind the API is another player, with its own games and no room.
+        lines = self.rate("--model", "gpt-6-luna", "--effort", "high", "--max-cost", "20")
+        self.assertEqual((lines[0], lines[1]), (
+            "gpt-6-luna-high-hand: gpt-6-luna at high effort, by hand, in islets-9-hand. A turn: 8 replies, 32,000 "
+            "tokens, 600 seconds.", "Stage 1 of 3: 6 games, 6 at a time."))
+        self.assertEqual((len(self.records()), len(self.rooms.opened)), (20, 11))
+        self.assertEqual([(r["player"], r["provider"], r["rating"], r["dollars"]) for r in self.table()["rows"]],
+                         [(player, "codex", 671, None), ("gpt-6-luna-high-hand", "openai", 671, 1.1)])
+
+    def test_a_run_stops_at_what_it_may_take_of_the_plan(self):
+        # In the middle of a stage: the games still going are stopped, and don't count.
+        said = "the plan's weekly limit reached 45% used, over the 40% the run may take it to"
+        self.runner.used = 45
+        self.runner.results = {("naval", 1, 1001): "slow", ("naval", 2, 1001): "slow"}
+        with self.assertRaisesRegex(BenchmarkError, f"^{re.escape(said)}\\. The games that were going don't count: run "
+                                                    "this again with a higher --max-plan, or once the limit has "
+                                                    "reset, to play them$"):
+            self.rate("--model", "gpt-6-luna", "--effort", "high", "--account", "--max-plan", "40")
+        self.assertEqual(sorted((r["opponent"], r["void"]) for r in self.records()),
+                         [("forager", None)] * 2 + [("naval", said)] * 2 + [("supply", None)] * 2)
+        self.assertEqual((len(self.rooms.opened), sorted(self.rooms.opened)), (7, sorted(self.rooms.closed)))
+        # The table has the games that were played to their ends.
+        self.assertEqual([(r["player"], r["losses"]) for r in self.table()["rows"]], [("gpt-6-luna-high-codex-hand", 4)])
+
+        # Between stages: the games played count, and the next stage waits for another run.
+        self.runner.results = {("supply", 1, 1001): 1, ("supply", 2, 1001): 1, ("forager", 1, 1001): 1}
+        with self.assertRaisesRegex(BenchmarkError, "^the plan's weekly limit is at 45% used, over the 40% the run may "
+                                                    "take it to, with 4 games of stage 2 still to play: run this again "
+                                                    "with a higher --max-plan, or once the limit has reset, to play "
+                                                    "them$"):
+            self.rate("--model", "gpt-6-luna", "--effort", "low", "--account", "--max-plan", "40")
+        mine = [r for r in self.records() if r["rated"]["player"] == "gpt-6-luna-low-codex-hand"]
+        self.assertEqual((len(mine), {r["void"] for r in mine}), (6, {None}))
+        # Allowed more of the plan, the run goes on.
+        lines = self.rate("--model", "gpt-6-luna", "--effort", "low", "--account", "--max-plan", "45")
+        self.assertEqual((lines[3], lines[4], lines[10]), (
+            "Each game has a container of its own. The run stops once a game is told that more than 45% of one of the "
+            "plan's limits is used.", "Stage 2 of 3: 4 games, 4 at a time.",
+            "Over this run's games, the plan's weekly limit went from 20% used to 45%."))
+        self.assertEqual(sorted(self.rooms.opened), sorted(self.rooms.closed))
+
+    def test_what_it_refuses(self):
+        for given, said in (
+                (("--model", "gpt-6-luna", "--account"),
+                 "play --rated --account needs --max-plan: the most of the plan's limits, in percent, that the run may "
+                 "see used"),
+                (("--model", "gpt-6-luna", "--max-cost", "9", "--max-plan", "40"),
+                 "--max-plan is for --rated with --account: the most of the plan's limits, in percent, that a run of "
+                 "rated games may see used"),
+                (("--model", "gpt-6-luna", "--account", "--max-plan", "0"), "--max-plan: give a percent from 1 to 100"),
+                (("--model", "gpt-6-luna", "--account", "--max-plan", "101"), "--max-plan: give a percent from 1 to 100")):
+            with self.assertRaisesRegex(BenchmarkError, said):
+                self.rate(*given)
+        # One game on the account has no run to bound.
+        with self.assertRaisesRegex(BenchmarkError, "--max-plan is for --rated with --account"):
+            play.play(arguments("--model", "gpt-6-luna", "--against", "naval", "--account", "--max-plan", "40"))
+        self.assertEqual((self.records(), self.rooms.opened, self.runner.played), ([], [], []))
+
+    def test_a_name_is_one_players(self):
+        # A game behind the API under the name that the model on the account would have: no name is made that way.
+        kept(finished("gpt-6-luna-high-codex-hand", "naval", 1, effort="high"))
+        with self.assertRaisesRegex(BenchmarkError, "^gpt-6-luna-high-codex-hand is the name of gpt-6-luna at high "
+                                                    "effort in islets-9-hand, and it would be the name of gpt-6-luna "
+                                                    "at high effort through Codex on an account too: the two would "
+                                                    "be rated as one player$"):
+            self.rate("--model", "gpt-6-luna", "--effort", "high", "--account", "--max-plan", "40")
+        self.assertEqual((len(self.records()), self.rooms.opened, self.runner.played), (1, [], []))
+
+    def test_a_room_that_cant_be_made_ends_the_run(self):
+        # The room that is tried before any game: no game is begun.
+        self.rooms.fresh(fails=(1,))
+        with self.assertRaisesRegex(BenchmarkError, "^Docker isn't running"):
+            self.rate("--model", "gpt-6-luna", "--effort", "high", "--account", "--max-plan", "40")
+        self.assertEqual((self.records(), self.runner.played, self.rooms.opened), ([], [], []))
+        # A game's own: that game isn't begun, the others are played, and the run ends with why.
+        self.rooms.fresh(fails=(3,))
+        with self.assertRaisesRegex(BenchmarkError, "^Docker isn't running"):
+            self.rate("--model", "gpt-6-luna", "--effort", "high", "--account", "--max-plan", "40")
+        self.assertEqual((len(self.records()), len(self.runner.played), len(self.rooms.opened)), (5, 5, 6))
+        self.assertEqual(sorted(self.rooms.opened), sorted(self.rooms.closed))
+        # Run again, the game that wasn't begun is played.
+        self.rooms.fresh()
+        self.assertEqual(self.rate("--model", "gpt-6-luna", "--effort", "high", "--account", "--max-plan", "40")[4],
+                         "Stage 1 of 3: 1 game, 1 at a time.")
+        self.assertEqual(len(self.records()), 6)
+
+    def test_a_game_that_cant_be_begun_leaves_no_room(self):
+        begin = play.begin
+
+        def fails(setup, against, *more, **how):
+            if against == "forager":
+                raise BenchmarkError("forager's record couldn't be begun")
+            return begin(setup, against, *more, **how)
+
+        with mock.patch.object(play, "begin", fails), self.assertRaisesRegex(BenchmarkError, "couldn't be begun"):
+            self.rate("--model", "gpt-6-luna", "--effort", "high", "--account", "--max-plan", "40")
+        # Its room was made before the game was begun, and is closed like the others.
+        self.assertEqual((len(self.records()), len(self.rooms.opened)), (4, 7))
+        self.assertEqual(sorted(self.rooms.opened), sorted(self.rooms.closed))
 
 
 class FakeSite:

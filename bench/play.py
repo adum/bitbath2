@@ -183,11 +183,13 @@ class Setup:
 
 @dataclasses.dataclass
 class Game:
-    """One game, with its record begun and its runner's command ready."""
+    """One game, with its record begun and its runner's command ready. A
+    game through Codex has the room its Codex is in, which is its own."""
     directory: Path
     record: dict
     command: list
     env: dict
+    room: object = None
 
 
 def ready(args, opponents, limits=None):
@@ -202,7 +204,8 @@ def ready(args, opponents, limits=None):
         raise BenchmarkError("--account is for a model: the scripted player has none to reach")
     if args.account and (args.max_cost is not None or args.prices):
         raise BenchmarkError("a game on the account isn't paid for by the token, so it has no cost to cap: "
-                             "--max-cost and --prices are for a game on an API key")
+                             "--max-cost and --prices are for a game on an API key"
+                             + (". What a run of rated games may take of the plan is --max-plan" if args.rated else ""))
     provider = "scripted" if args.model == "scripted" else "codex" if args.account else args.provider
     limits = dict(limits) if limits else {"replies": args.turn_replies, "tokens": args.turn_tokens,
                                           "seconds": args.turn_seconds, "notes": args.notes}
@@ -275,7 +278,7 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
                f"--time{side}", str(seat_seconds), "--replay", str(directory / "replay.bbr")]
     if rounds:
         command += ["--set", f"round_limit={rounds}"]
-    return Game(directory, record, command, environment("OPENAI_API_KEY", setup.key))
+    return Game(directory, record, command, environment("OPENAI_API_KEY", setup.key), room)
 
 
 def finish(setup, game, void_as=None):
@@ -313,9 +316,12 @@ def finish(setup, game, void_as=None):
 def play(args):
     if args.list:
         return listing()
-    if args.rated and args.account:
-        raise BenchmarkError("rated games aren't played on the account yet: a player through Codex isn't the same "
-                             "player as the model behind the API, and the table has no way to tell them apart")
+    if args.max_plan is not None:
+        if not (args.rated and args.account):
+            raise BenchmarkError("--max-plan is for --rated with --account: the most of the plan's limits, in "
+                                 "percent, that a run of rated games may see used")
+        if not 1 <= args.max_plan <= 100:
+            raise BenchmarkError("--max-plan: give a percent from 1 to 100")
     if args.rated or args.standings or args.publish:
         from . import rated
         return rated.command(args)
@@ -324,12 +330,32 @@ def play(args):
     setup = ready(args, [args.against])
     if setup.provider != "codex":
         return one(args, setup)
-    from .codex import Room
-    print("Setting up Codex in a container of its own, with the account's sign-in.")
-    with Room(args.track, args.model, setup.effort, args.auth_file) as room:
-        print(f"Codex {room.about['version']} plays {args.model} on the sign-in in {room.about['sign_in']}, not on "
-              "an API key. Tried on a stand-in for the model, it offers the game's tools and none to run code with.")
+    print(SETTING_UP)
+    room = room_for(args, setup)
+    try:
+        print(through_codex(room, args.model))
         return one(args, setup, room)
+    finally:
+        room.close()
+
+
+SETTING_UP = "Setting up Codex in a container of its own, with the account's sign-in."
+
+
+def room_for(args, setup):
+    """The room for a game through Codex, opened and checked: the game's
+    own, to close when the game is over. None for a game that has no use
+    for one."""
+    if setup.provider != "codex":
+        return None
+    from .codex import Room
+    return Room(args.track, args.model, setup.effort, args.auth_file).open()
+
+
+def through_codex(room, model):
+    """What a room found of the Codex in it, in a line."""
+    return (f"Codex {room.about['version']} plays {model} on the sign-in in {room.about['sign_in']}, not on an API "
+            "key. Tried on a stand-in for the model, it offers the game's tools and none to run code with.")
 
 
 def one(args, setup, room=None):
@@ -526,9 +552,15 @@ def plan_use(limits):
         minutes = (last.get(name) or {}).get("window_minutes")
         if before is None or after is None or not minutes:
             continue
-        window = "weekly" if minutes == 10080 else f"{minutes // 60}-hour" if minutes % 60 == 0 else f"{minutes}-minute"
-        parts.append(f"the plan's {window} limit went from {before:g}% used to {after:g}%")
+        parts.append(f"the plan's {window(minutes)} went from {before:g}% used to {after:g}%")
     return ": " + ", and ".join(parts) if parts else ""
+
+
+def window(minutes):
+    """What one of a plan's limits is called, by how long its window is."""
+    if not minutes:
+        return "limit"
+    return ("weekly" if minutes == 10080 else f"{minutes // 60}-hour" if minutes % 60 == 0 else f"{minutes}-minute") + " limit"
 
 
 def listing():
@@ -594,7 +626,12 @@ def add_arguments(p):
     p.add_argument("--rated", action="store_true",
                    help="play the model's rated games, which every player plays the same way: those it hasn't "
                         "played yet of the reference bots, weakest first, from both sides, several at once. Takes "
-                        "--model, --effort, and --max-cost")
+                        "--model, --effort, and --max-cost; or, with --account, --max-plan. A model on the account "
+                        "is a player of its own, apart from the same model on a key")
+    p.add_argument("--max-plan", type=float, metavar="PERCENT",
+                   help="with --rated and --account, the most of the plan's limits that the run may see used: once "
+                        "a game is told that more of one is used, the run's unfinished games are stopped and don't "
+                        "count")
     p.add_argument("--at-once", type=int, default=6, metavar="N",
                    help="with --rated, how many games are played at once (default: 6)")
     p.add_argument("--maps", type=int, default=1, metavar="N",
