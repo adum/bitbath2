@@ -5,6 +5,7 @@ runs under the image's own Python and uses nothing but the standard library.
     python3 seat.py serve <dir>     runs Codex a turn at a time, as it is asked to on stdin
     python3 seat.py mcp <dir>       the game's tools, as the MCP server Codex starts
     python3 seat.py check <dir>     tries the whole arrangement on a stand-in for the model
+    python3 seat.py limits <dir>    says how much of the account's plan is used, without using any
 
 Codex is a coding agent, and a player by hand writes no code and runs none.
 So its own tools are switched off (`codex.settings`), and the model is left
@@ -36,10 +37,12 @@ import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -55,6 +58,9 @@ QUIET = {"message", "reasoning", "function_call_output"}
 OWN = {"list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource", "request_user_input"}
 # How long a call waits for Codex's record to show the response it is in.
 WAIT = 120
+# How often Codex is asked how much of the plan is used, until it says, and
+# how long it has to answer.
+ASKS, ANSWER = 3, 20
 
 
 def responses(lines):
@@ -548,10 +554,76 @@ def check(directory):
     return 0
 
 
+def told(home):
+    """How much of each of the plan's limits is used, as Codex tells the apps
+    that are built on it, and nothing else of what it tells them about the
+    account. In the form that a session's record has it, or {} if Codex
+    doesn't say. `home` is a directory with the sign-in in it."""
+    codex = json.loads(os.environ.get("BITBATH_CODEX") or '["codex"]')
+    try:
+        with subprocess.Popen([*codex, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, env={**os.environ, "CODEX_HOME": str(home)}, encoding="utf-8",
+                              errors="replace", start_new_session=os.name == "posix") as process:
+            late = threading.Timer(ANSWER, kill, (process,))
+            late.start()
+            try:
+                return asked(process)
+            finally:
+                late.cancel()
+                kill(process)
+    except OSError:
+        return {}   # it couldn't be started, or it ended before it was asked
+
+
+def asked(process):
+    """`told`, with Codex running."""
+    def say(message):
+        process.stdin.write(json.dumps(message) + "\n")
+        process.stdin.flush()
+
+    say({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "client", "version": "1"}}})
+    for line in process.stdout:
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(message, dict) or "method" in message:
+            continue    # something Codex says or asks by itself
+        if message.get("id") == 1:
+            say({"method": "initialized"})
+            say({"id": 2, "method": "account/rateLimits/read", "params": {"excludeResetCreditDetails": True}})
+        elif message.get("id") == 2:
+            windows = (message.get("result") or {}).get("rateLimits") or {}
+            return {name: {"used_percent": window.get("usedPercent"), "window_minutes": window.get("windowDurationMins"),
+                           "resets_at": window.get("resetsAt")}
+                    for name, window in windows.items() if name in ("primary", "secondary") and isinstance(window, dict)}
+    return {}
+
+
+def limits(directory):
+    """Prints how much of the account's plan is used. No model is asked
+    anything, so it takes nothing of the plan."""
+    signed_in = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "auth.json"
+    for ask in range(ASKS):
+        if ask:
+            time.sleep(1)
+        # Codex, run this way, fills its home with things of its own, skills among them. The
+        # game's Codex does without those, so this one has a home that goes when it is done.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
+            if signed_in.is_file():
+                shutil.copyfile(signed_in, Path(home) / "auth.json")
+            windows = told(home)
+        if windows:
+            break
+    print(json.dumps(windows))
+    return 0
+
+
 def main(argv):
-    if len(argv) == 2 and argv[0] in ("serve", "mcp", "check"):
-        return {"serve": serve, "mcp": mcp, "check": check}[argv[0]](argv[1])
-    print("usage: python3 seat.py serve|mcp|check <directory>", file=sys.stderr)
+    commands = {"serve": serve, "mcp": mcp, "check": check, "limits": limits}
+    if len(argv) == 2 and argv[0] in commands:
+        return commands[argv[0]](argv[1])
+    print(f"usage: python3 seat.py {'|'.join(commands)} <directory>", file=sys.stderr)
     return 2
 
 

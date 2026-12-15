@@ -12,6 +12,7 @@ import contextlib
 import gzip
 import hashlib
 import io
+import itertools
 import json
 import os
 import random
@@ -211,11 +212,14 @@ def setup(model="gpt-6-luna", effort="medium", prices=PRICES, account=False):
 class Room:
     """In place of a game's container, which nothing here makes: it says
     when it was opened and closed. `fails` names the rooms, by the order
-    they are asked for, that can't be opened."""
-    lock, asked, opened, closed, fails = threading.Lock(), 0, [], [], ()
+    they are asked for, that can't be opened. `used` is the percent of the
+    plan's weekly limit that Codex says is used in a room, by that order,
+    where it isn't 20, and None for a room in which Codex doesn't say."""
+    lock, asked, opened, closed, fails, used = threading.Lock(), 0, [], [], (), {}
 
     def __init__(self, track, model, effort, auth_file=None):
         self.given, self.container, self.about = (track, model, effort, auth_file), None, {}
+        self.limits = {}
 
     def open(self):
         with Room.lock:
@@ -224,6 +228,9 @@ class Room:
                 raise BenchmarkError("Docker isn't running: start Docker Desktop or the Docker service")
             self.container = f"room-{Room.asked}"
             Room.opened.append(self.container)
+            percent = Room.used.get(Room.asked, 20)
+            if percent is not None:
+                self.limits = through(percent)["limits"]["last"]
         self.about = {"version": "0.177.4", "image": "sha256:an-image", "sign_in": "/home/someone/.codex/auth.json",
                       "offered": ["end_turn", "move"]}
         return self
@@ -233,9 +240,22 @@ class Room:
             Room.closed.append(self.container)
 
     @classmethod
-    def fresh(cls, fails=()):
-        cls.asked, cls.opened, cls.closed, cls.fails = 0, [], [], fails
+    def fresh(cls, fails=(), used=None):
+        cls.asked, cls.opened, cls.closed, cls.fails, cls.used = 0, [], [], fails, used or {}
         return cls
+
+
+class Heard(io.StringIO):
+    """What a run prints, with something done once it has said a certain thing."""
+
+    def __init__(self, text, then):
+        super().__init__()
+        self.text, self.then = text, then
+
+    def write(self, said):
+        if self.text in said:
+            self.then()
+        return super().write(said)
 
 
 def unstamped(text):
@@ -680,10 +700,57 @@ class GamesAtOnce(unittest.TestCase):
             rated.together(setup(), specs, begin, 3, say=self.said.append)
         self.assertEqual((sorted(runner.played), len(self.said)), ([specs[2], specs[0]], 2))
 
-    def test_a_run_on_an_account_is_stopped_at_what_it_may_take_of_the_plan(self):
+    def test_where_no_more_games_are_to_begin_the_ones_going_are_played_out(self):
+        # Two at a time: one of the first two ends, the next isn't to begin, and the other plays on.
+        specs = [(bot, side, 1001) for bot in ("supply", "forager", "naval") for side in (1, 2)]
+        order, runner = itertools.count(1), Runner(used=45)
+        said = "the plan's weekly limit is at 45% used, and --max-plan is 40"
+
+        def begin(spec):
+            number = next(order)
+            if number > 2:
+                raise rated.Enough(said)
+            if number == 2:
+                runner.results[spec] = "slow"
+            return self.begin(spec)
+
+        def say(text):
+            self.said.append(unstamped(text))
+            if "no new game begins" in text:
+                # The game that is going goes on from here, and nothing has stopped it.
+                runner.release.set()
+
+        with mock.patch.object(rated, "run", runner):
+            done, stopped = rated.together(setup(account=True), specs, begin, 2, say=say)
+        self.assertEqual((sorted(done), stopped), (sorted(self.begun), said))
+        self.assertEqual([(record["void"], record["result"]["round"]) for record in done.values()], [(None, 300)] * 2)
+        # It was said once, between the two games, and no game after it was so much as asked for.
+        self.assertEqual((len(self.said), self.said[1], next(order)), (3, "  [..] no new game begins: " + said, 4))
+
+    def test_a_game_that_is_interrupted_says_so_and_not_why_no_more_began(self):
+        specs = [("supply", 1, 1001), ("naval", 1, 1001)]
+        order, runner, sleep = itertools.count(1), Runner({spec: "slow" for spec in specs}), time.sleep
+
+        def begin(spec):
+            if next(order) > 1:
+                raise rated.Enough("the plan is used up")
+            return self.begin(spec)
+
+        def interrupted(seconds):
+            if any("no new game begins" in line for line in self.said):
+                raise KeyboardInterrupt
+            sleep(seconds)
+
+        with mock.patch.object(rated, "run", runner), mock.patch.object(rated.time, "sleep", interrupted), \
+                self.assertRaises(KeyboardInterrupt):
+            rated.together(setup(account=True), specs, begin, 2, say=self.said.append)
+        record, = (json.loads(path.read_text(encoding="utf-8")) for path in self.tmp.glob("*/play.json"))
+        self.assertEqual(record["void"], "the run was interrupted")
+
+    def test_the_games_of_a_run_on_an_account_can_be_stopped_at_what_may_be_used_of_the_plan(self):
         # Two of four games are begun, and each is told that 45% of the plan's weekly limit is used.
         specs = [(bot, side, 1001) for bot in ("supply", "naval") for side in (1, 2)]
-        said = "the plan's weekly limit reached 45% used, over the 40% the run may take it to"
+        said = "the plan's weekly limit is at 45% used, and --max-plan is 40"
         with mock.patch.object(rated, "run", Runner({spec: "slow" for spec in specs}, used=45)) as runner:
             done, stopped = rated.together(setup(account=True), specs, self.begin, 2, say=self.said.append, plan=40)
         self.assertEqual(stopped, said)
@@ -692,9 +759,9 @@ class GamesAtOnce(unittest.TestCase):
             self.assertEqual((record["void"], record.get("result"), record.get("cost"), record["through"]),
                              (said, None, None, through(45)))
         self.assertEqual(sorted(unstamped(line).split(": ", 1)[1] for line in self.said), ["doesn't count: " + said] * 2)
-        # A run that isn't told of more than it may take goes on, and so does one that is told nothing: the game
-        # is looked at for a while before it ends, and isn't stopped.
-        for used, plan in ((45, 45), (None, 40)):
+        # A run whose games are told of less goes on, and so does one that is told nothing: the game is looked at
+        # for a while before it ends, and isn't stopped.
+        for used, plan in ((44.9, 45), (None, 40)):
             for directory in list(self.tmp.iterdir()):
                 shutil.rmtree(directory)
             runner = Runner({specs[0]: "slow"}, used=used)
@@ -703,28 +770,33 @@ class GamesAtOnce(unittest.TestCase):
                 done, stopped = rated.together(setup(account=True), specs[:1], self.begin, 1, say=self.said.append,
                                                plan=plan)
             self.assertEqual((stopped, done[specs[0]]["void"], done[specs[0]]["result"]["round"]), (None, None, 300))
+
+    def test_how_much_of_the_plan_is_used(self):
         # The most-used of the plan's limits is the one that counts, by the last word of each game.
         five = {"used_percent": 61.5, "window_minutes": 300}
-        self.assertEqual(rated.plan_used([through(45), None, {}, {"limits": {"last": {"primary": five}}}, through(50)]),
-                         (61.5, "5-hour limit"))
-        self.assertEqual(rated.plan_used([through(45), through(50, first=99)]), (50, "weekly limit"))
-        self.assertIsNone(rated.plan_used([None, {}, {"limits": {}}, {"limits": {"last": {"primary": {}}}}]))
+        words = [rated.last_told(one) for one in (through(45), through(50, first=99), None, {}, {"limits": {}})]
+        self.assertEqual(words[2:], [None] * 3)
+        self.assertEqual(rated.plan_used(words), (50, "weekly limit"))
+        self.assertEqual(rated.plan_used([*words, {"primary": five, "secondary": None}]), (61.5, "5-hour limit"))
+        self.assertIsNone(rated.plan_used([None, {}, {"primary": {}}, {"primary": None}]))
+        # A run is at its end at the percent it was given, and not only past it.
+        said = "the plan's weekly limit is at 50% used, and --max-plan is 50"
+        self.assertEqual([rated.reached((percent, "weekly limit"), 50) for percent in (49.9, 50)], [None, said])
+        self.assertIsNone(rated.reached(None, 50))
+        self.assertEqual(rated.reached((100, "weekly limit"), 100),
+                         "the plan's weekly limit is at 100% used, and --max-plan is 100")
 
-    def test_what_a_run_heard_of_the_plan_is_its_first_games_first_word_and_its_last_games_last(self):
-        def game(started, finished, first, last):
-            return {"started": f"2026-12-20T{started}:00:00+00:00", "finished": f"2026-12-20T{finished}:00:00+00:00",
-                    "through": through(last, first)}
+    def test_what_a_run_last_heard_of_the_plan_is_from_the_game_that_ended_last(self):
+        def game(finished, last):
+            return {"finished": f"2026-12-20T{finished}:00:00+00:00", "through": through(last, first=1)}
 
-        heard = {}
-        rated.hear(heard, [game(11, 14, 22, 30), game(10, 13, 20, 28), {"started": "a", "finished": "z"},
-                           game(12, 15, 24, 33), {"started": "a", "finished": "z", "through": {"limits": {}}}])
-        self.assertEqual(heard, through(33, 20)["limits"])
-        # A later stage's games change the last word, and not the first.
-        rated.hear(heard, [game(16, 18, 35, 41), game(17, 19, 36, 44)])
-        self.assertEqual(heard, through(44, 20)["limits"])
+        heard = dict(through(20, first=20)["limits"])
+        rated.hear(heard, [game(14, 30), game(15, 33), {"finished": "z"}, game(13, 28),
+                           {"finished": "z", "through": {"limits": {}}}])
+        self.assertEqual(heard, through(33, first=20)["limits"])
         rated.hear(heard, [])
-        self.assertEqual(heard, through(44, 20)["limits"])
-        self.assertEqual(play.plan_use(heard), ": the plan's weekly limit went from 20% used to 44%")
+        self.assertEqual(heard, through(33, first=20)["limits"])
+        self.assertEqual(play.plan_use(heard), ": the plan's weekly limit went from 20% used to 33%")
 
     def test_a_long_run_on_an_account_says_how_much_of_the_plan_is_used(self):
         specs = [("supply", 2, 1001), ("naval", 1, 1001)]
@@ -787,8 +859,8 @@ class Rating:
                                     (rated, "here", lambda track, name: self.here[name] or as_rated(track, name))):
             entered(self, mock.patch.object(module, name, value))
 
-    def rate(self, *given):
-        out = io.StringIO()
+    def rate(self, *given, out=None):
+        out = out or io.StringIO()
         with contextlib.redirect_stdout(out):
             play.play(arguments("--rated", *given))
         return unstamped(out.getvalue()).splitlines()
@@ -1059,8 +1131,8 @@ class OnAnAccount(Rating, unittest.TestCase):
             "Setting up Codex in a container of its own, with the account's sign-in.",
             "Codex 0.177.4 plays gpt-6-luna on the sign-in in /home/someone/.codex/auth.json, not on an API key. Tried "
             "on a stand-in for the model, it offers the game's tools and none to run code with.",
-            "Each game has a container of its own. The run stops once a game is told that more than 60% of one of the "
-            "plan's limits is used.",
+            "The plan's weekly limit is at 20% used. At 60%, no new game begins, and the games in progress play to "
+            "their ends.",
             "Stage 1 of 3: 6 games, 6 at a time."])
         # Nothing is paid by the token, so a game has no price.
         self.assertEqual(sorted(lines[5:11]), [
@@ -1074,7 +1146,7 @@ class OnAnAccount(Rating, unittest.TestCase):
         self.assertEqual(lines[16:19], [
             f"{player} has no more games to play: it took 0 of 4 points in stage 2, under the half that goes on to "
             "stage 3.",
-            "Over this run's games, the plan's weekly limit went from 20% used to 23%.",
+            "Over this run, the plan's weekly limit went from 20% used to 23%.",
             "Played by hand against the bots of islets-9; a rating with a ? is provisional:"])
         self.assertEqual(lines[20].split()[:7] + lines[20].split()[-1:], ["1", player, "671?", "395..940", "3", "0", "7", "-"])
         # A room was tried before any game, and closed; then each game had its own, closed when the game was over.
@@ -1118,46 +1190,149 @@ class OnAnAccount(Rating, unittest.TestCase):
         self.assertEqual([(r["player"], r["provider"], r["rating"], r["dollars"]) for r in self.table()["rows"]],
                          [(player, "codex", 671, None), ("gpt-6-luna-high-hand", "openai", 671, 1.1)])
 
-    def test_a_run_stops_at_what_it_may_take_of_the_plan(self):
+    ONE = ("--model", "gpt-6-luna", "--effort", "high", "--account", "--max-plan", "40")
+    SAID = "the plan's weekly limit is at 45% used, and --max-plan is 40"
+
+    def test_once_the_plan_is_used_that_far_no_new_game_begins_and_the_rest_are_played_out(self):
+        # Two at a time. The first two rooms are opened at 20%, and one of their games ends. The room for the next
+        # is opened at 45%, over the 40% that was given: its game isn't begun, and the other one is played out.
+        self.runner.used, inner, order = 47, self.runner, itertools.count(1)
+        self.rooms.fresh(used={number: 45 for number in range(4, 20)})
+
+        def run(game, stop):
+            if next(order) == 2:
+                inner.results[(game.record["opponent"], game.record["side"], 1001)] = "slow"
+            return inner(game, stop)
+
+        with mock.patch.object(rated, "run", run):
+            lines = self.rate(*self.ONE, "--at-once", "2", out=Heard("no new game begins: ", inner.release.set))
+        self.assertEqual(lines[3:5], ["The plan's weekly limit is at 20% used. At 40%, no new game begins, and the games "
+                                      "in progress play to their ends.", "Stage 1 of 3: 6 games, 2 at a time."])
+        self.assertEqual(lines[6], "  [..] no new game begins: " + self.SAID)
+        self.assertEqual(lines[8:10], [
+            f"The run ends with 4 games of stage 1 still to play: {self.SAID}. Run this again with a higher --max-plan, "
+            "or once the limit has reset, to go on.",
+            "Over this run, the plan's weekly limit went from 20% used to 47%."])
+        # Both games count and are in the table, which is shown as after any run.
+        self.assertEqual([(r["void"], r["result"]["round"]) for r in self.records()], [(None, 300)] * 2)
+        self.assertEqual([(r["player"], r["losses"]) for r in self.table()["rows"]], [("gpt-6-luna-high-codex-hand", 2)])
+        self.assertEqual(lines[10], "Played by hand against the bots of islets-9; a rating with a ? is provisional:")
+        # One room found the plan used that far. None was opened for the three games after it.
+        self.assertEqual((len(self.rooms.opened), sorted(self.rooms.opened)), (4, sorted(self.rooms.closed)))
+
+        # Given more of the plan, the run goes on with the games that are missing.
+        self.rooms.fresh(used={number: 45 for number in range(1, 20)})
+        lines = self.rate(*self.ONE[:-1], "48")
+        self.assertEqual(lines[4], "Stage 1 of 3: 4 games, 4 at a time.")
+        self.assertEqual((len(self.records()), {r["void"] for r in self.records()}), (6, {None}))
+
+    def test_a_run_that_begins_with_the_plan_used_that_far_plays_nothing(self):
+        for used, plan in ((45, "40"), (40, "40"), (100, "100")):
+            self.rooms.fresh(used={1: used})
+            lines = self.rate(*self.ONE[:-1], plan)
+            self.assertEqual(lines[3:6], [
+                f"The plan's weekly limit is at {used}% used.",
+                f"The run ends with 6 games of stage 1 still to play: the plan's weekly limit is at {used}% used, and "
+                f"--max-plan is {plan}. Run this again with a higher --max-plan, or once the limit has reset, to go on.",
+                "No rated game counts yet in islets-9-hand."])
+            self.assertEqual((self.records(), self.runner.played, self.rooms.opened, self.rooms.closed),
+                             ([], [], ["room-1"], ["room-1"]))
+
+    def test_a_plan_that_is_used_that_far_as_the_games_begin(self):
+        # By something else on the account: it was at 20% before the run's first stage, and each game's room has 45%.
+        self.rooms.fresh(used={number: 45 for number in range(2, 20)})
+        lines = self.rate(*self.ONE)
+        self.assertEqual(lines[4:8], [
+            "Stage 1 of 3: 6 games, 6 at a time.", "  [..] no new game begins: " + self.SAID,
+            f"The run ends with 6 games of stage 1 still to play: {self.SAID}. Run this again with a higher --max-plan, "
+            "or once the limit has reset, to go on.",
+            "Over this run, the plan's weekly limit went from 20% used to 45%."])
+        self.assertEqual((self.records(), self.runner.played), ([], []))
+        self.assertEqual(sorted(self.rooms.opened), sorted(self.rooms.closed))
+
+    def test_games_are_stopped_there_if_asked_though_a_new_one_found_it_first(self):
+        # Two at a time. One game ends, the next finds the plan at 45% and isn't begun, and only then is the game
+        # that is going told of as much: it is stopped, and the run says that it doesn't count.
+        inner, order, slow = self.runner, itertools.count(1), []
+        self.rooms.fresh(used={number: 45 for number in range(4, 20)})
+
+        def run(game, stop):
+            if next(order) == 1:
+                while not (slow and play.read_json(slow[0])):
+                    time.sleep(0.01)        # it ends once the other one is under way
+            else:
+                inner.results[(game.record["opponent"], game.record["side"], 1001)] = "slow"
+                slow.append(game.directory / "summary.json")
+            return inner(game, stop)
+
+        def told():
+            slow[0].write_text(json.dumps({**play.read_json(slow[0]), "through": through(47)}), encoding="utf-8")
+
+        self.runner.used = None
+        said = "the plan's weekly limit is at 47% used, and --max-plan is 40"
+        with mock.patch.object(rated, "run", run), \
+                self.assertRaisesRegex(BenchmarkError, f"^{re.escape(said)}\\. The games that were going don't count"):
+            self.rate(*self.ONE, "--at-once", "2", "--at-max-plan", "stop", out=Heard("no new game begins: ", told))
+        self.assertEqual(sorted((r["void"] for r in self.records()), key=str), [None, said])
+
+    def test_between_stages_the_last_games_word_is_enough(self):
+        self.runner.used = 45
+        self.runner.results = {("supply", 1, 1001): 1, ("supply", 2, 1001): 1, ("forager", 1, 1001): 1}
+        for effort, extra in (("high", ()), ("medium", ("--at-max-plan", "finish")), ("low", ("--at-max-plan", "stop"))):
+            self.rooms.fresh()
+            lines = self.rate("--model", "gpt-6-luna", "--effort", effort, *self.ONE[4:], *extra)
+            self.assertEqual(lines[11:13], [
+                f"The run ends with 4 games of stage 2 still to play: {self.SAID}. Run this again with a higher "
+                "--max-plan, or once the limit has reset, to go on.",
+                "Over this run, the plan's weekly limit went from 20% used to 45%."])
+            mine = [r for r in self.records() if r["effort"] == effort]
+            self.assertEqual((len(mine), {r["void"] for r in mine}, len(self.rooms.opened)), (6, {None}, 7))
+
+    def test_codex_has_to_say_how_much_of_the_plan_is_used(self):
+        said = "^Codex didn't say how much of the plan is used, which is what --max-plan goes by: run this again to go on$"
+        # Before any game, none begins.
+        self.rooms.fresh(used={1: None})
+        with self.assertRaisesRegex(BenchmarkError, said):
+            self.rate(*self.ONE)
+        self.assertEqual((self.records(), self.rooms.opened, self.rooms.closed), ([], ["room-1"], ["room-1"]))
+        # As one game begins: that one doesn't, the others are played, and the run ends with why.
+        self.rooms.fresh(used={3: None})
+        with self.assertRaisesRegex(BenchmarkError, said):
+            self.rate(*self.ONE)
+        self.assertEqual(([r["void"] for r in self.records()], len(self.rooms.opened)), ([None] * 5, 7))
+        self.assertEqual(sorted(self.rooms.opened), sorted(self.rooms.closed))
+
+    def test_a_run_can_be_told_to_stop_its_games_there(self):
         # In the middle of a stage: the games still going are stopped, and don't count.
-        said = "the plan's weekly limit reached 45% used, over the 40% the run may take it to"
+        said = self.SAID
         self.runner.used = 45
         self.runner.results = {("naval", 1, 1001): "slow", ("naval", 2, 1001): "slow"}
         with self.assertRaisesRegex(BenchmarkError, f"^{re.escape(said)}\\. The games that were going don't count: run "
                                                     "this again with a higher --max-plan, or once the limit has "
                                                     "reset, to play them$"):
-            self.rate("--model", "gpt-6-luna", "--effort", "high", "--account", "--max-plan", "40")
+            self.rate(*self.ONE, "--at-max-plan", "stop")
         self.assertEqual(sorted((r["opponent"], r["void"]) for r in self.records()),
                          [("forager", None)] * 2 + [("naval", said)] * 2 + [("supply", None)] * 2)
         self.assertEqual((len(self.rooms.opened), sorted(self.rooms.opened)), (7, sorted(self.rooms.closed)))
         # The table has the games that were played to their ends.
         self.assertEqual([(r["player"], r["losses"]) for r in self.table()["rows"]], [("gpt-6-luna-high-codex-hand", 4)])
-
-        # Between stages: the games played count, and the next stage waits for another run.
-        self.runner.results = {("supply", 1, 1001): 1, ("supply", 2, 1001): 1, ("forager", 1, 1001): 1}
-        with self.assertRaisesRegex(BenchmarkError, "^the plan's weekly limit is at 45% used, over the 40% the run may "
-                                                    "take it to, with 4 games of stage 2 still to play: run this again "
-                                                    "with a higher --max-plan, or once the limit has reset, to play "
-                                                    "them$"):
-            self.rate("--model", "gpt-6-luna", "--effort", "low", "--account", "--max-plan", "40")
-        mine = [r for r in self.records() if r["rated"]["player"] == "gpt-6-luna-low-codex-hand"]
-        self.assertEqual((len(mine), {r["void"] for r in mine}), (6, {None}))
-        # Allowed more of the plan, the run goes on.
-        lines = self.rate("--model", "gpt-6-luna", "--effort", "low", "--account", "--max-plan", "45")
-        self.assertEqual((lines[3], lines[4], lines[10]), (
-            "Each game has a container of its own. The run stops once a game is told that more than 45% of one of the "
-            "plan's limits is used.", "Stage 2 of 3: 4 games, 4 at a time.",
-            "Over this run's games, the plan's weekly limit went from 20% used to 45%."))
-        self.assertEqual(sorted(self.rooms.opened), sorted(self.rooms.closed))
+        # Run again, it says what it does there, and plays the two that didn't count. The plan isn't used that far now.
+        self.runner.used, self.runner.results = 30, {}
+        lines = self.rate(*self.ONE, "--at-max-plan", "stop")
+        self.assertEqual(lines[3:5], ["The plan's weekly limit is at 20% used. At 40%, no new game begins, and the games "
+                                      "in progress are stopped and don't count.", "Stage 1 of 3: 2 games, 2 at a time."])
+        self.assertEqual([(r["player"], r["losses"]) for r in self.table()["rows"]], [("gpt-6-luna-high-codex-hand", 6)])
 
     def test_what_it_refuses(self):
         for given, said in (
                 (("--model", "gpt-6-luna", "--account"),
-                 "play --rated --account needs --max-plan: the most of the plan's limits, in percent, that the run may "
-                 "see used"),
+                 "play --rated --account needs --max-plan: how much of the plan may be used, in percent, before the run "
+                 "begins no more games"),
                 (("--model", "gpt-6-luna", "--max-cost", "9", "--max-plan", "40"),
-                 "--max-plan is for --rated with --account: the most of the plan's limits, in percent, that a run of "
-                 "rated games may see used"),
+                 "--max-plan is for --rated with --account: how much of the plan may be used, in percent, before a run "
+                 "of rated games begins no more"),
+                (("--model", "gpt-6-luna", "--max-cost", "9", "--at-max-plan", "finish"),
+                 "--at-max-plan says what becomes of the games in progress at --max-plan: give that too"),
                 (("--model", "gpt-6-luna", "--account", "--max-plan", "0"), "--max-plan: give a percent from 1 to 100"),
                 (("--model", "gpt-6-luna", "--account", "--max-plan", "101"), "--max-plan: give a percent from 1 to 100")):
             with self.assertRaisesRegex(BenchmarkError, said):

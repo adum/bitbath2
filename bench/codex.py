@@ -333,6 +333,7 @@ class Room:
         self.track, self.model, self.effort, self.auth_file = track, model, effort, auth_file
         self.docker = self.container = None
         self.about = {}
+        self.limits = {}    # how much of each of the plan's limits was used as the room opened, if Codex said
 
     def open(self):
         from . import tracks
@@ -366,6 +367,12 @@ class Room:
                 "catalog.json": json.dumps(catalog).encode(),
                 "check/config.toml": settings(self.model, self.effort, standin=True).encode(),
             }), SEAT)
+            # This too before the game's settings are there: they name a briefing that comes with the game.
+            said = docker.run(container, "python3", f"{SEAT}/seat.py", "limits", SEAT, timeout=180)
+            try:
+                self.limits = json.loads(said.splitlines()[-1])
+            except (ValueError, IndexError):
+                pass
             docker.run(container, "sh", "-c", f"umask 077; cat > {HOME}/config.toml",
                        input_bytes=settings(self.model, self.effort).encode())
             verdict = docker.run(container, "python3", f"{SEAT}/seat.py", "check", SEAT, timeout=240)

@@ -205,7 +205,7 @@ def ready(args, opponents, limits=None):
     if args.account and (args.max_cost is not None or args.prices):
         raise BenchmarkError("a game on the account isn't paid for by the token, so it has no cost to cap: "
                              "--max-cost and --prices are for a game on an API key"
-                             + (". What a run of rated games may take of the plan is --max-plan" if args.rated else ""))
+                             + (". What bounds a run of rated games on the account is --max-plan" if args.rated else ""))
     provider = "scripted" if args.model == "scripted" else "codex" if args.account else args.provider
     limits = dict(limits) if limits else {"replies": args.turn_replies, "tokens": args.turn_tokens,
                                           "seconds": args.turn_seconds, "notes": args.notes}
@@ -318,10 +318,12 @@ def play(args):
         return listing()
     if args.max_plan is not None:
         if not (args.rated and args.account):
-            raise BenchmarkError("--max-plan is for --rated with --account: the most of the plan's limits, in "
-                                 "percent, that a run of rated games may see used")
+            raise BenchmarkError("--max-plan is for --rated with --account: how much of the plan may be used, in "
+                                 "percent, before a run of rated games begins no more")
         if not 1 <= args.max_plan <= 100:
             raise BenchmarkError("--max-plan: give a percent from 1 to 100")
+    elif args.at_max_plan:
+        raise BenchmarkError("--at-max-plan says what becomes of the games in progress at --max-plan: give that too")
     if args.rated or args.standings or args.publish:
         from . import rated
         return rated.command(args)
@@ -629,9 +631,12 @@ def add_arguments(p):
                         "--model, --effort, and --max-cost; or, with --account, --max-plan. A model on the account "
                         "is a player of its own, apart from the same model on a key")
     p.add_argument("--max-plan", type=float, metavar="PERCENT",
-                   help="with --rated and --account, the most of the plan's limits that the run may see used: once "
-                        "a game is told that more of one is used, the run's unfinished games are stopped and don't "
-                        "count")
+                   help="with --rated and --account, how much of the plan may be used before the run begins no more "
+                        "games. It is looked at as each game begins, by the most-used of the plan's limits, and what "
+                        "was used before the run counts")
+    p.add_argument("--at-max-plan", choices=("finish", "stop"),
+                   help="what becomes of the games in progress when the plan is at --max-plan: finish, the default, "
+                        "plays them to their ends, and they count; stop stops them, and they don't")
     p.add_argument("--at-once", type=int, default=6, metavar="N",
                    help="with --rated, how many games are played at once (default: 6)")
     p.add_argument("--maps", type=int, default=1, metavar="N",

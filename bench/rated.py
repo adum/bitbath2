@@ -401,32 +401,52 @@ def spent(setup, directory):
     return cost(usage, setup.prices) if usage and setup.prices else 0.0
 
 
-def plan_used(throughs):
-    """How much of an account's plan is used, by what Codex last told each
-    of these games (a game's `through`): the most-used of the plan's
-    limits as (the percent used, what the limit is called), or None where
-    no game has been told."""
+class Enough(Exception):
+    """Raised for a game that isn't to begin, nor any after it, with why."""
+
+
+def last_told(through):
+    """What Codex last told a game of the plan's limits, by what the game
+    keeps of it (`through`)."""
+    return ((through or {}).get("limits") or {}).get("last")
+
+
+def plan_used(words):
+    """How much of an account's plan is used, by what Codex said of its
+    limits to some games or to the rooms they are played in: the most-used
+    limit as (the percent used, what the limit is called), or None where it
+    has said nothing."""
     most = None
-    for through in throughs:
-        last = ((through or {}).get("limits") or {}).get("last") or {}
-        for limit in last.values():
+    for limits in words:
+        for limit in (limits or {}).values():
             percent = (limit or {}).get("used_percent")
             if isinstance(percent, (int, float)) and (most is None or percent > most[0]):
                 most = (percent, games.window(limit.get("window_minutes")))
     return most
 
 
+def plan_at(room):
+    """How much of the plan is used as a room opens (`plan_used`)."""
+    now = plan_used([room.limits])
+    if now is None:
+        raise BenchmarkError("Codex didn't say how much of the plan is used, which is what --max-plan goes by: run "
+                             "this again to go on")
+    return now
+
+
+def reached(now, plan):
+    """Why a run that goes by --max-plan is at its end, or None, with what
+    `plan_used` gives."""
+    if now and now[0] >= plan:
+        return f"the plan's {now[1]} is at {now[0]:g}% used, and --max-plan is {plan:g}"
+
+
 def hear(heard, records):
-    """Keeps what a run's games were told of the plan, in `heard`: the
-    first word of the game that began first, and the last word of the one
-    that ended last."""
-    told = [(record, (record.get("through") or {}).get("limits") or {}) for record in records]
-    first = min((pair for pair in told if pair[1].get("first")), key=lambda pair: pair[0]["started"], default=None)
-    last = max((pair for pair in told if pair[1].get("last")), key=lambda pair: pair[0]["finished"], default=None)
-    if first:
-        heard.setdefault("first", first[1]["first"])
-    if last:
-        heard["last"] = last[1]["last"]
+    """Keeps the last that a run's games were told of the plan, in `heard`:
+    by the one that ended last."""
+    told = [record for record in records if last_told(record.get("through"))]
+    if told:
+        heard["last"] = last_told(max(told, key=lambda record: record["finished"])["through"])
 
 
 def title(spec):
@@ -445,19 +465,21 @@ def outcome(record):
 
 
 def together(setup, specs, begin, at_once, most=None, before=0.0, say=print, plan=None):
-    """Plays games several at a time, each begun by `begin(spec)`. `most` is
-    the most the run may cost, with `before` already spent: once it has cost
-    more, which is looked at every LOOK seconds, the games still going are
-    stopped, and none of those counts. `plan` is the same for games on an
-    account, which cost nothing: the most of the plan's limits, in percent,
-    that the run may see used. Returns the games' records by spec, and why
-    the run was stopped, if that kept a game from its end."""
+    """Plays games several at a time, each begun by `begin(spec)`. Where that
+    raises Enough, no more of them begin, and the games going play on to
+    their ends. `most` is the most the run may cost, with `before` already
+    spent: once it has cost more, which is looked at every LOOK seconds, the
+    games still going are stopped, and none of those counts. `plan` is the
+    same for games on an account, which cost nothing: they are stopped once
+    this much of one of the plan's limits is used, in percent. Returns the
+    games' records by spec, and why the run was stopped or began no more
+    games, if that kept one from its end or its beginning."""
     stop, slots, lock = threading.Event(), threading.Semaphore(at_once), threading.Lock()
-    going, done, why, failed, cut = {}, {}, [], [], []
+    going, done, why, enough, failed, cut = {}, {}, [], [], [], []
 
     def one(spec):
         with slots:
-            if stop.is_set():
+            if stop.is_set() or enough:
                 cut.append(spec)
                 return
             game = None
@@ -469,6 +491,13 @@ def together(setup, specs, begin, at_once, most=None, before=0.0, say=print, pla
                 if not finished:
                     cut.append(spec)
                 record = games.finish(setup, game, None if finished else why[0])
+            except Enough as e:
+                with lock:
+                    cut.append(spec)
+                    if not enough:
+                        say(f"  [{datetime.now():%H:%M}] no new game begins: {e}")
+                    enough.append(str(e))
+                return
             except Exception as e:      # raised again below, once the other games are over
                 with lock:
                     going.pop(spec, None)
@@ -491,7 +520,7 @@ def together(setup, specs, begin, at_once, most=None, before=0.0, say=print, pla
         """Of the plan, by the games that are going: theirs is the latest word."""
         with lock:
             directories = [game.directory for game in going.values()]
-        return plan_used((games.read_json(directory / "summary.json") or {}).get("through")
+        return plan_used(last_told((games.read_json(directory / "summary.json") or {}).get("through"))
                          for directory in directories)
 
     threads = [threading.Thread(target=one, args=(spec,), daemon=True) for spec in specs]
@@ -507,10 +536,9 @@ def together(setup, specs, begin, at_once, most=None, before=0.0, say=print, pla
                     why.append(f"the run reached the ${most:g} it was allowed to cost")
                     stop.set()
                 elif plan is not None:
-                    now = used()
-                    if now and now[0] > plan:
-                        why.append(f"the plan's {now[1]} reached {now[0]:g}% used, over the {plan:g}% the run may "
-                                   "take it to")
+                    full = reached(used(), plan)
+                    if full:
+                        why.append(full)
                         stop.set()
             if time.monotonic() - told >= BEAT:
                 told = time.monotonic()
@@ -531,7 +559,7 @@ def together(setup, specs, begin, at_once, most=None, before=0.0, say=print, pla
         raise
     if failed:
         raise failed[0]
-    return done, why[0] if cut else None
+    return done, (why + enough)[0] if cut else None
 
 
 def play_rated(args):
@@ -553,10 +581,10 @@ def play_rated(args):
         raise BenchmarkError(f"rated games are played on these tracks so far: {', '.join(STAGES)}")
     by_rule = args.model == "scripted"
     if args.account:
-        # Nothing is paid by the token there, so what bounds the run is how much of the plan it may use.
+        # Nothing is paid by the token there, so what bounds the run is how much of the plan is used.
         if args.max_plan is None:
-            raise BenchmarkError("play --rated --account needs --max-plan: the most of the plan's limits, in "
-                                 "percent, that the run may see used")
+            raise BenchmarkError("play --rated --account needs --max-plan: how much of the plan may be used, in "
+                                 "percent, before the run begins no more games")
     elif not by_rule:
         if not games.prices_for(args):
             raise BenchmarkError(f"rated games need prices, and there are none on file for {args.model}: give --prices")
@@ -592,8 +620,9 @@ def stages(args, setup, against, player, seeds):
         print(f"This machine hasn't the arena's record of {against}, so the bots can't be checked against the ones "
               "it rated.")
     tries, before, most = collections.Counter(), 0.0, args.max_cost
-    # On the account: the most of the plan the run may see used, and what its games were told is used, first and last.
-    plan, heard, tried = args.max_plan if on_account else None, {}, False
+    # On the account: how much of the plan may be used before no more games begin, whether the games going are
+    # stopped there, why no more are to begin, and how much was used as the run began and as its last game ended.
+    plan, halts, enough, heard = args.max_plan if on_account else None, args.at_max_plan == "stop", None, {}
     try:
         while True:
             number, due, through = schedule(track, played(season, player), seeds)
@@ -604,31 +633,35 @@ def stages(args, setup, against, player, seeds):
                 raise BenchmarkError(f"the run reached the ${most:g} it was allowed to cost, after ${before:.2f}, with "
                                      f"{games.some(len(due), 'game')} of stage {number} still to play: run this "
                                      "again to play them")
-            now = plan_used([{"limits": heard}])
-            if plan is not None and now and now[0] > plan:
-                raise BenchmarkError(f"the plan's {now[1]} is at {now[0]:g}% used, over the {plan:g}% the run may take "
-                                     f"it to, with {games.some(len(due), 'game')} of stage {number} still to play: "
-                                     "run this again with a higher --max-plan, or once the limit has reset, to "
-                                     "play them")
+            if not enough:
+                for bot in sorted({bot for bot, _, _ in due}):
+                    same_bot(setup.track, against, bot)
+                if on_account and not heard:
+                    # Once, before any game: what would keep every game from starting shows here, what Codex it
+                    # is, and how much of the plan was used before the run.
+                    print(games.SETTING_UP, flush=True)
+                    room = games.room_for(args, setup)
+                    try:
+                        print(games.through_codex(room, args.model))
+                    finally:
+                        room.close()
+                    now = plan_at(room)
+                    heard.update(first=room.limits, last=room.limits)
+                    print(f"The plan's {now[1]} is at {now[0]:g}% used." + ("" if reached(now, plan) else
+                          f" At {plan:g}%, no new game begins, and the games in progress "
+                          + ("are stopped and don't count." if halts else "play to their ends.")))
+                if on_account:
+                    enough = reached(plan_used([heard["last"]]), plan)
+            if enough:
+                print(f"The run ends with {games.some(len(due), 'game')} of stage {number} still to play: {enough}. Run "
+                      "this again with a higher --max-plan, or once the limit has reset, to go on.")
+                break
             again = [spec for spec in due if tries[spec] >= TRIES]
             if again:
                 raise BenchmarkError(f"{len(again)} of {player}'s games didn't count {TRIES} times running, the "
                                      f"first against {title(again[0])}: see why in plays/, and run this again to "
                                      "go on")
             tries.update(due)
-            for bot in sorted({bot for bot, _, _ in due}):
-                same_bot(setup.track, against, bot)
-            if on_account and not tried:
-                # Once, before any game: what would keep every game from starting shows here, and what Codex it is.
-                print(games.SETTING_UP, flush=True)
-                room = games.room_for(args, setup)
-                try:
-                    print(games.through_codex(room, args.model))
-                finally:
-                    room.close()
-                print(f"Each game has a container of its own. The run stops once a game is told that more than "
-                      f"{plan:g}% of one of the plan's limits is used.")
-                tried = True
             print(f"Stage {number} of {len(STAGES[track])}: {games.some(len(due), 'game')}, "
                   f"{min(args.at_once, len(due))} at a time.", flush=True)
 
@@ -638,6 +671,11 @@ def stages(args, setup, against, player, seeds):
                 sha256 = same_bot(setup.track, against, bot)
                 room = games.room_for(args, setup)
                 try:
+                    # And so is the plan, by the room's own word.
+                    full = reached(plan_at(room), plan) if on_account else None
+                    if full:
+                        heard["last"] = room.limits     # unless a game that is going has a later word
+                        raise Enough(full)
                     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
                     return games.begin(setup, bot, seed, side, max_cost=most, name=player,
                                        play_id=f"{stamp}-{player}-vs-{bot}-p{side}-s{seed}",
@@ -649,21 +687,23 @@ def stages(args, setup, against, player, seeds):
                     raise
 
             done, stopped = together(setup, due, begin, args.at_once, most, before,
-                                     lambda text: print(text, flush=True), plan)
+                                     lambda text: print(text, flush=True), plan if halts else None)
             before += sum(r["cost"]["dollars"] for r in done.values() if r.get("cost"))
             hear(heard, done.values())
-            if stopped:
+            if stopped and not on_account:
                 raise BenchmarkError(f"{stopped}, after ${before:.2f}. The games that were going don't count: run "
-                                     "this again with a higher --max-cost to play them" if plan is None else
-                                     f"{stopped}. The games that were going don't count: run this again with a "
+                                     "this again with a higher --max-cost to play them")
+            if stopped and any(record["void"] == stopped for record in done.values()):
+                raise BenchmarkError(f"{stopped}. The games that were going don't count: run this again with a "
                                      "higher --max-plan, or once the limit has reset, to play them")
+            enough = stopped
     finally:
         # Whatever ended the run, the table has the games that were played to their ends.
         table = refresh(ROOT, track)
     if setup.prices:
         print(f"This run cost ${before:.2f}.")
-    elif on_account and games.plan_use(heard):
-        print("Over this run's games," + games.plan_use(heard)[1:] + ".")
+    elif tries and games.plan_use(heard):
+        print("Over this run," + games.plan_use(heard)[1:] + ".")
     print(shown(table))
     if setup.provider == "scripted":
         mine = next((row for row in standings(ROOT, track, scripted=True)["rows"] if row["player"] == player), None)

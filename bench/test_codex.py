@@ -469,6 +469,139 @@ class TheRecord(unittest.TestCase):
             [(None, "list_mcp_resources"), (None, "exec"), ("mcp__game", "look")])
 
 
+# Stands in for the server that Codex runs for the apps built on it, as far
+# as a question about the plan's limits goes. How it takes each of its runs
+# is in a plan: the limits it answers with, or what goes wrong.
+SERVER = r'''
+import json, os, sys, time
+from pathlib import Path
+
+assert sys.argv[1:] == ["app-server"], sys.argv
+plan, home = Path(os.environ["FAKE_SERVER"]), Path(os.environ["CODEX_HOME"])
+runs = plan.with_suffix(".runs")
+before = runs.read_text().splitlines() if runs.exists() else []
+with open(runs, "a") as f:
+    f.write(json.dumps({"home": str(home), "auth": (home / "auth.json").read_text(), "pid": os.getpid()}) + "\n")
+(home / "skills").mkdir()
+answer = json.loads(plan.read_text())[len(before)]
+if answer == "ends":
+    sys.exit(1)
+
+def say(message):
+    print(json.dumps(message), flush=True)
+
+ready = False
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["method"] == "initialize":
+        assert message["params"]["clientInfo"] == {"name": "client", "version": "1"}, message
+        print("not json", flush=True)
+        say({"method": "remoteControl/status/changed", "params": {"status": "disabled"}})
+        say({"id": message["id"], "result": {"userAgent": "client"}})
+    elif message["method"] == "initialized":
+        ready = True
+    else:
+        assert ready and message["method"] == "account/rateLimits/read", message
+        # Something Codex asks by itself, under the number of the question it was asked.
+        say({"id": message["id"], "method": "account/chatgptAuthTokens/refresh", "params": {}})
+        if answer == "silent":
+            time.sleep(60)
+        say({"id": message["id"], **answer})
+'''
+
+
+class HowMuchOfThePlanIsUsed(unittest.TestCase):
+    """The seat asks Codex, and no model is asked anything."""
+
+    def asked(self, *answers, asks=seat.ASKS, answer=seat.ANSWER):
+        """What the seat prints where Codex answers like this, one for each time it is run, and those runs."""
+        with tempfile.TemporaryDirectory() as tmp:
+            home, plan, server = Path(tmp, "home"), Path(tmp, "plan.json"), Path(tmp, "server.py")
+            home.mkdir()
+            (home / "auth.json").write_text("the sign-in", encoding="utf-8")
+            plan.write_text(json.dumps(answers), encoding="utf-8")
+            server.write_text(SERVER, encoding="utf-8")
+            environment = {"BITBATH_CODEX": json.dumps([sys.executable, str(server)]), "CODEX_HOME": str(home),
+                           "FAKE_SERVER": str(plan)}
+            out, started = io.StringIO(), time.monotonic()
+            with mock.patch.dict(os.environ, environment), mock.patch.multiple(seat, ASKS=asks, ANSWER=answer), \
+                    mock.patch.object(seat.time, "sleep") as slept, contextlib.redirect_stdout(out):
+                self.assertEqual(seat.main(["limits", str(Path(tmp, "seat"))]), 0)
+            self.took, self.slept = time.monotonic() - started, slept.call_count
+            runs = plan.with_suffix(".runs")
+            runs = [json.loads(line) for line in runs.read_text().splitlines()] if runs.exists() else []
+            # The sign-in's own directory, which the game's Codex runs in, has nothing new in it.
+            self.assertEqual([path.name for path in home.iterdir()], ["auth.json"])
+            for run in runs:
+                self.assertEqual((run["auth"], run["home"] == str(home), Path(run["home"]).exists(), alive(run["pid"])),
+                                 ("the sign-in", False, False, False))
+            return json.loads(out.getvalue()), runs
+
+    def test_the_windows_and_nothing_else_of_the_account(self):
+        week, five = ({"usedPercent": 24, "windowDurationMins": 10080, "resetsAt": 1797000000},
+                      {"usedPercent": 3, "windowDurationMins": 300, "resetsAt": None})
+        kept = {"used_percent": 24, "window_minutes": 10080, "resets_at": 1797000000}
+        answer = {"result": {"accountId": "an-account", "rateLimitsByLimitId": {"codex": {"primary": week}},
+                             "rateLimits": {"primary": week, "secondary": None, "credits": {"balance": "9"},
+                                            "planType": "pro", "limitId": "codex"}}}
+        limits, runs = self.asked(answer)
+        self.assertEqual((limits, len(runs), self.slept), ({"primary": kept}, 1, 0))
+        # The same form as a game's record of the plan has, so that the two can be set side by side.
+        self.assertEqual(rated.plan_used([limits]), (24, "weekly limit"))
+        limits, _ = self.asked({"result": {"rateLimits": {"primary": five, "secondary": week}}})
+        self.assertEqual(limits, {"primary": {"used_percent": 3, "window_minutes": 300, "resets_at": None},
+                                  "secondary": kept})
+
+    def test_codex_is_asked_again_if_it_doesnt_say(self):
+        week = {"usedPercent": 24, "windowDurationMins": 10080, "resetsAt": 7}
+        refused = {"error": {"code": -32600, "message": "codex account authentication required to read rate limits"}}
+        limits, runs = self.asked("ends", refused, {"result": {"rateLimits": {"primary": week}}})
+        self.assertEqual((limits["primary"]["used_percent"], len(runs), self.slept), (24, 3, 2))
+        # Three times, and no more.
+        limits, runs = self.asked(refused, {"result": None}, {"result": {"rateLimits": {"primary": None}}}, "never asked")
+        self.assertEqual((limits, len(runs), self.slept), ({}, 3, 2))
+
+    def test_a_codex_that_never_answers_is_given_up_on(self):
+        limits, runs = self.asked("silent", "silent", asks=2, answer=2)
+        self.assertEqual((limits, len(runs)), ({}, 2))
+        self.assertLess(self.took, 30)
+
+    def test_a_codex_that_isnt_there(self):
+        with mock.patch.dict(os.environ, {"BITBATH_CODEX": json.dumps([str(ROOT / "no-such-program")])}):
+            self.assertEqual(seat.told(ROOT), {})
+
+
+class Box:
+    """In place of Docker, for opening a room: it keeps what is run in the
+    container, and answers as the Codex there does."""
+
+    def __init__(self, limits):
+        self.limits, self.did = limits, []
+
+    def preflight(self, track):
+        return {"id": "sha256:an-image"}
+
+    def agent(self, **how):
+        self.did.append("agent")
+        return "bb-1-agent"
+
+    def put(self, container, archive, destination, **how):
+        self.did.append("put")
+
+    def close(self):
+        self.did.append("close")
+
+    def run(self, container, *command, **how):
+        said = " ".join(command)
+        step = next((step for step in ("--version", "debug models", "limits", "check", "config.toml", "auth.json")
+                     if step in said), said)
+        self.did.append(step)
+        return {"--version": "codex-cli 0.177.4", "limits": self.limits,
+                "debug models": json.dumps({"models": [{"slug": "gpt-6-luna",
+                                                        "supported_reasoning_levels": [{"effort": "high"}]}]}),
+                "check": json.dumps({"ok": True, "problems": [], "offered": [["mcp__game", "look"]]})}.get(step, "")
+
+
 class TheSettings(unittest.TestCase):
     def test_codexs_own_tools_are_off(self):
         text = codex.settings("gpt-6-luna", "high")
@@ -552,8 +685,8 @@ class TheCommand(unittest.TestCase):
             self.assertNotIn("--max-plan", said)
         # Rated games are played on the account, with a bound on what they take of the plan and not on what they cost.
         self.assertIn("play --rated --account needs --max-plan", self.refused("--rated", "--model", "gpt-6-luna", "--account"))
-        self.assertIn("--max-cost and --prices are for a game on an API key. What a run of rated games may take of the "
-                      "plan is --max-plan",
+        self.assertIn("--max-cost and --prices are for a game on an API key. What bounds a run of rated games on the "
+                      "account is --max-plan",
                       self.refused("--rated", "--model", "gpt-6-luna", "--account", "--max-plan", "40", "--max-cost", "5"))
         self.assertIn("the scripted player has none to reach",
                       self.refused("--rated", "--model", "scripted", "--account", "--max-plan", "40"))
@@ -600,6 +733,21 @@ class TheCommand(unittest.TestCase):
             with mock.patch("bench.sandbox.Docker", side_effect=AssertionError("a container would have been made")), \
                     self.assertRaisesRegex(AssertionError, "a container would have been made"):
                 codex.Room("islets", "gpt-6-luna", "high", auth).open()
+
+    def test_a_room_knows_how_much_of_the_plan_was_used_as_it_opened(self):
+        week = {"used_percent": 24, "window_minutes": 10080, "resets_at": 1797000000}
+        with tempfile.TemporaryDirectory() as tmp:
+            auth = Path(tmp, "auth.json")
+            auth.write_text(json.dumps({"tokens": {"access_token": "a-secret-token"}}), encoding="utf-8")
+            # Where Codex doesn't say, the room opens all the same: one game alone has no use for it.
+            for said, limits in ((json.dumps({"primary": week}), {"primary": week}), ("{}", {}), ("", {}), ("what?", {})):
+                box = Box(said)
+                with mock.patch("bench.sandbox.Docker", return_value=box):
+                    room = codex.Room("islets", "gpt-6-luna", "high", auth).open()
+                self.assertEqual((room.limits, room.container, room.about["version"]), (limits, "bb-1-agent", "0.177.4"))
+                # Asked once the seat is there, and before the game's settings are.
+                self.assertEqual(box.did, ["agent", "auth.json", "--version", "debug models", "put", "limits",
+                                           "config.toml", "check"])
 
     def test_a_game_on_the_account_has_a_room_for_as_long_as_it_is_played(self):
         events = []
