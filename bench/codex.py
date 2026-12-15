@@ -23,6 +23,10 @@ What stays different from a model behind the API (`models.OpenAI`):
   of its calls is carried out, and the turn ends.
 - The model may answer without calling a tool, which ends its turn. Over the
   API every reply has to be a call.
+- A reply that fails or never comes can't be asked for again, as a request to
+  the API is sent again. A turn that has had no reply yet begins again
+  instead, in a new session. One that has had a reply ends there, and the
+  orders it has given stand.
 - Nothing is paid by the token. What a game uses comes off the plan's
   limits, which the game's record keeps as Codex reported them.
 """
@@ -144,9 +148,15 @@ def renewed(auth_file, now=None):
     return ((now or datetime.now(timezone.utc)) - then).total_seconds() / 86400
 
 
+class Silence(ModelError):
+    """Nothing came in the time there was for it."""
+
+
 class Codex:
     """The model, a turn at a time, as `models.OpenAI` is one. `command`
-    starts `seat.py serve`, which does the running of Codex."""
+    starts `seat.py serve`, which does the running of Codex. A reply is waited
+    for `timeout` seconds, and trouble with Codex is put up with until it has
+    gone on for `patience` of them."""
 
     provider = "codex"
 
@@ -160,6 +170,8 @@ class Codex:
         self.prompt = ""
         self.running = False        # the seat has a session of this turn's, running or ended
         self.answered = False       # the turn has had a reply
+        self.cut = False            # trouble with Codex ended the turn
+        self.failing = None         # when the trouble that isn't over yet began
         self.total, self.others = Usage(), 0    # the session's, as last reported
         self.sessions, self.own, self.limits, self.warnings = 0, {}, {}, []
 
@@ -200,7 +212,7 @@ class Codex:
         try:
             message = self.heard.get(timeout=seconds)
         except queue.Empty:
-            raise ModelError(f"Codex gave no reply in {round(seconds)} seconds") from None
+            raise Silence(f"the seat for Codex gave no answer in {round(seconds)} seconds") from None
         if message is None:
             self.heard.put(None)
             raise ModelError("the seat for Codex has gone away")
@@ -208,7 +220,9 @@ class Codex:
 
     def turn(self, report):
         self.rest()
-        self.prompt, self.answered = report, False
+        if not self.cut:
+            self.failing = None     # the turn before went by to its end, whatever trouble it began with
+        self.prompt, self.answered, self.cut = report, False, False
 
     def start(self):
         self.say({"do": "turn", "prompt": self.prompt})
@@ -216,17 +230,24 @@ class Codex:
         self.sessions += 1
 
     def ask(self, max_tokens):
-        started, failing_since, delay = time.monotonic(), None, 2.0
+        """The model's next reply, or None if trouble with Codex has ended the
+        turn: it had had a reply, so it couldn't begin again."""
+        asked = started = time.monotonic()
+        delay = 2.0
         while True:
             if not self.running:
+                started = time.monotonic()
                 self.start()
-            message = self.hear(self.timeout + self.patience)
+            try:
+                message = self.hear(self.timeout)
+            except Silence:
+                message = {**self.rest(), "is": "quiet"}
             kind = message.get("is")
             if kind == "fault":
                 raise ModelError(str(message.get("why")))
-            if kind not in ("reply", "ended"):
+            if kind not in ("reply", "ended", "quiet"):
                 continue
-            used = self.take(message)
+            used = Usage() if kind == "quiet" else self.take(message)
             if kind == "reply":
                 calls = []
                 for call in message.get("calls") or []:
@@ -240,28 +261,45 @@ class Codex:
                 text = str(message.get("text") or "")
                 if used.output > max_tokens:
                     # Past what the turn had left: cut off, as the API would have cut it.
-                    return Reply([], used, False, time.monotonic() - started, text)
-                return Reply(calls, used, True, time.monotonic() - started, text)
-            failures = [str(failure) for failure in message.get("failures") or []]
-            trouble = failures[-1] if failures else None
-            if trouble is None and message.get("code"):
-                trouble = f"Codex ended with code {message['code']}: {str(message.get('stderr') or '').strip()[-600:]}"
+                    return Reply([], used, False, time.monotonic() - started, text, started - asked)
+                return Reply(calls, used, True, time.monotonic() - started, text, started - asked)
+            trouble = self.trouble(message)
             if trouble is None:
                 # Its last word, with no call in it.
                 self.answered = True
-                return Reply([], used, True, time.monotonic() - started, str(message.get("text") or ""))
-            trouble = scrubbed(trouble)
+                text = str(message.get("text") or "")
+                return Reply([], used, True, time.monotonic() - started, text, started - asked)
             if any(word in trouble.lower() for word in PERMANENT_ERRORS):
                 raise ModelError(f"Codex can't play on this sign-in: {trouble}")
             now = time.monotonic()
-            failing_since = now if failing_since is None else failing_since
-            if self.answered or now - failing_since > self.patience:
-                raise ModelError(f"Codex failed {'part-way through a turn' if self.answered else 'for too long'}: {trouble}")
-            # Nothing of the turn has happened yet, so it can begin again.
+            self.failing = now if self.failing is None else self.failing
+            if now - self.failing > self.patience:
+                raise ModelError(f"Codex failed for too long: {trouble}")
+            self.rest()
+            if self.answered:
+                # The turn's orders so far have been carried out, so it can't begin again.
+                self.log(f"Codex: {trouble}; the turn ends there")
+                self.cut = True
+                return None
             self.log(f"Codex: {trouble}; trying again in {round(delay)} s")
             self.sleep(delay)
             delay = min(60.0, delay * 2)
-            self.rest()
+
+    def trouble(self, message):
+        """What went wrong with a session that has ended, or that was stopped
+        since it had gone quiet, or None if nothing did."""
+        failures, trouble = message.get("failures") or [], None
+        if message["is"] == "quiet":
+            trouble = f"no reply came in {round(self.timeout)} seconds, the last event being {message.get('last')}"
+            if failures:
+                trouble += f", and Codex had said: {failures[-1]}"
+        elif message.get("last") == "turn.completed":
+            pass    # it came to its end, whatever Codex had to ask for again on the way
+        elif failures:
+            trouble = str(failures[-1])
+        elif message.get("code"):
+            trouble = f"Codex ended with code {message['code']}: {str(message.get('stderr') or '').strip()[-600:]}"
+        return scrubbed(trouble) if trouble else None
 
     def take(self, message):
         """Reads what a message says of the session so far, and returns the
@@ -299,16 +337,17 @@ class Codex:
         self.say({"do": "results", "results": results})
 
     def rest(self):
-        """Ends the turn's session, if there is one: the turn is over."""
+        """Ends the turn's session, if there is one, and returns what the
+        seat says it came to."""
         if not self.running:
-            return
+            return {}
         self.running = False
         self.say({"do": "stop"})
         while True:
             message = self.hear(60)
             if message.get("is") == "stopped":
                 self.take(message)
-                return
+                return message
 
     def record(self):
         """What the game's record keeps of the model's side of it."""

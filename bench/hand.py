@@ -515,8 +515,10 @@ class Hand(bb.Bot):
         lines.append("Your notes from last turn:")
         lines.append(notes.strip() or "(none)")
         if cut_short:
-            lines.append("(Your last turn ended when its budget ran out, before you called end_turn, so these notes "
-                         "are from the turn before.)")
+            how = ("was cut off by a failure that wasn't yours" if cut_short == "unanswered"
+                   else "ended when its budget ran out")
+            lines.append(f"(Your last turn {how}, before you called end_turn, so these notes are from the turn "
+                         "before.)")
         if last_orders:
             lines += ["", "Your orders last turn:"]
             lines += [f"  {text} -> {result}" for text, result in last_orders]

@@ -149,6 +149,10 @@ class Player:
         try:
             while ended is None:
                 reply = self.model.ask(limits["tokens"] - spent)
+                if reply is None:
+                    ended = "unanswered"    # none is coming: the orders given so far stand
+                    break
+                started += reply.lost       # a turn that had to begin again has its whole time from there
                 replies += 1
                 spent += reply.usage.output
                 used += reply.usage
@@ -208,7 +212,7 @@ class Player:
         if notes is not None:
             self.notes, self.cut_short = notes, False
         else:
-            self.cut_short = True
+            self.cut_short = ended
         self.last_orders = hand.given[-LAST_ORDERS:]
         hand.end_turn()
 

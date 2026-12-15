@@ -58,8 +58,8 @@ ENDINGS = ("elimination", "cities", "army", "draw")
 # How a turn ended, other than by the player ending it, as it's printed. The
 # first four are a turn's budget running out.
 ENDED = {"replies": "out of replies", "tokens": "out of tokens", "time": "out of time",
-         "silent": "it called no tool", "won": "the game was won", "over": "the game ended",
-         "stopped": "the player stopped"}
+         "silent": "it called no tool", "unanswered": "no more replies came", "won": "the game was won",
+         "over": "the game ended", "stopped": "the player stopped"}
 SHORT = ("replies", "tokens", "time", "silent")
 
 
@@ -248,8 +248,12 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
         directory = PLAYS / f"{play_id}-{again}"
     play_id = directory.name
     directory.mkdir(parents=True)
+    # Codex asks again by itself for a reply that stops part-way, once it has heard nothing of it for
+    # 5 minutes, but it goes on waiting for one that never begins. Neither can be told from a long
+    # reply. So a reply has as long there as a whole turn may take, which lets Codex see to the first.
+    timeout = max(TIMEOUT, limits["seconds"]) if room else TIMEOUT
     settings = {"id": play_id, "model": setup.model, "provider": setup.provider, "effort": setup.effort,
-                "limits": limits, "directory": directory.as_posix(), "timeout": TIMEOUT, "patience": PATIENCE,
+                "limits": limits, "directory": directory.as_posix(), "timeout": timeout, "patience": PATIENCE,
                 "prices": setup.prices, "max_cost": max_cost}
     if room:
         settings["container"] = room.container
@@ -270,8 +274,10 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
         players.reverse()
     # The seat's time is a backstop, longer than a turn can take: the
     # player's own limit on a turn, then one more reply, which waits out a
-    # failing API for PATIENCE between a first try and a last.
-    seat_seconds = limits["seconds"] + 2 * TIMEOUT + PATIENCE + 180
+    # failing API for PATIENCE between a first try and a last. Through Codex
+    # it is the turn's first reply that is waited out so, and the player's
+    # limit begins with the last try, which comes to the same.
+    seat_seconds = limits["seconds"] + 2 * timeout + PATIENCE + 180
     command = [str(setup.binary), "play", "--p1", players[0][0], "--p2", players[1][0],
                "--name1", players[0][1], "--name2", players[1][1],
                "--map", f"seed:{seed}", "--config", track["check_config"],
@@ -529,6 +535,9 @@ def describe(record):
         lines.append(f"  {some(totals['turns'], 'turn')}, {some(totals['replies'], 'reply', 'replies')}, "
                      f"{some(totals['orders'], 'order')} with {totals['refused']:,} refused; "
                      f"{some(short, 'turn')} ran out of budget.")
+        if ended.get("unanswered"):
+            lines.append(f"  {some(ended['unanswered'], 'turn')} ended early, with the orders given so far, because "
+                         "Codex failed or went quiet.")
         usage = totals.get("usage") or {}
         if usage.get("input") or usage.get("output"):
             price = f"; about ${record['cost']['dollars']:.2f}" if record.get("cost") else ""

@@ -15,18 +15,20 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
-from bench import codex, play, rated, seat
+from bench import codex, play, rated, seat, tracks
 from bench.codex import Codex
 from bench.models import ModelError, Usage, make
-from bench.player import Journal, Player
+from bench.player import LIMITS, Journal, Player
 from bench.sandbox import ROOT, BenchmarkError, Docker
-from bench.test_play import INIT, TURN_1, Model, Referee, arguments, end, give, no_containers, say
+from bench.test_play import INIT, TURN_1, TURN_2, Model, Referee, arguments, end, give, no_containers, say
 
 TOOLS = [{"name": name, "description": f"The {name} tool.",
           "parameters": {"type": "object", "properties": {}, "additionalProperties": True}}
@@ -75,6 +77,10 @@ thread = uuid.uuid4().hex
 say({"type": "thread.started", "thread_id": thread})
 if plan.get("fail"):
     fail(plan["fail"])
+if plan.get("quiet"):
+    if isinstance(plan["quiet"], str):
+        say({"type": "error", "message": plan["quiet"]})
+    time.sleep(600)
 rollout = Path(os.environ["CODEX_HOME"]) / "sessions" / "2026" / "12" / "15" / f"rollout-2026-12-15T00-00-00-{thread}.jsonl"
 rollout.parent.mkdir(parents=True, exist_ok=True)
 
@@ -103,8 +109,12 @@ plans.with_suffix(".tools").write_text(json.dumps(answer()["result"]["tools"]))
 total = {"input_tokens": 0, "cached_input_tokens": 0, "cache_write_input_tokens": 0, "output_tokens": 0,
          "reasoning_output_tokens": 0}
 for index, response in enumerate(plan["responses"]):
+    if response.get("again"):
+        say({"type": "error", "message": response["again"]})
     if response.get("fail"):
         fail(response["fail"])
+    if response.get("quiet"):
+        time.sleep(600)
     calls = response.get("calls") or []
     ids = [f"call_{index}_{i}" for i in range(len(calls))]
     for name in response.get("other") or []:
@@ -189,6 +199,13 @@ class ThroughTheSeat(unittest.TestCase):
         self.addCleanup(model.close)
         model.begin("The briefing.", TOOLS)
         return model
+
+    def pid(self, session):
+        """The process of one of the model's sessions, once it is up."""
+        path, until = self.plans.with_suffix(f".pid{session}"), time.monotonic() + 60
+        while not (path.exists() and path.read_text()) and time.monotonic() < until:
+            time.sleep(0.02)
+        return int(path.read_text())
 
     def told(self, session=0):
         """What the model was told its calls came to, a response a line."""
@@ -286,6 +303,11 @@ class ThroughTheSeat(unittest.TestCase):
         model.turn("Round 1.")
         reply = model.ask(32000)
         self.assertEqual((reply.calls, reply.complete, reply.text, reply.usage.output), ([], True, "I pass.", 50))
+        # Codex may have had to ask for it again: that isn't a failure of the turn's.
+        model = self.model({"responses": [{"again": "Reconnecting... 1/5", "text": "I pass.", "usage": USED}]})
+        model.turn("Round 1.")
+        self.assertEqual(model.ask(32000).text, "I pass.")
+        self.assertEqual((self.logged, model.record()["sessions"]), ([], 1))
 
     def test_arguments_that_cant_be_read(self):
         model = self.model({"responses": [{"calls": [["orders", "not an object"]], "usage": USED}]})
@@ -351,12 +373,119 @@ class ThroughTheSeat(unittest.TestCase):
             model.ask(32000)
         self.assertEqual(self.logged, [])
 
-    def test_a_failure_part_way_through_a_turn_stops_the_game(self):
-        model = self.model({"responses": [{"calls": [["look", {}]], "usage": USED}, {"fail": "the stream broke"}]})
+    def test_a_turn_that_goes_quiet_begins_again(self):
+        model = self.model({"quiet": "Reconnecting... 1/5 for someone@example.com"},
+                           {"responses": [{"calls": [["look", {}]], "usage": USED}]})
+        start = model.start
+
+        def up():
+            start()
+            self.pid(model.sessions - 1)    # its time is counted from when it is up, however busy the machine is
+
+        # The session that goes quiet has a second, and the one after it all it needs.
+        model.start, model.timeout, model.sleep = up, 1, lambda seconds: setattr(model, "timeout", 20)
+        model.turn("Round 1.")
+        started = time.monotonic()
+        reply = model.ask(32000)
+        took = time.monotonic() - started
+        self.assertEqual(([call.name for call in reply.calls], reply.usage), (["look"], Usage(1000, 100, 0, 50, 30)))
+        self.assertEqual(self.logged, ["Codex: no reply came in 1 seconds, the last event being error, and Codex had "
+                                       "said: Reconnecting... 1/5 for [address]; trying again in 2 s"])
+        # The same turn, in a session of its own, and the quiet one is gone.
+        self.assertEqual([self.plans.with_suffix(f".prompt{n}").read_text() for n in (0, 1)], ["Round 1."] * 2)
+        self.assertEqual((model.record()["sessions"], alive(self.pid(0)), alive(self.pid(1))), (2, False, True))
+        # What it lost is told apart from what the reply took.
+        self.assertTrue(1 <= reply.lost < 15, reply.lost)
+        self.assertAlmostEqual(reply.lost + reply.seconds, took, delta=0.5)
+        model.tell([(reply.calls[0].id, "plains")])
+        self.assertEqual(model.ask(32000).lost, 0)      # and only once
+
+    def test_a_turn_that_goes_quiet_part_way_ends_there(self):
+        model = self.model({"responses": [{"calls": [["look", {}]], "usage": USED}, {"quiet": True}]},
+                           {"responses": [{"calls": [["end_turn", {}]], "usage": MORE}]})
         model.turn("Round 1.")
         first = model.ask(32000)
         model.tell([(first.calls[0].id, "plains")])
-        with self.assertRaisesRegex(ModelError, "Codex failed part-way through a turn: the stream broke"):
+        model.timeout = 1
+        self.assertIsNone(model.ask(31950))
+        self.assertEqual((model.record()["sessions"], alive(self.pid(0))), (1, False))
+        self.assertEqual(self.logged, ["Codex: no reply came in 1 seconds, the last event being thread.started; "
+                                       "the turn ends there"])
+        # The next turn is a new session, as ever.
+        model.timeout = 20
+        model.rest()
+        model.turn("Round 2.")
+        reply = model.ask(32000)
+        self.assertEqual(([call.name for call in reply.calls], reply.usage), (["end_turn"], Usage(1100, 1000, 0, 40, 10)))
+        self.assertEqual(self.plans.with_suffix(".prompt1").read_text(), "Round 2.")
+
+    def test_a_failure_part_way_through_a_turn_ends_the_turn(self):
+        model = self.model({"responses": [{"calls": [["look", {}]], "usage": USED}, {"fail": "the stream broke"}]},
+                           {"responses": [{"calls": [["look", {}]], "usage": USED},
+                                          {"fail": "You've hit your usage limit."}]})
+        for failure in ("the stream broke", None):
+            model.turn("A round.")
+            first = model.ask(32000)
+            model.tell([(first.calls[0].id, "plains")])
+            if failure:
+                self.assertIsNone(model.ask(31950))
+        self.assertEqual(self.logged, ["Codex: the stream broke; the turn ends there"])
+        # One that no later turn would be without ends the game.
+        with self.assertRaisesRegex(ModelError, "Codex can't play on this sign-in: You've hit your usage limit"):
+            model.ask(31950)
+
+    def test_trouble_that_goes_on_from_turn_to_turn_ends_the_game(self):
+        cut = {"responses": [{"calls": [["look", {}]], "usage": USED}, {"fail": "the stream broke"}]}
+        whole = {"responses": [{"calls": [["end_turn", {}]], "usage": USED}]}
+        model, clock = self.model(cut, whole, cut, cut, cut), [0]
+        self.assertEqual(model.patience, 20)
+
+        def turn(at):
+            """Plays the turn that comes at a time, and returns whether trouble ended it."""
+            clock[0] = at
+            model.turn("A round.")
+            reply = model.ask(32000)
+            if reply.calls[0].name == "end_turn":
+                return False
+            model.tell([(reply.calls[0].id, "plains")])
+            return model.ask(31950) is None
+
+        with mock.patch("bench.codex.time.monotonic", lambda: clock[0]):
+            # A turn that goes by whole ends the trouble before it, so the third turn's is new.
+            self.assertEqual([turn(0), turn(15), turn(30), turn(50)], [True, False, True, True])
+            with self.assertRaisesRegex(ModelError, "Codex failed for too long: the stream broke"):
+                turn(51)
+
+    def test_a_session_that_ends_as_it_is_stopped_isnt_heard_of_later(self):
+        self.plans.write_text(json.dumps([{"responses": [{"text": "I pass.", "usage": USED}]}]), encoding="utf-8")
+        heard, ending, naps = queue.Queue(), threading.Event(), iter((2, 0))
+        one = seat.Seat(self.seat, heard.put, home=self.directory / "home",
+                        codex=[sys.executable, str(self.directory / "fake.py")], cwd=str(self.directory))
+        self.addCleanup(one.server.close)
+        one.begin("The briefing.", TOOLS)
+        closing = one.closing
+
+        def slowly(session):
+            nap = next(naps)
+            ending.set()
+            time.sleep(nap)
+            return closing(session)
+
+        with mock.patch.object(one, "closing", slowly):
+            one.turn("Round 1.")
+            self.assertTrue(ending.wait(60))    # it has ended by itself, and is about to say so
+            self.assertEqual(one.stop()["text"], "I pass.")
+            # It has said so by now. Later, it would be taken for the end of the session after it.
+            before = heard.qsize()
+            time.sleep(2.5)
+        self.assertEqual((before, heard.qsize(), heard.get()["is"]), (1, 1, "ended"))
+
+    def test_a_seat_that_doesnt_answer(self):
+        model = self.model({"quiet": True})
+        model.turn("Round 1.")
+        model.start()
+        with mock.patch.object(model.heard, "get", side_effect=queue.Empty), \
+                self.assertRaisesRegex(ModelError, "^the seat for Codex gave no answer in 60 seconds$"):
             model.ask(32000)
 
     def test_a_seat_that_isnt_there(self):
@@ -419,6 +548,34 @@ class ThePlayer(unittest.TestCase):
         # The game's record says what stopped it, and not what stopping did.
         self.assertEqual(player.stopped, "the model used exec, which isn't one of the game's tools")
         self.assertEqual(summary["stopped"], player.stopped)
+
+    def test_a_turn_that_gets_no_more_replies_ends_and_its_orders_stand(self):
+        model = Going(say(give("move 1 to 2,1")), None, say(end("on")))
+        referee = Referee(INIT, TURN_1).answer("OK 2 1 2").then(TURN_2).then("GAMEOVER 0 draw")
+        player, summary = self.play(referee, model)
+        self.assertEqual(referee.sent, ["READY", "M 1 4", "END 1", "END 2"])
+        self.assertEqual(model.did, ["turn", "ask", "ask", "rest", "turn", "ask", "rest", "close"])
+        self.assertIsNone(player.stopped)
+        self.assertEqual((summary["totals"]["ended"], summary["totals"]["replies"]), ({"unanswered": 1, "player": 1}, 2))
+        # The model isn't told that its budget ran out.
+        self.assertIn("Your notes from last turn:\n(none)\n(Your last turn was cut off by a failure that wasn't yours, "
+                      "before you called end_turn, so these notes are from the turn before.)\n\nYour orders last turn:\n"
+                      "  move 1 to 2,1 -> moved to (2,1); 2 MP left\n", model.reports[1])
+
+    def test_a_turn_that_began_again_has_its_whole_time(self):
+        clock = [0.0]
+
+        class Slow(Going):
+            def ask(self, max_tokens):
+                reply = super().ask(max_tokens)
+                clock[0] += reply.lost + reply.seconds
+                return reply
+
+        first, second = say(give("move 1 to 2,1")), say(end())
+        first.lost, first.seconds, second.seconds = 1300.0, 590.0, 40.0
+        with mock.patch("bench.player.time.monotonic", lambda: clock[0]):
+            _, summary = self.play(Referee(INIT, TURN_1).answer("OK 2 1 2").then("GAMEOVER 0 draw"), Slow(first, second))
+        self.assertEqual((summary["totals"]["ended"], summary["totals"]["seconds"]), ({"player": 1}, 630.0))
 
     def test_a_model_with_no_session_to_end(self):
         model = Model(say(end()))
@@ -788,6 +945,21 @@ class TheCommand(unittest.TestCase):
                 "Codex 0.177.4 plays gpt-6-luna on the sign-in in /home/someone/.codex/auth.json, not on an API key. "
                 "Tried on a stand-in for the model, it offers the game's tools and none to run code with."])
 
+    def test_how_long_a_reply_is_waited_for(self):
+        room = SimpleNamespace(container="bb-1-agent", about={"version": "0.177.4", "image": "sha256:1", "offered": []})
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(play, "PLAYS", Path(tmp)):
+            # Through Codex, as long as a whole turn may take, and never less than from the API. The seat's own
+            # time is longer than any turn can come to.
+            for seconds, where, reply, whole in ((600, room, 600, 2880), (60, room, 300, 1740), (600, None, 300, 2280)):
+                setup = play.Setup(tracks.load("islets"), "gpt-6-luna", "codex" if where else "openai", "high",
+                                   {**LIMITS, "seconds": seconds}, None, Path("bitbath"), {"naval": "a-bot"}, None)
+                game = play.begin(setup, "naval", 1, 2, room=where)
+                settings = json.loads((game.directory / "settings.json").read_text(encoding="utf-8"))
+                self.assertEqual((settings["timeout"], settings["patience"], settings.get("container")),
+                                 (reply, 900, where and "bb-1-agent"))
+                self.assertEqual(game.command[game.command.index("--time2") + 1], str(whole))
+                self.assertGreaterEqual(whole, seconds + 2 * reply + 900)
+
     def test_a_room_is_opened_and_closed_as_it_is_entered_and_left(self):
         room = codex.Room("islets", "gpt-6-luna", "high")
         room.close()        # one that was never opened has nothing to remove
@@ -830,6 +1002,15 @@ class TheCommand(unittest.TestCase):
         self.assertEqual(play.describe(record).splitlines()[-1],
                          "  The model also called tools of Codex's own, which reach nothing: list_mcp_resources 3 times, "
                          "read_mcp_resource 1 time.")
+        # A turn that trouble with Codex ended isn't one that ran out of its budget.
+        cut = {**record, "totals": {**record["totals"], "ended": {"player": 53, "tokens": 1, "unanswered": 1}}}
+        self.assertEqual(play.describe(cut).splitlines()[1:3], [
+            "  55 turns, 271 replies, 467 orders with 124 refused; 1 turn ran out of budget.",
+            "  1 turn ended early, with the orders given so far, because Codex failed or went quiet."])
+        turn = {"round": 7, "ended": "unanswered", "replies": 1, "orders": [], "refused": 0, "usage": {"output": 50},
+                "seconds": 612.3, "notes": None}
+        self.assertEqual(play.turn_lines(turn, False),
+                         ["  round   7: 1 reply, 0 orders, 0 refused, 50 tokens out, 612 s  (no more replies came)"])
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(play, "PLAYS", Path(tmp)), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             for name, game in (("a", record), ("b", {**record, "provider": "openai"}), ("c", {**record, "provider": "scripted"})):

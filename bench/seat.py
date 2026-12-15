@@ -107,6 +107,7 @@ class Session:
         self.told = set()       # the calls of the replies the player has been sent
         self.text = ""          # the model's last message
         self.failures, self.warnings, self.items = [], [], []
+        self.last = None        # the kind of the last event it reported
         self.over = False       # stopped from outside
 
 
@@ -171,6 +172,7 @@ class Seat:
             if not isinstance(event, dict):
                 continue
             kind, item = event.get("type"), event.get("item")
+            session.last = kind
             if kind == "thread.started":
                 with self.lock:
                     session.thread = event.get("thread_id")
@@ -197,7 +199,9 @@ class Seat:
             if session.over:
                 return
             self.lock.notify_all()
-        self.send({"is": "ended", "code": code, **self.closing(session)})
+            # Sent before the lock is let go: after it, the session can be stopped and another
+            # begun, whose end this would be taken for.
+            self.send({"is": "ended", "code": code, **self.closing(session)})
 
     def closing(self, session):
         found, limits = self.record(session)
@@ -208,7 +212,8 @@ class Seat:
             stderr = ""
         return {"text": session.text, "replies": len(found), "total": found[-1]["total"] if found else {},
                 "other": [name for response in found for name in response["other"]], "items": session.items,
-                "failures": session.failures, "warnings": session.warnings, "stderr": stderr, "limits": limits}
+                "failures": session.failures, "warnings": session.warnings, "stderr": stderr, "last": session.last,
+                "limits": limits}
 
     def accept(self):
         while True:

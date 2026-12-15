@@ -65,6 +65,7 @@ class Reply:
     complete: bool = True     # False: it was cut off at the token limit
     seconds: float = 0.0
     text: str = ""
+    lost: float = 0.0         # seconds before those, if the turn had to begin again
 
 
 def cost(usage, prices):
