@@ -99,6 +99,8 @@ class Player:
             "result": {"winner": hand.over[0], "reason": hand.over[1]} if hand.over else None,
             "stopped": self.stopped,
             "totals": {**self.totals, "sent": hand.sent, "usage": asdict(self.usage)},
+            # What a model reached through a program of its own, as Codex is, has to say of it.
+            **({"through": self.model.record()} if hasattr(self.model, "record") else {}),
         }
 
     def play(self):
@@ -133,6 +135,8 @@ class Player:
             self.journal.log(traceback.format_exc())
         finally:
             self.journal.summary(self.summary())
+            if hasattr(self.model, "close"):
+                self.model.close()
 
     def turn(self):
         hand, limits = self.hand, self.limits
@@ -197,6 +201,10 @@ class Player:
             self.journal.summary(self.summary())
             print(f"round {hand.state.round}: {replies} replies, {len(hand.given)} orders, "
                   f"{hand.refused - refused} refused, {used.output} tokens out; ended: {how}", file=sys.stderr)
+        if hasattr(self.model, "rest"):
+            # A model that goes on by itself is told the turn is over. A turn that
+            # something cut short ends the game, and the model is closed there.
+            self.model.rest()
         if notes is not None:
             self.notes, self.cut_short = notes, False
         else:

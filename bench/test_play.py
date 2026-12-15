@@ -1364,9 +1364,9 @@ class TheCommand(unittest.TestCase):
             with contextlib.redirect_stdout(out):
                 play.listing()
         rows = [line.split() for line in out.getvalue().splitlines()[2:]]
-        self.assertEqual(rows[0][:13], ["a", "gpt-6-luna", "medium", "naval", "1", "1", "lost", "by", "cities", "300",
-                                        "840", "37", "900,000"])
-        self.assertEqual((rows[0][-1], rows[1][6], rows[2][6]), ("$0.54", "void", "unfinished"))
+        self.assertEqual(rows[0][:14], ["a", "gpt-6-luna", "medium", "key", "naval", "1", "1", "lost", "by", "cities",
+                                        "300", "840", "37", "900,000"])
+        self.assertEqual((rows[0][-1], rows[1][7], rows[2][7]), ("$0.54", "void", "unfinished"))
 
     def test_what_it_refuses_to_start(self):
         for given, said in ((("--against", "naval"), "play needs --model and --against"),

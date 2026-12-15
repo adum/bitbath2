@@ -1,0 +1,598 @@
+"""Tests for a model playing by hand through Codex on an account's sign-in:
+Codex's settings and the model's turns (codex.py), and the seat that runs
+Codex in the container (seat.py). No Codex is needed and no container: a
+script here stands in for Codex, and the seat runs as it does in a game.
+
+    python -m unittest bench.test_codex
+"""
+
+import contextlib
+import io
+import json
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from bench import codex, play, seat
+from bench.codex import Codex
+from bench.models import ModelError, Usage, make
+from bench.player import Journal, Player
+from bench.sandbox import ROOT, BenchmarkError, Docker
+from bench.test_play import INIT, TURN_1, Model, Referee, arguments, end, give, say
+
+TOOLS = [{"name": name, "description": f"The {name} tool.",
+          "parameters": {"type": "object", "properties": {}, "additionalProperties": True}}
+         for name in ("look", "orders", "end_turn")]
+
+# Stands in for the Codex program. It does what Codex does with a turn, as
+# far as the seat can tell: names its session, starts the MCP server, keeps
+# a record of the session with each response's calls and tokens, passes a
+# response's first call on before the response is counted, and reports its
+# events. What the model "says" is a plan, one for each session in turn.
+FAKE = r'''
+import json, os, subprocess, sys, time, uuid
+from pathlib import Path
+
+assert sys.argv[1] == "exec" and sys.argv[-1] == "-", sys.argv
+prompt = sys.stdin.read()
+plans = Path(os.environ["FAKE_PLANS"])
+count = plans.with_suffix(".count")
+number = int(count.read_text()) if count.exists() else 0
+count.write_text(str(number + 1))
+every = json.loads(plans.read_text())
+plan = every[min(number, len(every) - 1)]
+plans.with_suffix(f".prompt{number}").write_text(prompt)
+plans.with_suffix(f".pid{number}").write_text(str(os.getpid()))
+
+def say(event):
+    print(json.dumps(event), flush=True)
+
+def fail(message):
+    say({"type": "error", "message": message})
+    say({"type": "turn.failed", "error": {"message": message}})
+    sys.exit(1)
+
+thread = uuid.uuid4().hex
+say({"type": "thread.started", "thread_id": thread})
+if plan.get("fail"):
+    fail(plan["fail"])
+rollout = Path(os.environ["CODEX_HOME"]) / "sessions" / "2026" / "12" / "15" / f"rollout-2026-12-15T00-00-00-{thread}.jsonl"
+rollout.parent.mkdir(parents=True, exist_ok=True)
+
+def record(kind, payload):
+    with open(rollout, "a") as f:
+        f.write(json.dumps({"type": kind, "payload": payload}) + "\n")
+
+server = subprocess.Popen(json.loads(os.environ["FAKE_MCP"]), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+sent = 0
+
+def ask(method, params=None):
+    global sent
+    sent += 1
+    server.stdin.write(json.dumps({"jsonrpc": "2.0", "id": sent, "method": method, "params": params or {}}) + "\n")
+    server.stdin.flush()
+
+def answer():
+    return json.loads(server.stdout.readline())
+
+ask("server/discover")
+assert "error" in answer()
+ask("initialize", {"protocolVersion": "2025-06-18"})
+answer()
+ask("tools/list")
+plans.with_suffix(".tools").write_text(json.dumps(answer()["result"]["tools"]))
+total = {"input_tokens": 0, "cached_input_tokens": 0, "cache_write_input_tokens": 0, "output_tokens": 0,
+         "reasoning_output_tokens": 0}
+for index, response in enumerate(plan["responses"]):
+    if response.get("fail"):
+        fail(response["fail"])
+    calls = response.get("calls") or []
+    ids = [f"call_{index}_{i}" for i in range(len(calls))]
+    for name in response.get("other") or []:
+        record("response_item", {"type": "function_call", "name": name, "arguments": "{}", "call_id": "other"})
+    for call_id, (name, given) in zip(ids, calls):
+        record("response_item", {"type": "function_call", "name": name, "namespace": "mcp__game",
+                                 "arguments": json.dumps(given), "call_id": call_id})
+    if response.get("text"):
+        record("response_item", {"type": "message", "role": "assistant",
+                                 "content": [{"type": "output_text", "text": response["text"]}]})
+    if calls:
+        ask("tools/call", {"name": calls[0][0], "arguments": calls[0][1], "_meta": {"callId": ids[0]}})
+        time.sleep(0.3)
+    for key, value in (response.get("usage") or {}).items():
+        total[key] += value
+    record("event_msg", {"type": "token_count", "rate_limits": {
+        "primary": {"used_percent": 20.0 + index, "window_minutes": 10080, "resets_at": 7},
+        "secondary": None, "credits": {"balance": "9"}, "plan_type": "pro"}})
+    record("token_usage_record", {"usage": response.get("usage"), "thread_token_usage": dict(total)})
+    for item in response.get("items") or []:
+        say({"type": "item.completed", "item": {"id": "i", "type": item}})
+    if not calls:
+        say({"type": "item.completed", "item": {"id": "m", "type": "agent_message", "text": response.get("text") or ""}})
+        break
+    results = [answer()["result"]]
+    for call_id, (name, given) in list(zip(ids, calls))[1:]:
+        ask("tools/call", {"name": name, "arguments": given, "_meta": {"callId": call_id}})
+        results.append(answer()["result"])
+    with open(plans.with_suffix(f".results{number}"), "a") as f:
+        f.write(json.dumps([result["content"][0]["text"] for result in results]) + "\n")
+say({"type": "turn.completed", "usage": total})
+'''
+
+USED = {"input_tokens": 1000, "cached_input_tokens": 100, "output_tokens": 50, "reasoning_output_tokens": 30}
+MORE = {"input_tokens": 1100, "cached_input_tokens": 1000, "output_tokens": 40, "reasoning_output_tokens": 10}
+
+
+def alive(pid):
+    if os.name == "nt":
+        listed = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
+        return str(pid) in listed
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+class ThroughTheSeat(unittest.TestCase):
+    """The model as the player uses it, with the seat running for real and a
+    script in Codex's place."""
+
+    def setUp(self):
+        self.directory = Path(tempfile.mkdtemp())
+        self.addCleanup(self.clear)
+        (self.directory / "fake.py").write_text(FAKE, encoding="utf-8")
+        for name in ("home", "seat"):
+            (self.directory / name).mkdir()
+        self.plans, self.seat = self.directory / "plans.json", self.directory / "seat"
+        script = str(ROOT / "bench" / "seat.py")
+        environment = mock.patch.dict(os.environ, {
+            "BITBATH_CODEX": json.dumps([sys.executable, str(self.directory / "fake.py")]),
+            "BITBATH_CODEX_CWD": str(self.directory), "CODEX_HOME": str(self.directory / "home"),
+            "FAKE_PLANS": str(self.plans), "FAKE_MCP": json.dumps([sys.executable, script, "mcp", str(self.seat)])})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.command, self.logged = [sys.executable, script, "serve", str(self.seat)], []
+
+    def clear(self):
+        # A stopped session's last program can hold a file a moment longer.
+        for _ in range(50):
+            shutil.rmtree(self.directory, ignore_errors=True)
+            if not self.directory.exists():
+                break
+            time.sleep(0.1)
+
+    def model(self, *plans):
+        self.plans.write_text(json.dumps(plans), encoding="utf-8")
+        # With little time to wait, so that a model that never answers fails its test soon.
+        model = Codex("gpt-test", self.command, effort="medium", log=self.logged.append, sleep=lambda seconds: None,
+                      errors=self.directory / "seat.log", timeout=20, patience=20)
+        self.addCleanup(model.close)
+        model.begin("The briefing.", TOOLS)
+        return model
+
+    def told(self, session=0):
+        """What the model was told its calls came to, a response a line."""
+        path = self.plans.with_suffix(f".results{session}")
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_a_reply_is_all_of_a_responses_calls_with_what_it_used(self):
+        model = self.model({"responses": [
+            {"calls": [["look", {"at": "1,2"}], ["orders", {"orders": ["move 1 to 2,2"]}]], "usage": USED},
+            {"calls": [["end_turn", {"notes": "hold the city"}]], "usage": MORE},
+            {"text": "never said", "usage": USED}]})
+        model.turn("Round 1.")
+        first = model.ask(32000)
+        self.assertEqual([(call.name, call.arguments) for call in first.calls],
+                         [("look", {"at": "1,2"}), ("orders", {"orders": ["move 1 to 2,2"]})])
+        self.assertEqual((first.usage, first.complete), (Usage(1000, 100, 0, 50, 30), True))
+        # Neither call was answered before the player had the whole reply.
+        self.assertEqual(self.told(), [])
+        model.tell([(first.calls[0].id, "a wagon"), (first.calls[1].id, "moved")], "[2 replies left.]")
+        second = model.ask(31950)
+        self.assertEqual([(call.name, call.arguments) for call in second.calls], [("end_turn", {"notes": "hold the city"})])
+        # What the second reply used, not the session's running count.
+        self.assertEqual(second.usage, Usage(1100, 1000, 0, 40, 10))
+        self.assertEqual(self.told(), [["a wagon", "moved\n\n[2 replies left.]"]])
+        model.rest()
+        # The model had the briefing as its instructions, the report as its prompt, and the game's tools.
+        self.assertEqual((self.seat / "briefing.md").read_text(encoding="utf-8"), "The briefing.")
+        self.assertEqual(self.plans.with_suffix(".prompt0").read_text(), "Round 1.")
+        offered = json.loads(self.plans.with_suffix(".tools").read_text())
+        self.assertEqual([(tool["name"], tool["inputSchema"]) for tool in offered],
+                         [(tool["name"], tool["parameters"]) for tool in TOOLS])
+        # The turn over, its last call goes unanswered, and Codex with it.
+        self.assertEqual(len(self.told()), 1)
+        self.assertEqual(model.record()["sessions"], 1)
+
+    def test_the_turns_end_stops_codex(self):
+        model = self.model({"responses": [{"calls": [["end_turn", {"notes": ""}]], "usage": USED},
+                                          {"text": "after", "usage": USED}]})
+        model.turn("Round 1.")
+        model.ask(32000)
+        pid = int(self.plans.with_suffix(".pid0").read_text())
+        self.assertTrue(alive(pid))
+        started = time.monotonic()
+        model.rest()
+        self.assertLess(time.monotonic() - started, 15)
+        # It is stopped, and not left to end by itself, which it would in half a minute.
+        while alive(pid) and time.monotonic() - started < 10:
+            time.sleep(0.1)
+        self.assertFalse(alive(pid))
+        self.assertLess(time.monotonic() - started, 20)
+        # The next turn is a new session, with nothing of the last one's.
+        model.turn("Round 2.")
+        self.assertEqual(model.ask(32000).usage, Usage(1000, 100, 0, 50, 30))
+        self.assertEqual(self.plans.with_suffix(".prompt1").read_text(), "Round 2.")
+        self.assertEqual(model.record()["sessions"], 2)
+
+    def test_a_call_isnt_answered_while_codex_is_being_stopped(self):
+        self.plans.write_text(json.dumps([{"responses": [{"calls": [["end_turn", {}]], "usage": USED},
+                                                         {"text": "after", "usage": USED}]}]), encoding="utf-8")
+        heard = queue.Queue()
+        one = seat.Seat(self.seat, heard.put, home=self.directory / "home",
+                        codex=[sys.executable, str(self.directory / "fake.py")], cwd=str(self.directory))
+        self.addCleanup(one.server.close)
+        one.begin("The briefing.", TOOLS)
+        one.turn("Round 1.")
+        self.assertEqual(heard.get(timeout=60)["is"], "reply")
+        kill = seat.kill
+
+        def slowly(process):
+            time.sleep(2.5)     # long enough for the waiting call to see that the turn is over
+            kill(process)
+
+        with mock.patch.object(seat, "kill", slowly):
+            one.stop()
+        # Told that its call wasn't done, Codex would have asked the model what to do next.
+        self.assertEqual(self.told(), [])
+        self.assertFalse(alive(int(self.plans.with_suffix(".pid0").read_text())))
+
+    def test_a_reply_past_the_turns_tokens_is_cut_off(self):
+        model = self.model({"responses": [{"calls": [["orders", {"orders": ["build 0 infantry"]}]], "usage": USED}]})
+        model.turn("Round 1.")
+        reply = model.ask(49)
+        self.assertEqual((reply.calls, reply.complete, reply.usage.output), ([], False, 50))
+        model.rest()
+        self.assertEqual(self.told(), [])       # and nothing of it was carried out
+
+    def test_a_reply_within_the_turns_tokens_is_whole(self):
+        model = self.model({"responses": [{"calls": [["orders", {}]], "usage": USED}]})
+        model.turn("Round 1.")
+        reply = model.ask(50)
+        self.assertEqual(([call.name for call in reply.calls], reply.complete), (["orders"], True))
+
+    def test_a_last_word_with_no_call(self):
+        model = self.model({"responses": [{"text": "I pass.", "usage": USED}]})
+        model.turn("Round 1.")
+        reply = model.ask(32000)
+        self.assertEqual((reply.calls, reply.complete, reply.text, reply.usage.output), ([], True, "I pass.", 50))
+
+    def test_arguments_that_cant_be_read(self):
+        model = self.model({"responses": [{"calls": [["orders", "not an object"]], "usage": USED}]})
+        model.turn("Round 1.")
+        self.assertIsNone(model.ask(32000).calls[0].arguments)
+
+    def test_a_tool_that_isnt_the_games_stops_the_game(self):
+        for response in ({"other": ["exec"]}, {"items": ["command_execution"]}):
+            with self.subTest(response=response):
+                model = self.model({"responses": [
+                    {"calls": [["look", {}]], "usage": USED}, {**response, "calls": [["look", {}]], "usage": USED}]})
+                model.turn("Round 1.")
+                first = model.ask(32000)
+                model.tell([(first.calls[0].id, "plains")])
+                with self.assertRaisesRegex(ModelError, f"the model used {(response.get('other') or response.get('items'))[0]}, "
+                                                        "which isn't one of the game's tools"):
+                    model.ask(32000)
+                model.close()
+
+    def test_a_tool_of_codexs_own_that_reaches_nothing_is_counted(self):
+        model = self.model({"responses": [{"other": ["list_mcp_resources"], "calls": [["look", {}]], "usage": USED},
+                                          {"calls": [["look", {}]], "usage": USED}]})
+        model.turn("Round 1.")
+        first = model.ask(32000)
+        model.tell([(first.calls[0].id, "plains")])
+        model.ask(32000)
+        self.assertEqual(model.record()["own_tools"], {"list_mcp_resources": 1})
+
+    def test_the_record_keeps_the_plans_windows_and_nothing_else_of_the_account(self):
+        model = self.model({"responses": [{"calls": [["look", {}]], "usage": USED},
+                                          {"calls": [["end_turn", {}]], "usage": USED}]})
+        model.turn("Round 1.")
+        first = model.ask(32000)
+        model.tell([(first.calls[0].id, "plains")])
+        model.ask(32000)
+        model.rest()
+        window = {"used_percent": 20.0, "window_minutes": 10080, "resets_at": 7}
+        self.assertEqual(model.record()["limits"], {"first": {"primary": window},
+                                                    "last": {"primary": {**window, "used_percent": 21.0}}})
+
+    def test_a_failure_before_any_reply_is_tried_again(self):
+        model = self.model({"fail": "stream disconnected before completion: reset"},
+                           {"responses": [{"calls": [["look", {}]], "usage": USED}]})
+        model.turn("Round 1.")
+        self.assertEqual([call.name for call in model.ask(32000).calls], ["look"])
+        self.assertEqual(self.logged, ["Codex: stream disconnected before completion: reset; trying again in 2 s"])
+        self.assertEqual(model.record()["sessions"], 2)
+
+    def test_a_failure_that_lasts_ends_the_game(self):
+        model = self.model({"fail": "stream disconnected before completion: reset"})
+        model.patience = 0
+        model.turn("Round 1.")
+        with mock.patch("bench.codex.time.monotonic", side_effect=iter(range(0, 1000, 5))):
+            with self.assertRaisesRegex(ModelError, "Codex failed for too long: stream disconnected"):
+                model.ask(32000)
+
+    def test_a_sign_in_that_cant_play_stops_at_once(self):
+        model = self.model({"fail": "You've hit your usage limit. Write to someone@example.com about it."})
+        model.patience = 0      # so that a failure it tried again would be given up on soon, and differently
+        model.turn("Round 1.")
+        with self.assertRaisesRegex(ModelError, r"Codex can't play on this sign-in: You've hit your usage limit. "
+                                                r"Write to \[address\] about it"):
+            model.ask(32000)
+        self.assertEqual(self.logged, [])
+
+    def test_a_failure_part_way_through_a_turn_stops_the_game(self):
+        model = self.model({"responses": [{"calls": [["look", {}]], "usage": USED}, {"fail": "the stream broke"}]})
+        model.turn("Round 1.")
+        first = model.ask(32000)
+        model.tell([(first.calls[0].id, "plains")])
+        with self.assertRaisesRegex(ModelError, "Codex failed part-way through a turn: the stream broke"):
+            model.ask(32000)
+
+    def test_a_seat_that_isnt_there(self):
+        model = Codex("gpt-test", [sys.executable, "-c", "raise SystemExit(3)"])
+        with self.assertRaisesRegex(ModelError, "the seat for Codex has gone away"):
+            model.begin("The briefing.", TOOLS)
+
+
+class Going(Model):
+    """A model that goes on by itself once it is answered, as Codex does."""
+
+    def __init__(self, *replies, rested=None):
+        super().__init__(*replies)
+        self.did, self.rested = [], rested
+
+    def turn(self, report):
+        super().turn(report)
+        self.did.append("turn")
+
+    def ask(self, max_tokens):
+        self.did.append("ask")
+        return super().ask(max_tokens)
+
+    def rest(self):
+        self.did.append("rest")
+        if self.rested:
+            raise self.rested
+
+    def record(self):
+        return {"sessions": len(self.reports)}
+
+    def close(self):
+        self.did.append("close")
+
+
+class ThePlayer(unittest.TestCase):
+    """What the player does with a model that has a session to end."""
+
+    def play(self, referee, model):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        player = Player({"id": "test", "model": "stand-in"}, referee.read, referee.write, model=model,
+                        journal=Journal(Path(directory.name)))
+        with contextlib.redirect_stderr(io.StringIO()):
+            player.play()
+        return player, json.loads((Path(directory.name) / "summary.json").read_text(encoding="utf-8"))
+
+    def test_the_model_rests_after_each_turn_and_is_closed_after_the_game(self):
+        model = Going(say(give("move 1 to 2,1")), say(end("go south")))
+        player, summary = self.play(Referee(INIT, TURN_1).answer("OK 2 1 2").then("GAMEOVER 1 cities"), model)
+        self.assertEqual(model.did, ["turn", "ask", "ask", "rest", "close"])
+        self.assertIsNone(player.stopped)
+        self.assertEqual(summary["through"], {"sessions": 1})
+
+    def test_a_model_that_fails_is_closed_and_not_rested(self):
+        model = Going(ModelError("the model used exec, which isn't one of the game's tools"),
+                      rested=ModelError("the seat for Codex has gone away"))
+        player, summary = self.play(Referee(INIT, TURN_1), model)
+        self.assertEqual(model.did, ["turn", "ask", "close"])
+        # The game's record says what stopped it, and not what stopping did.
+        self.assertEqual(player.stopped, "the model used exec, which isn't one of the game's tools")
+        self.assertEqual(summary["stopped"], player.stopped)
+
+    def test_a_model_with_no_session_to_end(self):
+        model = Model(say(end()))
+        player, summary = self.play(Referee(INIT, TURN_1).then("GAMEOVER 1 cities"), model)
+        self.assertIsNone(player.stopped)
+        self.assertNotIn("through", summary)
+
+
+class TheRecord(unittest.TestCase):
+    """Reading Codex's own record of a session."""
+
+    def lines(self, *entries):
+        return [json.dumps({"type": kind, "payload": payload}) for kind, payload in entries]
+
+    def test_responses(self):
+        call = {"type": "function_call", "namespace": "mcp__game", "name": "look", "arguments": '{"at": "1,2"}', "call_id": "a"}
+        found, limits = seat.responses(self.lines(
+            ("response_item", {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Round 1."}]}),
+            ("response_item", {"type": "reasoning", "encrypted_content": "x"}),
+            ("response_item", call),
+            ("response_item", {**call, "name": "orders", "call_id": "b"}),
+            ("token_usage_record", {"usage": {"output_tokens": 5}, "thread_token_usage": {"output_tokens": 5}}),
+            ("response_item", {"type": "function_call_output", "call_id": "a", "output": "plains"}),
+            ("event_msg", {"type": "token_count", "rate_limits": {"primary": {"used_percent": 3}}}),
+            ("response_item", {"type": "function_call", "name": "list_mcp_resources", "arguments": "{}", "call_id": "c"}),
+            ("response_item", {"type": "custom_tool_call", "name": "exec", "input": "1"}),
+            ("response_item", {"type": "local_shell_call", "action": {}}),
+            ("response_item", {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "done"}]}),
+            ("token_usage_record", {"usage": {"output_tokens": 7}, "thread_token_usage": {"output_tokens": 12}}),
+            ("response_item", {**call, "call_id": "d"}),
+        ) + ['{"type": "token_usage_rec'])
+        self.assertEqual(found, [
+            {"calls": [{"id": "a", "name": "look", "arguments": '{"at": "1,2"}'},
+                       {"id": "b", "name": "orders", "arguments": '{"at": "1,2"}'}],
+             "other": [], "text": "", "total": {"output_tokens": 5}},
+            {"calls": [], "other": ["list_mcp_resources", "exec", "local_shell_call"], "text": "done",
+             "total": {"output_tokens": 12}}])
+        self.assertEqual(limits, {"primary": {"used_percent": 3}})
+
+    def test_the_tools_a_request_offers(self):
+        game = {"type": "namespace", "name": "mcp__game", "tools": [{"type": "function", "name": "look"}]}
+        own = {"type": "function", "name": "list_mcp_resources"}
+        self.assertEqual(seat.offered({"tools": [own, game, {"type": "web_search"}]}),
+                         [(None, "list_mcp_resources"), ("mcp__game", "look"), (None, "web_search")])
+        # As Codex sends them for the models it has call tools from code.
+        self.assertEqual(seat.offered({"input": [{"type": "additional_tools", "tools": [
+            {"type": "namespace", "name": "functions", "tools": [own, {"type": "custom", "name": "exec"}]}, game]}]}),
+            [(None, "list_mcp_resources"), (None, "exec"), ("mcp__game", "look")])
+
+
+class TheSettings(unittest.TestCase):
+    def test_codexs_own_tools_are_off(self):
+        text = codex.settings("gpt-6-luna", "high")
+        for line in ('model = "gpt-6-luna"', 'model_reasoning_effort = "high"',
+                     'model_instructions_file = "/home/bench/hand/briefing.md"', 'web_search = "disabled"',
+                     "[agents]\nenabled = false", "[skills.bundled]\nenabled = false",
+                     'args = ["/home/bench/hand/seat.py", "mcp", "/home/bench/hand"]',
+                     *(f"{feature} = false" for feature in codex.OFF)):
+            self.assertIn(line + "\n", text)
+        for feature in ("shell_tool", "unified_exec", "apps", "plugins", "browser_use", "computer_use"):
+            self.assertIn(feature, codex.OFF)
+        self.assertNotIn("standin", text)
+        self.assertNotIn("model_provider", text)
+
+    def test_the_checks_settings_differ_only_in_where_the_model_is(self):
+        game, check = codex.settings("gpt-6-luna", "high"), codex.settings("gpt-6-luna", "high", standin=True)
+        extra = [line for line in check.splitlines() if line not in game.splitlines()]
+        self.assertEqual(extra, ['model_provider = "standin"', "[model_providers.standin]", 'name = "standin"',
+                                 'base_url = "http://127.0.0.1:8399/v1"', 'wire_api = "responses"'])
+        self.assertEqual([line for line in game.splitlines() if line not in check.splitlines()], [])
+
+    def test_no_effort(self):
+        self.assertNotIn("model_reasoning_effort", codex.settings("gpt-6-luna", None))
+
+    def test_a_name_that_could_write_settings_of_its_own(self):
+        for model, effort in (('x"\nshell_tool = true', "high"), ("gpt-6-luna", 'high"\n[features]'), ("", "high")):
+            with self.assertRaisesRegex(ModelError, "isn't a model's name or an effort"):
+                codex.settings(model, effort)
+
+    def test_the_models_entry_loses_codexs_ways_with_tools(self):
+        listed = "a warning\n" + json.dumps({"models": [
+            {"slug": "gpt-6-sol", "tool_mode": "code_mode_only"},
+            {"slug": "gpt-6-luna", "tool_mode": "code_mode_only", "supports_search_tool": True,
+             "apply_patch_tool_type": "freeform", "experimental_supported_tools": ["clock"], "use_responses_lite": True,
+             "context_window": 272000,
+             "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}]}]})
+        catalog, efforts = codex.plain(listed, "gpt-6-luna")
+        self.assertEqual(catalog, {"models": [{
+            "slug": "gpt-6-luna", "tool_mode": None, "supports_search_tool": False, "apply_patch_tool_type": None,
+            "experimental_supported_tools": [], "use_responses_lite": False, "context_window": 272000,
+            "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}]}]})
+        self.assertEqual(efforts, ["low", "medium"])
+
+    def test_a_model_the_sign_in_isnt_offered(self):
+        listed = json.dumps({"models": [{"slug": "gpt-6-sol"}, {"slug": "gpt-6-luna"}]})
+        with self.assertRaisesRegex(ModelError, "the sign-in isn't offered gpt-7 through this Codex. It is offered: "
+                                                "gpt-6-luna, gpt-6-sol"):
+            codex.plain(listed, "gpt-7")
+        with self.assertRaisesRegex(ModelError, r"Codex didn't list the models the sign-in is offered: .*\[address\]"):
+            codex.plain("Not logged in as someone@example.com", "gpt-6-luna")
+
+    def test_the_model_the_settings_name(self):
+        model = make({"provider": "codex", "model": "gpt-6-luna", "effort": "high", "container": "bb-1-agent",
+                      "directory": "plays/x"})
+        self.assertIsInstance(model, Codex)
+        self.assertEqual(model.command, ["docker", "exec", "-i", "bb-1-agent", "python3", "/home/bench/hand/seat.py",
+                                         "serve", "/home/bench/hand"])
+        self.assertEqual((model.model, model.effort), ("gpt-6-luna", "high"))
+
+
+class TheCommand(unittest.TestCase):
+    def refused(self, *given):
+        # Whatever the command does, no game starts here: not on the account, and not on a key.
+        started = AssertionError("a game would have started")
+        with mock.patch.object(play, "one", side_effect=started), mock.patch.object(play, "begin", side_effect=started), \
+                mock.patch("bench.codex.Room.__enter__", side_effect=started), \
+                mock.patch("bench.rated.command", side_effect=started), \
+                mock.patch.object(play, "runner", return_value="bitbath"), \
+                mock.patch.object(play, "provider_key", return_value=None):
+            with self.assertRaises(BenchmarkError) as raised:
+                play.play(arguments(*given))
+        return str(raised.exception)
+
+    def test_what_the_account_cant_be_asked_for(self):
+        self.assertIn("the scripted player has none to reach",
+                      self.refused("--model", "scripted", "--against", "naval", "--account"))
+        for extra in (["--max-cost", "5"], ["--prices", "1,2"]):
+            self.assertIn("a game on the account isn't paid for by the token",
+                          self.refused("--model", "gpt-6-luna", "--against", "naval", "--account", *extra))
+        self.assertIn("rated games aren't played on the account yet",
+                      self.refused("--rated", "--model", "gpt-6-luna", "--account"))
+
+    def test_what_a_game_took_of_the_plan(self):
+        week = {"used_percent": 20.0, "window_minutes": 10080}
+        self.assertEqual(play.plan_use({"first": {"primary": week}, "last": {"primary": {**week, "used_percent": 20.5}}}),
+                         ": the plan's weekly limit went from 20% used to 20.5%")
+        five = {"used_percent": 3, "window_minutes": 300}
+        self.assertEqual(play.plan_use({"first": {"primary": five, "secondary": week},
+                                        "last": {"primary": {**five, "used_percent": 9}, "secondary": week}}),
+                         ": the plan's 5-hour limit went from 3% used to 9%, and the plan's weekly limit went from "
+                         "20% used to 20%")
+        self.assertEqual(play.plan_use(None), "")
+        self.assertEqual(play.plan_use({"first": {}, "last": {}}), "")
+
+    def test_what_is_said_of_a_game_on_the_account(self):
+        week = {"used_percent": 20.0, "window_minutes": 10080}
+        record = {"id": "a", "model": "gpt-6-luna", "provider": "codex", "effort": "high", "opponent": "naval",
+                  "seed": 1, "side": 1, "void": None,
+                  "result": {"winner": 2, "won": False, "drawn": False, "reason": "elimination", "round": 55},
+                  "totals": {"turns": 55, "replies": 271, "orders": 467, "refused": 124, "seconds": 1026.0,
+                             "ended": {"player": 55},
+                             "usage": {"input": 1_791_832, "cached": 1_550_688, "written": 0, "output": 25_896,
+                                       "reasoning": 7_911}},
+                  "codex": {"version": "0.177.4", "image": "sha256:1", "offered": []},
+                  "through": {"sessions": 55, "own_tools": {}, "warnings": [],
+                              "limits": {"first": {"primary": week}, "last": {"primary": {**week, "used_percent": 21.0}}}}}
+        self.assertEqual(play.describe(record).splitlines()[2:], [
+            "  Tokens: 1,791,832 in, 1,550,688 of them from the cache, and 25,896 out, 7,911 of them reasoning.",
+            "  Its turns took 17.1 minutes in all.",
+            "  Played through Codex 0.177.4 on the account's sign-in: the plan's weekly limit went from 20% used to 21%."])
+        record["through"]["own_tools"] = {"read_mcp_resource": 1, "list_mcp_resources": 3}
+        self.assertEqual(play.describe(record).splitlines()[-1],
+                         "  The model also called tools of Codex's own, which reach nothing: list_mcp_resources 3 times, "
+                         "read_mcp_resource 1 time.")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(play, "PLAYS", Path(tmp)), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            for name, game in (("a", record), ("b", {**record, "provider": "openai"}), ("c", {**record, "provider": "scripted"})):
+                Path(tmp, name).mkdir()
+                Path(tmp, name, "play.json").write_text(json.dumps({**game, "id": name}), encoding="utf-8")
+            play.listing()
+        head, *rows = [line.split() for line in out.getvalue().splitlines()]
+        self.assertEqual(head[:5], ["game", "model", "effort", "on", "against"])
+        self.assertEqual([row[:5] for row in rows], [["a", "gpt-6-luna", "high", "account", "naval"],
+                                                     ["b", "gpt-6-luna", "high", "key", "naval"],
+                                                     ["c", "gpt-6-luna", "high", "-", "naval"]])
+        self.assertEqual(rows[0][-1], "-")      # and no cost
+
+    def test_a_room_has_no_kit(self):
+        with mock.patch("bench.sandbox.shutil.which", return_value="docker"):
+            docker = Docker("bitbath-bench:islets")
+        bare, usual = docker.base("x", kit=False), docker.base("x")
+        self.assertIn("/workspace:ro,noexec,nosuid,nodev,size=1m", bare)
+        self.assertFalse([arg for arg in bare if "type=volume" in arg])
+        self.assertIn("type=volume,destination=/workspace", usual)
+        self.assertFalse([arg for arg in usual if arg.startswith("/workspace:")])
+
+
+if __name__ == "__main__":
+    unittest.main()

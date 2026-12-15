@@ -1,6 +1,7 @@
 """The models that can sit in a player's place (`player.py`): one behind
 OpenAI's Responses API, and a scripted stand-in that needs no model, for
-trying the harness out.
+trying the harness out. A third, behind Codex on an account's sign-in, is
+in `codex.py`.
 
 A model is used a turn at a time. `begin` gives it the game's briefing and
 its tools, once. Each turn, `turn` starts it afresh on that turn's report,
@@ -353,4 +354,10 @@ def make(settings, log=None):
         return OpenAI(settings["model"], key, effort=settings.get("effort"),
                       timeout=settings.get("timeout", 300), patience=settings.get("patience", 900),
                       cache_key=settings.get("id"), log=log)
+    if provider == "codex":
+        # No key: Codex signs in with the account, inside the game's container.
+        from .codex import Codex, serving
+        return Codex(settings["model"], serving(settings["container"]), effort=settings.get("effort"),
+                     timeout=settings.get("timeout", 300), patience=settings.get("patience", 900), log=log,
+                     errors=os.path.join(settings["directory"], "seat.log"))
     raise ModelError(f"there's no provider '{provider}'")

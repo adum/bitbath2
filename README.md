@@ -358,6 +358,7 @@ python benchmark.py arena --track islets --guest otter-2
 
 ```bash
 python benchmark.py play --model gpt-6-luna --against naval
+python benchmark.py play --model gpt-6-luna --effort high --against naval --account
 python benchmark.py play --model scripted --against naval --rounds 30
 python benchmark.py play --list
 python benchmark.py play --rated --model gpt-6-luna --effort high --max-cost 10
@@ -365,14 +366,23 @@ python benchmark.py play --standings
 python benchmark.py play --publish
 ```
 
-- **No Docker.** The built runner plays the game on this machine, against one of the track's reference bots from `bots/`. The model writes no code and runs none, and it sees only its own side of the game, so there is nothing to sandbox. `play` refuses a runner that is older than its source. A reference bot that has to be built, as Forager does, is built in `target/hand/` when its source is newer than its program there.
+- **No Docker.** The built runner plays the game on this machine, against one of the track's reference bots from `bots/`. The model writes no code and runs none, and it sees only its own side of the game, so there is nothing to sandbox. `play` refuses a runner that is older than its source. A reference bot that has to be built, as Forager does, is built in `target/hand/` when its source is newer than its program there. Only a game on an account's sign-in needs Docker, for the model's side of it: see below.
 - **What the model is told.** Once, the rules with this game's numbers and the whole map. Each turn, a report: what the enemy did, its cities and units, the enemy units in view, the notes it left itself last turn, the orders it gave then, and what that turn's end captured for it. It remembers nothing else from one turn to the next.
 - **Its tools.** `orders` gives orders in words: `move 3 to 5,2`, `attack 3 17`, `capture 3`, `build 0 infantry`, `load 4`, `unload 4`. A move to a hex more than a turn away goes as far toward it as the unit can. `reach`, `route`, `forecast`, and `look` answer what the Play page shows a person: where a unit can go, how far off a hex is, what an attack would do, and what stands where. They show nothing the player can't see. `end_turn` ends the turn and takes the notes for the next one.
 - **Time.** The model's seat is off the rules' clock, and the opponent keeps it. In the clock's place a turn has a budget: 8 replies, 32,000 tokens of output with the reasoning counted, and 600 seconds. `--turn-replies`, `--turn-tokens`, and `--turn-seconds` change them. When one runs out the turn ends, and the orders given so far stand.
-- **The model.** An OpenAI model over the Responses API, with `OPENAI_API_KEY` from the environment or from `~/.bitbath/keys.env`. Two small requests check that the model answers before a game starts. `--effort` sets its reasoning effort. `--model scripted` plays by a few fixed rules with no model, to try the harness out.
+- **The model.** An OpenAI model over the Responses API, with `OPENAI_API_KEY` from the environment or from `~/.bitbath/keys.env`. Two small requests check that the model answers before a game starts. `--effort` sets its reasoning effort. `--account` reaches the model on a ChatGPT account's plan instead, through Codex: see below. `--model scripted` plays by a few fixed rules with no model, to try the harness out.
 - **Cost.** `play` counts the tokens and prices them from the list in [bench/models.py](bench/models.py), or from `--prices`. `--max-cost` gives a game up once it has cost that much. `--rounds` cuts a game short, which is cheaper, though it is no longer the track's game.
 - **The record.** `plays/<game>/` holds `play.json`, with what was played, the result, the totals, and the cost, beside the replay, the briefing, and every turn and reply in `turns.jsonl` and `calls.jsonl`. `plays/` isn't committed. `play --list` lists the games.
 - **Games that don't count.** A game is void unless it ended by the rules with the player keeping up. It is void if the model's API failed for more than 15 minutes, if the game reached its cost limit, if either side crashed, or if the model's seat ran out of time. `play.json` says why.
+
+`--account` plays the model on a ChatGPT account's plan, where a game is otherwise billed to the key as API use. OpenAI takes an account's sign-in from its Codex client alone, so the model is reached by running Codex:
+
+- **A container for the model.** The game is played on this machine as before, and the model's turns go through a container made from the track's image, so this needs Docker and the image built. The container holds Codex and the sign-in that `codex login` keeps in `~/.codex/auth.json` (`--auth-file` names another file). It holds none of the kit: `/workspace` is empty and read-only. It reaches `api.openai.com`, `chatgpt.com`, and `auth.openai.com` and nothing else, as a Codex run does, and it is removed when the game ends.
+- **Codex without its own tools.** Codex is a coding agent. As it comes, it gives a model a shell, and it has the GPT-6 models call every tool from JavaScript that they write. [bench/codex.py](bench/codex.py) writes it settings that take all of that away, puts the game's briefing in the place of Codex's own instructions, and gives it the game's tools as an MCP server, which is [bench/seat.py](bench/seat.py). The model is then told what it is told over the API, the briefing and each turn's report, and it calls the game's tools itself. Four tools of Codex's own can't be switched off: three that list an MCP server's resources, of which the game's server has none, and one that asks the user a question, with no user there. A game's record counts any use of them. Such a use counts toward a turn's tokens, and not toward its replies.
+- **Checked before every game.** In the container, that Codex with those settings first plays a turn against a stand-in for OpenAI's service. The game starts only if the request Codex sent offers the game's tools and those four alone, and says nothing but the briefing and the prompt. In the game, a model that uses anything else stops it, and the game is void.
+- **A session a turn.** Each turn is a new Codex session, ended with the turn, so the model keeps nothing from one turn to the next but its notes, as over the API. A reply is one response of the model's with all of its calls, and a turn's budget counts the same things. Codex can't cap a reply as it is made, so a reply that takes a turn past its tokens is dropped whole and ends the turn.
+- **What it uses.** Nothing is priced, so `--max-cost` and `--prices` are refused. A game draws on the plan's limits, and its record keeps how much of each the plan showed as used at the game's first reply and at its last.
+- **Not the same player.** A model at an effort needn't play through Codex as it does over the API. Against Naval at medium effort, `gpt-6-luna` reasoned in one reply in five through Codex 0.177.4, about 150 tokens a turn, and had 27% of its orders refused. Over the API it reasoned in every reply, about 4,300 tokens a turn, and had 6% refused. So `--rated` refuses `--account` for now: the table has one name for a model at an effort, and these are two players.
 
 Rated games give a model a rating on the bots' scale:
 
@@ -466,6 +476,7 @@ python kits/python/test_bitbath.py
 python -m unittest bench.test_bench
 python -m unittest bench.test_play
 python -m unittest bench.test_rated
+python -m unittest bench.test_codex
 python tests/test_bot_index.py
 node --test tests/autopilot.test.cjs
 ```

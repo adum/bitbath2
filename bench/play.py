@@ -198,14 +198,19 @@ def ready(args, opponents, limits=None):
     if args.track not in TRACKS:
         raise BenchmarkError(f"a model can play by hand on these tracks so far: {', '.join(TRACKS)}")
     track = tracks.load(args.track)
-    provider = "scripted" if args.model == "scripted" else args.provider
+    if args.account and args.model == "scripted":
+        raise BenchmarkError("--account is for a model: the scripted player has none to reach")
+    if args.account and (args.max_cost is not None or args.prices):
+        raise BenchmarkError("a game on the account isn't paid for by the token, so it has no cost to cap: "
+                             "--max-cost and --prices are for a game on an API key")
+    provider = "scripted" if args.model == "scripted" else "codex" if args.account else args.provider
     limits = dict(limits) if limits else {"replies": args.turn_replies, "tokens": args.turn_tokens,
                                           "seconds": args.turn_seconds, "notes": args.notes}
     if min(limits.values()) < 1 or (args.rounds is not None and args.rounds < 1):
         raise BenchmarkError("a turn's limits, and --rounds, are all at least 1")
     if limits["tokens"] < FLOOR:
         raise BenchmarkError(f"a turn needs at least {FLOOR} tokens: with fewer, the player would never be asked")
-    prices = None if provider == "scripted" else prices_for(args)
+    prices = None if provider in ("scripted", "codex") else prices_for(args)
     if args.max_cost is not None and not prices:
         raise BenchmarkError(f"--max-cost needs prices, and there are none on file for {args.model}: give "
                              "--prices too")
@@ -226,10 +231,11 @@ def ready(args, opponents, limits=None):
     return Setup(track, args.model, provider, effort, limits, prices, binary, others, key)
 
 
-def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, play_id=None, rated=None):
+def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, play_id=None, rated=None, room=None):
     """Begins a game's record in a new directory of PLAYS, and returns the
     game ready for the runner. `name` is what the model's side is called in
-    the replay, and `rated` what makes the game one of a player's rated ones."""
+    the replay, and `rated` what makes the game one of a player's rated ones.
+    `room` is the container that a game through Codex has its Codex in."""
     track, limits, other = setup.track, setup.limits, setup.opponents[against]
     play_id = play_id or (dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S-")
                           + f"{bot_name(setup.model)}-vs-{against}")
@@ -242,6 +248,8 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
     settings = {"id": play_id, "model": setup.model, "provider": setup.provider, "effort": setup.effort,
                 "limits": limits, "directory": directory.as_posix(), "timeout": TIMEOUT, "patience": PATIENCE,
                 "prices": setup.prices, "max_cost": max_cost}
+    if room:
+        settings["container"] = room.container
     write_json(directory / "settings.json", settings)
     record = {"id": play_id, "track": track["name"], "config": track["check_config"], "seed": seed,
               "side": side, "round_limit": rounds, "model": setup.model, "provider": setup.provider,
@@ -249,6 +257,8 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
               "commit": commit(), "started": now()}
     if rated:
         record["rated"] = rated
+    if room:
+        record["codex"] = {key: room.about[key] for key in ("version", "image", "offered")}
     write_json(directory / "play.json", record)
 
     mine = player_command(directory / "settings.json")
@@ -291,6 +301,8 @@ def finish(setup, game, void_as=None):
             void=void_as or void(summary, result, side, record["opponent"]),
             totals=summary.get("totals"),
             runner=result["stats"][side - 1])
+    if summary.get("through"):
+        record["through"] = summary["through"]
     usage = (summary.get("totals") or {}).get("usage")
     if setup.prices and usage:
         record["cost"] = {"dollars": round(cost(usage, setup.prices), 4), "prices": setup.prices}
@@ -301,13 +313,28 @@ def finish(setup, game, void_as=None):
 def play(args):
     if args.list:
         return listing()
+    if args.rated and args.account:
+        raise BenchmarkError("rated games aren't played on the account yet: a player through Codex isn't the same "
+                             "player as the model behind the API, and the table has no way to tell them apart")
     if args.rated or args.standings or args.publish:
         from . import rated
         return rated.command(args)
     if not args.model or not args.against:
         raise BenchmarkError("play needs --model and --against, or --list for the games played so far")
     setup = ready(args, [args.against])
-    game = begin(setup, args.against, args.seed, args.side, args.rounds, args.max_cost)
+    if setup.provider != "codex":
+        return one(args, setup)
+    from .codex import Room
+    print("Setting up Codex in a container of its own, with the account's sign-in.")
+    with Room(args.track, args.model, setup.effort, args.auth_file) as room:
+        print(f"Codex {room.about['version']} plays {args.model} on the sign-in in {room.about['sign_in']}, not on "
+              "an API key. Tried on a stand-in for the model, it offers the game's tools and none to run code with.")
+        return one(args, setup, room)
+
+
+def one(args, setup, room=None):
+    """Plays the one game a command asks for."""
+    game = begin(setup, args.against, args.seed, args.side, args.rounds, args.max_cost, room=room)
     directory, limits = game.directory, setup.limits
     print(f"Play {game.record['id']}: {args.model} by hand against {args.against}, the {args.track} track's seed "
           f"{args.seed}, moving {'first' if args.side == 1 else 'second'}"
@@ -478,7 +505,30 @@ def describe(record):
             lines.append(f"  Tokens: {usage['input']:,} in, {usage['cached']:,} of them from the cache, and "
                          f"{usage['output']:,} out, {usage['reasoning']:,} of them reasoning{price}.")
         lines.append(f"  Its turns took {totals['seconds'] / 60:.1f} minutes in all.")
+    if record.get("codex"):
+        through = record.get("through") or {}
+        lines.append(f"  Played through Codex {record['codex']['version']} on the account's sign-in"
+                     + plan_use(through.get("limits")) + ".")
+        own = through.get("own_tools") or {}
+        if own:
+            lines.append("  The model also called tools of Codex's own, which reach nothing: "
+                         + ", ".join(f"{name} {some(count, 'time')}" for name, count in sorted(own.items())) + ".")
     return "\n".join(lines)
+
+
+def plan_use(limits):
+    """What a game took of the account's plan, as Codex reported the plan's
+    windows at the game's first reply and at its last."""
+    first, last = (limits or {}).get("first") or {}, (limits or {}).get("last") or {}
+    parts = []
+    for name in ("primary", "secondary"):
+        before, after = (first.get(name) or {}).get("used_percent"), (last.get(name) or {}).get("used_percent")
+        minutes = (last.get(name) or {}).get("window_minutes")
+        if before is None or after is None or not minutes:
+            continue
+        window = "weekly" if minutes == 10080 else f"{minutes // 60}-hour" if minutes % 60 == 0 else f"{minutes}-minute"
+        parts.append(f"the plan's {window} limit went from {before:g}% used to {after:g}%")
+    return ": " + ", and ".join(parts) if parts else ""
 
 
 def listing():
@@ -487,7 +537,7 @@ def listing():
     if not records:
         print("No game has been played by hand yet.")
         return
-    rows = [("game", "model", "effort", "against", "seed", "side", "result", "round", "replies", "refused",
+    rows = [("game", "model", "effort", "on", "against", "seed", "side", "result", "round", "replies", "refused",
              "tokens out", "cost")]
     for r in records:
         result, totals = r.get("result"), r.get("totals") or {}
@@ -498,7 +548,8 @@ def listing():
         else:
             outcome = "draw" if result["drawn"] else ("won" if result["won"] else "lost") + " by " + result["reason"]
         usage = totals.get("usage") or {}
-        rows.append((r["id"], r["model"], r.get("effort") or "-", r["opponent"], r["seed"], r["side"], outcome,
+        on = {"codex": "account", "scripted": "-"}.get(r.get("provider"), "key")
+        rows.append((r["id"], r["model"], r.get("effort") or "-", on, r["opponent"], r["seed"], r["side"], outcome,
                      result["round"] if result else "-", totals.get("replies", "-"), totals.get("refused", "-"),
                      f"{usage.get('output', 0):,}", f"${r['cost']['dollars']:.2f}" if r.get("cost") else "-"))
     widths = [max(len(str(row[i])) for row in rows) for i in range(len(rows[0]))]
@@ -533,6 +584,10 @@ def add_arguments(p):
                    help="dollars per million tokens, for the cost: input, input read from the cache, input written "
                         "to it, output; or just input,output (default: the list in bench/models.py, if the model "
                         "is on it)")
+    p.add_argument("--account", action="store_true",
+                   help="reach the model through Codex on the ChatGPT sign-in in ~/.codex/auth.json, in place of an "
+                        "API key. Codex runs in the track's image, in a container, with the game's tools alone")
+    p.add_argument("--auth-file", metavar="PATH", help="with --account, another Codex auth.json to sign in with")
     p.add_argument("--no-check", action="store_true", help="skip the two small requests that check the model answers")
     p.add_argument("--verbose", action="store_true", help="print each turn's orders and notes as it's played")
     p.add_argument("--list", action="store_true", help="list the games played so far")

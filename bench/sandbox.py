@@ -187,10 +187,11 @@ class Docker:
             raise BenchmarkError(f"no image {TRAIN_IMAGE}, which holds PyTorch for a run with a GPU: "
                                  "run python benchmark.py build --gpu") from None
 
-    def base(self, name, *, network="none", user=AGENT_USER, caps=(), pids=PIDS, workspace=None):
+    def base(self, name, *, network="none", user=AGENT_USER, caps=(), pids=PIDS, workspace=None, kit=True):
         """The `docker run` arguments every benchmark container shares.
         `workspace` names a volume to keep /workspace in; without it the
-        container gets a volume of its own, which is removed with it."""
+        container gets a volume of its own, which is removed with it.
+        Without `kit`, /workspace is empty and can't be written to."""
         scratch = "rw,exec,nosuid,nodev,size=1024m,mode=1777"
         args = [
             "run", "--detach", "--name", name, "--init", "--read-only",
@@ -198,8 +199,10 @@ class Docker:
             "--cpus", str(self.cpus), "--memory", self.memory, "--memory-swap", self.memory,
             "--ulimit", "nofile=4096:4096", "--user", user, "--network", network,
             "--tmpfs", f"/tmp:{scratch}", "--tmpfs", f"/home/bench:{scratch}",
-            # Docker fills a new volume with the image's kit.
-            "--mount", f"type=volume,{f'source={workspace},' if workspace else ''}destination=/workspace",
+            # Docker fills a new volume with the image's kit. An empty filesystem
+            # mounted there hides it instead.
+            *(("--mount", f"type=volume,{f'source={workspace},' if workspace else ''}destination=/workspace")
+              if kit else ("--tmpfs", "/workspace:ro,noexec,nosuid,nodev,size=1m")),
             "--workdir", "/workspace",
             "--env", "HOME=/home/bench", "--env", "TMPDIR=/tmp",
         ]
@@ -217,11 +220,11 @@ class Docker:
         self.supervisors[name] = children[0]
         return name
 
-    def agent(self, *, hosts, environment, seccomp=None, workspace=None):
+    def agent(self, *, hosts, environment, seccomp=None, workspace=None, kit=True):
         """A build container: the kit in /workspace, and a network that
         reaches only `hosts`, through a proxy in a container of its own.
         With `workspace`, /workspace is that named volume, which outlives
-        the container."""
+        the container. Without `kit`, the container has no kit at all."""
         internal, external = self.prefix + "-internal", self.prefix + "-egress"
         for network, extra in ((internal, ["--internal"]), (external, [])):
             self.networks.append(network)
@@ -233,7 +236,7 @@ class Docker:
         self.call("network", "connect", "--alias", "inference-proxy", internal, proxy)
 
         name = self.prefix + "-agent"
-        args = self.base(name, network=internal, workspace=workspace, pids=TRAIN_PIDS if self.gpu else PIDS)
+        args = self.base(name, network=internal, workspace=workspace, pids=TRAIN_PIDS if self.gpu else PIDS, kit=kit)
         if seccomp is not None:
             args += ["--security-opt", f"seccomp={seccomp}"]
         args += ["--dns", "127.0.0.1"]

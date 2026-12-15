@@ -1,0 +1,365 @@
+"""A model that plays by hand through Codex, on an account's sign-in in
+place of an API key.
+
+An account's sign-in works through Codex and nothing else, so the model is
+reached by running Codex: the version the track's image holds, in a
+container with the sign-in and a network that reaches OpenAI alone. A `Room`
+is that container, made for one game and removed after it. Inside, `seat.py`
+runs Codex a turn at a time, and `Codex` here is the model as `player.py`
+uses one.
+
+Codex is a coding agent, and a player by hand writes no code. `settings`
+and `plain` take Codex's own tools away and leave the game's, which the
+model calls as it would over an API: there is no shell, no file, and no
+JavaScript to call them from, which is how Codex has these models use tools
+otherwise. The briefing takes the place of Codex's own instructions. The
+room tries all of that on a stand-in for the model before a game begins, and
+the game stops if the model is ever seen to use anything else.
+
+What stays different from a model behind the API (`models.OpenAI`):
+
+- A reply can't be capped as it is made. One that takes a turn past the
+  tokens it had left counts as cut off there, as the API would cut it: none
+  of its calls is carried out, and the turn ends.
+- The model may answer without calling a tool, which ends its turn. Over the
+  API every reply has to be a call.
+- Nothing is paid by the token. What a game uses comes off the plan's
+  limits, which the game's record keeps as Codex reported them.
+"""
+
+import json
+import queue
+import re
+import subprocess
+import threading
+import time
+
+from .harnesses import PERMANENT_ERRORS
+from .models import Call, ModelError, Reply, Usage
+from .seat import OWN
+
+# Where things are in the container.
+HOME = "/home/bench/.codex"
+SEAT = "/home/bench/hand"
+# The port of the check's stand-in for the model, which only the container sees.
+STANDIN = 8399
+# What a model's entry in Codex's catalog is given, so that the model calls
+# tools itself and has none of Codex's own. As Codex ships them, these models
+# call tools from JavaScript that they write, look tools up by searching,
+# edit files with a patch tool, and get one call a reply.
+PLAIN = {"tool_mode": None, "supports_search_tool": False, "apply_patch_tool_type": None,
+         "experimental_supported_tools": [], "use_responses_lite": False}
+# Codex's features that give the model a tool, or text about one. All off.
+OFF = ("shell_tool", "unified_exec", "view_image", "goals", "apps", "plugins", "image_generation", "browser_use",
+       "computer_use", "tool_suggest", "sleep_tool", "hooks", "memories")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def settings(model, effort, *, standin=False):
+    """Codex's config.toml for a game. With `standin`, the same but for
+    where the model is: the check's stand-in, inside the container."""
+    for value in (model, effort):
+        if value is not None and not NAME.fullmatch(value):
+            raise ModelError(f"'{value}' isn't a model's name or an effort")
+    lines = [f'model = "{model}"']
+    if effort:
+        lines.append(f'model_reasoning_effort = "{effort}"')
+    if standin:
+        lines.append('model_provider = "standin"')
+    lines += [
+        'model_reasoning_summary = "none"',
+        f'model_catalog_json = "{SEAT}/catalog.json"',
+        # The briefing, in place of Codex's instructions to a coding agent.
+        f'model_instructions_file = "{SEAT}/briefing.md"',
+        # Nothing about the machine, its files, or what Codex may do on it.
+        "include_environment_context = false",
+        "include_permissions_instructions = false",
+        "include_apps_instructions = false",
+        "include_collaboration_mode_instructions = false",
+        'web_search = "disabled"',
+        "", "[agents]", "enabled = false",
+        "", "[skills]", "include_instructions = false",
+        "", "[skills.bundled]", "enabled = false",
+        "", "[features]", *(f"{feature} = false" for feature in OFF),
+        "", "[mcp_servers.game]", 'command = "python3"', f'args = ["{SEAT}/seat.py", "mcp", "{SEAT}"]',
+        "startup_timeout_sec = 30", "tool_timeout_sec = 1800",
+    ]
+    if standin:
+        lines += ["", "[model_providers.standin]", 'name = "standin"',
+                  f'base_url = "http://127.0.0.1:{STANDIN}/v1"', 'wire_api = "responses"']
+    return "\n".join(lines) + "\n"
+
+
+def plain(catalog, model):
+    """A catalog of the one model, as Codex is offered it but without the
+    ways Codex has it use tools, and the efforts it is offered at. `catalog`
+    is what `codex debug models` prints."""
+    try:
+        models = json.loads(catalog[catalog.index("{"):])["models"]
+    except (ValueError, KeyError, TypeError):
+        raise ModelError("Codex didn't list the models the sign-in is offered: " + scrubbed(catalog[-300:])) from None
+    entry = next((entry for entry in models if entry.get("slug") == model), None)
+    if entry is None:
+        offered = ", ".join(sorted(str(entry.get("slug")) for entry in models))
+        raise ModelError(f"the sign-in isn't offered {model} through this Codex. It is offered: {offered}")
+    efforts = [level.get("effort") for level in entry.get("supported_reasoning_levels") or [] if isinstance(level, dict)]
+    return {"models": [{**entry, **PLAIN}]}, efforts
+
+
+def scrubbed(text):
+    """Text without an address in it: Codex's messages can name the account."""
+    return re.sub(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", "[address]", str(text))
+
+
+def usage(total):
+    """Codex's count of a session's tokens, as a Usage."""
+    total = total if isinstance(total, dict) else {}
+    return Usage(input=total.get("input_tokens") or 0, cached=total.get("cached_input_tokens") or 0,
+                 written=total.get("cache_write_input_tokens") or 0, output=total.get("output_tokens") or 0,
+                 reasoning=total.get("reasoning_output_tokens") or 0)
+
+
+def serving(container):
+    """The command that starts the seat in a room."""
+    return ["docker", "exec", "-i", container, "python3", f"{SEAT}/seat.py", "serve", SEAT]
+
+
+class Codex:
+    """The model, a turn at a time, as `models.OpenAI` is one. `command`
+    starts `seat.py serve`, which does the running of Codex."""
+
+    provider = "codex"
+
+    def __init__(self, model, command, *, effort=None, timeout=300, patience=900, log=None, errors=None,
+                 sleep=time.sleep):
+        self.model, self.command, self.effort = model, command, effort
+        self.timeout, self.patience = timeout, patience
+        self.log = log or (lambda text: None)
+        self.errors, self.sleep = errors, sleep
+        self.process, self.heard = None, queue.Queue()
+        self.prompt = ""
+        self.running = False        # the seat has a session of this turn's, running or ended
+        self.answered = False       # the turn has had a reply
+        self.total, self.others = Usage(), 0    # the session's, as last reported
+        self.sessions, self.own, self.limits, self.warnings = 0, {}, {}, []
+
+    def begin(self, briefing, tools):
+        stderr = open(self.errors, "a", encoding="utf-8") if self.errors else subprocess.DEVNULL
+        try:
+            self.process = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                            stderr=stderr, encoding="utf-8", errors="replace")
+        except OSError as e:
+            raise ModelError(f"the seat for Codex couldn't be started: {e}") from None
+        finally:
+            if self.errors:
+                stderr.close()
+        threading.Thread(target=self.listen, daemon=True).start()
+        self.say({"do": "begin", "briefing": briefing, "tools": tools})
+        ready = self.hear(120)
+        if ready.get("is") != "ready":
+            raise ModelError(f"the seat for Codex didn't get ready: {scrubbed(json.dumps(ready))[:500]}")
+
+    def listen(self):
+        for line in self.process.stdout:
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(message, dict):
+                self.heard.put(message)
+        self.heard.put(None)
+
+    def say(self, message):
+        try:
+            self.process.stdin.write(json.dumps(message) + "\n")
+            self.process.stdin.flush()
+        except (OSError, ValueError):
+            raise ModelError("the seat for Codex has gone away") from None
+
+    def hear(self, seconds):
+        try:
+            message = self.heard.get(timeout=seconds)
+        except queue.Empty:
+            raise ModelError(f"Codex gave no reply in {round(seconds)} seconds") from None
+        if message is None:
+            self.heard.put(None)
+            raise ModelError("the seat for Codex has gone away")
+        return message
+
+    def turn(self, report):
+        self.rest()
+        self.prompt, self.answered = report, False
+
+    def start(self):
+        self.say({"do": "turn", "prompt": self.prompt})
+        self.running, self.total, self.others = True, Usage(), 0
+        self.sessions += 1
+
+    def ask(self, max_tokens):
+        started, failing_since, delay = time.monotonic(), None, 2.0
+        while True:
+            if not self.running:
+                self.start()
+            message = self.hear(self.timeout + self.patience)
+            kind = message.get("is")
+            if kind == "fault":
+                raise ModelError(str(message.get("why")))
+            if kind not in ("reply", "ended"):
+                continue
+            used = self.take(message)
+            if kind == "reply":
+                calls = []
+                for call in message.get("calls") or []:
+                    try:
+                        arguments = json.loads(call.get("arguments") or "{}")
+                        arguments = arguments if isinstance(arguments, dict) else None
+                    except ValueError:
+                        arguments = None
+                    calls.append(Call(call.get("id") or "", call.get("name") or "", arguments))
+                self.answered = True
+                text = str(message.get("text") or "")
+                if used.output > max_tokens:
+                    # Past what the turn had left: cut off, as the API would have cut it.
+                    return Reply([], used, False, time.monotonic() - started, text)
+                return Reply(calls, used, True, time.monotonic() - started, text)
+            failures = [str(failure) for failure in message.get("failures") or []]
+            trouble = failures[-1] if failures else None
+            if trouble is None and message.get("code"):
+                trouble = f"Codex ended with code {message['code']}: {str(message.get('stderr') or '').strip()[-600:]}"
+            if trouble is None:
+                # Its last word, with no call in it.
+                self.answered = True
+                return Reply([], used, True, time.monotonic() - started, str(message.get("text") or ""))
+            trouble = scrubbed(trouble)
+            if any(word in trouble.lower() for word in PERMANENT_ERRORS):
+                raise ModelError(f"Codex can't play on this sign-in: {trouble}")
+            now = time.monotonic()
+            failing_since = now if failing_since is None else failing_since
+            if self.answered or now - failing_since > self.patience:
+                raise ModelError(f"Codex failed {'part-way through a turn' if self.answered else 'for too long'}: {trouble}")
+            # Nothing of the turn has happened yet, so it can begin again.
+            self.log(f"Codex: {trouble}; trying again in {round(delay)} s")
+            self.sleep(delay)
+            delay = min(60.0, delay * 2)
+            self.rest()
+
+    def take(self, message):
+        """Reads what a message says of the session so far, and returns the
+        tokens used since the last one."""
+        total = usage(message.get("total"))
+        used = Usage(*(max(0, now - before) for now, before in
+                       zip(vars(total).values(), vars(self.total).values()))) if message.get("total") else Usage()
+        if message.get("total"):
+            self.total = total
+        if isinstance(message.get("limits"), dict):
+            # How much of each of the plan's windows is used, and nothing else of the account's.
+            windows = {name: {key: window.get(key) for key in ("used_percent", "window_minutes", "resets_at")}
+                       for name, window in message["limits"].items()
+                       if name in ("primary", "secondary") and isinstance(window, dict)}
+            self.limits.setdefault("first", windows)
+            self.limits["last"] = windows
+        for warning in message.get("warnings") or []:
+            if warning not in self.warnings:
+                self.warnings.append(scrubbed(warning))
+        named = list(message.get("other") or [])
+        fresh, self.others = named[self.others:], max(self.others, len(named))
+        for name in fresh + list(message.get("items") or []):
+            if name not in OWN:
+                raise ModelError(f"the model used {name}, which isn't one of the game's tools")
+        for name in fresh:
+            self.own[name] = self.own.get(name, 0) + 1
+        return used
+
+    def tell(self, results, note=""):
+        """Hands back the results of the last reply's calls. The note, which
+        is about the turn and not about any one call, goes after the last."""
+        results = [[call_id, text] for call_id, text in results]
+        if note and results:
+            results[-1][1] = f"{results[-1][1]}\n\n{note}"
+        self.say({"do": "results", "results": results})
+
+    def rest(self):
+        """Ends the turn's session, if there is one: the turn is over."""
+        if not self.running:
+            return
+        self.running = False
+        self.say({"do": "stop"})
+        while True:
+            message = self.hear(60)
+            if message.get("is") == "stopped":
+                self.take(message)
+                return
+
+    def record(self):
+        """What the game's record keeps of the model's side of it."""
+        return {"sessions": self.sessions, "own_tools": self.own, "limits": self.limits, "warnings": self.warnings[:20]}
+
+    def close(self):
+        if self.process is None:
+            return
+        try:
+            self.say({"do": "quit"})
+            self.process.wait(timeout=20)
+        except (ModelError, subprocess.TimeoutExpired):
+            self.process.kill()
+
+
+class Room:
+    """The container a game's Codex runs in. It has the sign-in, no kit, and
+    a network that reaches OpenAI alone. Entering it makes it ready and
+    checks it; leaving removes it."""
+
+    def __init__(self, track, model, effort, auth_file=None):
+        self.track, self.model, self.effort, self.auth_file = track, model, effort, auth_file
+        self.docker = self.container = None
+        self.about = {}
+
+    def __enter__(self):
+        from . import tracks
+        from .harnesses import Harness
+        from .run import credentials_for
+        from .sandbox import ROOT, BenchmarkError, Docker, archive_of
+        harness, (_, auth_file, secrets) = credentials_for(Harness("codex", self.model, self.effort),
+                                                           self.auth_file, account=True)
+        self.docker = Docker(tracks.image(self.track), cpus=2, memory="2g")
+        try:
+            image = self.docker.preflight(self.track)
+            docker, container = self.docker, self.docker.agent(hosts=harness.hosts, environment={}, kit=False)
+            harness.authenticate(docker, container, auth_file)
+            version = docker.run(container, "codex", "--version").split()[-1]
+            # Asked before the game's settings are there, which name a catalog of their own.
+            listed = docker.run(container, "codex", "debug", "models", timeout=180)
+            for secret in secrets:
+                listed = listed.replace(secret, "[secret]")
+            catalog, efforts = plain(listed, self.model)
+            if self.effort and efforts and self.effort not in efforts:
+                raise ModelError(f"{self.model} isn't offered at effort {self.effort} through this Codex. "
+                                 f"It is offered at: {', '.join(efforts)}")
+            docker.put(container, archive_of({
+                "seat.py": (ROOT / "bench" / "seat.py").read_bytes(),
+                "catalog.json": json.dumps(catalog).encode(),
+                "check/config.toml": settings(self.model, self.effort, standin=True).encode(),
+            }), SEAT)
+            docker.run(container, "sh", "-c", f"umask 077; cat > {HOME}/config.toml",
+                       input_bytes=settings(self.model, self.effort).encode())
+            verdict = docker.run(container, "python3", f"{SEAT}/seat.py", "check", SEAT, timeout=240)
+            try:
+                verdict = json.loads(verdict.splitlines()[-1])
+            except (ValueError, IndexError):
+                raise ModelError(f"the check of Codex in the container gave no verdict: {verdict[-500:]}") from None
+            if not verdict.get("ok"):
+                raise ModelError("Codex in the container isn't set up to play by hand: "
+                                 + "; ".join(str(problem) for problem in verdict.get("problems") or ["no reason given"]))
+            self.container = container
+            self.about = {"version": version, "image": image["id"], "sign_in": str(auth_file),
+                          "offered": [name for _, name in verdict.get("offered") or []]}
+        except ModelError as e:
+            self.docker.close()
+            raise BenchmarkError(scrubbed(e)) from None
+        except BaseException:
+            self.docker.close()
+            raise
+        return self
+
+    def __exit__(self, *_):
+        self.docker.close()
