@@ -574,8 +574,9 @@ def play_rated(args):
     if given:
         raise BenchmarkError(f"every player's rated games are played the same way, so --rated doesn't take "
                              f"{', '.join(given)}")
-    if args.at_once < 1:
-        raise BenchmarkError("--at-once: give at least 1")
+    for option, value in (("--at-once", args.at_once), ("--max-games", args.max_games)):
+        if value is not None and value < 1:
+            raise BenchmarkError(f"{option}: give at least 1")
     track = args.track
     if track not in STAGES:
         raise BenchmarkError(f"rated games are played on these tracks so far: {', '.join(STAGES)}")
@@ -620,6 +621,7 @@ def stages(args, setup, against, player, seeds):
         print(f"This machine hasn't the arena's record of {against}, so the bots can't be checked against the ones "
               "it rated.")
     tries, before, most = collections.Counter(), 0.0, args.max_cost
+    over = 0    # how many games the run has played, whether or not they count
     # On the account: how much of the plan may be used before no more games begin, whether the games going are
     # stopped there, why no more are to begin, and how much was used as the run began and as its last game ended.
     plan, halts, enough, heard = args.max_plan if on_account else None, args.at_max_plan == "stop", None, {}
@@ -629,12 +631,17 @@ def stages(args, setup, against, player, seeds):
             if not due:
                 print(f"{player} has no more games to play: {through}.")
                 break
+            if over == args.max_games:
+                print(f"The run ends with {games.some(len(due), 'game')} of stage {number} still to play: it has played "
+                      f"the {games.some(over, 'game')} that --max-games allows. Run this again to go on.")
+                break
+            specs = due if args.max_games is None else due[:args.max_games - over]
             if most is not None and before > most:
                 raise BenchmarkError(f"the run reached the ${most:g} it was allowed to cost, after ${before:.2f}, with "
                                      f"{games.some(len(due), 'game')} of stage {number} still to play: run this "
                                      "again to play them")
             if not enough:
-                for bot in sorted({bot for bot, _, _ in due}):
+                for bot in sorted({bot for bot, _, _ in specs}):
                     same_bot(setup.track, against, bot)
                 if on_account and not heard:
                     # Once, before any game: what would keep every game from starting shows here, what Codex it
@@ -661,9 +668,11 @@ def stages(args, setup, against, player, seeds):
                 raise BenchmarkError(f"{len(again)} of {player}'s games didn't count {TRIES} times running, the "
                                      f"first against {title(again[0])}: see why in plays/, and run this again to "
                                      "go on")
-            tries.update(due)
-            print(f"Stage {number} of {len(STAGES[track])}: {games.some(len(due), 'game')}, "
-                  f"{min(args.at_once, len(due))} at a time.", flush=True)
+            tries.update(specs)
+            print(f"Stage {number} of {len(STAGES[track])}: "
+                  + (f"{len(specs)} of the {len(due)} games still to play" if len(specs) < len(due)
+                     else games.some(len(due), "game"))
+                  + f", {min(args.at_once, len(specs))} at a time.", flush=True)
 
             def begin(spec, number=number):
                 bot, side, seed = spec
@@ -686,8 +695,9 @@ def stages(args, setup, against, player, seeds):
                         room.close()
                     raise
 
-            done, stopped = together(setup, due, begin, args.at_once, most, before,
+            done, stopped = together(setup, specs, begin, args.at_once, most, before,
                                      lambda text: print(text, flush=True), plan if halts else None)
+            over += len(done)
             before += sum(r["cost"]["dollars"] for r in done.values() if r.get("cost"))
             hear(heard, done.values())
             if stopped and not on_account:

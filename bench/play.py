@@ -324,6 +324,8 @@ def play(args):
             raise BenchmarkError("--max-plan: give a percent from 1 to 100")
     elif args.at_max_plan:
         raise BenchmarkError("--at-max-plan says what becomes of the games in progress at --max-plan: give that too")
+    if args.max_games is not None and not args.rated:
+        raise BenchmarkError("--max-games is for --rated: the most games that one run plays")
     if args.rated or args.standings or args.publish:
         from . import rated
         return rated.command(args)
@@ -637,6 +639,9 @@ def add_arguments(p):
     p.add_argument("--at-max-plan", choices=("finish", "stop"),
                    help="what becomes of the games in progress when the plan is at --max-plan: finish, the default, "
                         "plays them to their ends, and they count; stop stops them, and they don't")
+    p.add_argument("--max-games", type=int, metavar="N",
+                   help="with --rated, the most games that this run plays, the weakest bots' first (default: as many "
+                        "as the player has left). A game that doesn't count is one of them. Run it again to go on")
     p.add_argument("--at-once", type=int, default=6, metavar="N",
                    help="with --rated, how many games are played at once (default: 6)")
     p.add_argument("--maps", type=int, default=1, metavar="N",

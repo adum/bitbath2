@@ -1009,6 +1009,46 @@ class TheRun(Rating, unittest.TestCase):
                          + [("supply", None)] * 2)
         self.assertEqual([(r["player"], r["losses"]) for r in self.table()["rows"]][1], ("gpt-6-luna-low-hand", 4))
 
+    def test_a_run_plays_no_more_games_than_it_may(self):
+        player, luna = "gpt-6-luna-medium-hand", ("--model", "gpt-6-luna", "--max-cost", "20", "--max-games")
+        self.runner.results = {("supply", 1, 1001): 1, ("supply", 2, 1001): 1, ("forager", 1, 1001): ["void", 1]}
+        # The weakest bot's first, from both sides. A game that doesn't count is one of them, so it waits for the next
+        # run to be played again.
+        lines = self.rate(*luna, "3")
+        self.assertEqual(lines[1], "Stage 1 of 3: 3 of the 6 games still to play, 3 at a time.")
+        self.assertEqual(sorted(self.runner.played), [("forager", 1, 1001), ("supply", 1, 1001), ("supply", 2, 1001)])
+        self.assertEqual(lines[5:7], [
+            "The run ends with 4 games of stage 1 still to play: it has played the 3 games that --max-games allows. Run "
+            "this again to go on.", "This run cost $3.30."])
+        self.assertEqual([(r["player"], r["wins"], r["losses"]) for r in self.table()["rows"]], [(player, 2, 0)])
+
+        # The next run goes on from there. The games of both stages are counted.
+        lines = self.rate(*luna, "5")
+        self.assertEqual((lines[1], lines[6:9]), ("Stage 1 of 3: 4 games, 4 at a time.", [
+            "Stage 2 of 3: 1 of the 4 games still to play, 1 at a time.",
+            "  [..] brigantine, moving first, map 1001: lost by cities in round 300; $1.10",
+            "The run ends with 3 games of stage 2 still to play: it has played the 5 games that --max-games allows. Run "
+            "this again to go on."]))
+
+        # One that has played as many as it may, and the last that there were, says that no more are left.
+        lines = self.rate(*luna, "3")
+        self.assertEqual((lines[1], lines[5]), (
+            "Stage 2 of 3: 3 games, 3 at a time.",
+            f"{player} has no more games to play: it took 0 of 4 points in stage 2, under the half that goes on to "
+            "stage 3."))
+        self.assertEqual((len(self.records()), len(self.runner.played)), (11, 11))
+
+        # Every game is counted, where one is played again in the same run and where they are one at a time.
+        self.runner.results = {("supply", 1, 1001): ["void", "void", "void", 1]}
+        self.runner.played.clear()
+        lines = self.rate(*luna, "7", "--effort", "high")
+        self.assertEqual((lines[8], len(self.runner.played)), ("Stage 1 of 3: 1 game, 1 at a time.", 7))
+        lines = self.rate(*luna, "1", "--effort", "low", "--at-once", "1")
+        self.assertEqual((lines[1], lines[3], len(self.runner.played)), (
+            "Stage 1 of 3: 1 of the 6 games still to play, 1 at a time.",
+            "The run ends with 6 games of stage 1 still to play: it has played the 1 game that --max-games allows. Run "
+            "this again to go on.", 8))
+
     def test_the_stand_in_that_plays_by_rule_isnt_in_the_table(self):
         self.runner.results = {("supply", 1, 1001): 1, ("supply", 2, 1001): 0.5}
         lines = self.rate("--model", "scripted")
@@ -1032,6 +1072,7 @@ class TheRun(Rating, unittest.TestCase):
                   "--turn-replies", "9", "--turn-tokens", "64000", "--turn-seconds", "60", "--notes", "100"),
                  "--rated doesn't take --seed, --side, --rounds, --turn-replies, --turn-tokens, --turn-seconds, --notes"),
                 (("--model", "gpt-6-luna", "--max-cost", "9", "--at-once", "0"), "--at-once: give at least 1"),
+                (("--model", "gpt-6-luna", "--max-cost", "9", "--max-games", "0"), "--max-games: give at least 1"),
                 (("--model", "gpt-6-luna"), "play --rated needs --max-cost: the most the whole run may cost, in dollars"),
                 (("--model", "gpt-unlisted", "--max-cost", "9"),
                  "rated games need prices, and there are none on file for gpt-unlisted: give --prices"),
@@ -1042,6 +1083,10 @@ class TheRun(Rating, unittest.TestCase):
                  "--rated plays games: give --standings or --publish on their own, afterward")):
             with self.assertRaisesRegex(BenchmarkError, said):
                 self.rate(*given)
+        # Only a run of rated games has a number of games.
+        for given in (("--model", "gpt-6-luna", "--against", "naval"), ("--standings",), ("--publish",)):
+            with self.assertRaisesRegex(BenchmarkError, "--max-games is for --rated: the most games that one run plays"):
+                play.play(arguments(*given, "--max-games", "2"))
         # A model that isn't on the list of prices is rated with the prices it is given.
         self.assertEqual(self.rate("--model", "gpt-unlisted", "--prices", "1,2", "--max-cost", "90")[9], "This run cost $30.00.")
         # Every bot a player meets has to be on the bots' table, whose ratings the games are rated by.
@@ -1080,6 +1125,11 @@ class TheRun(Rating, unittest.TestCase):
         lines = self.rate("--model", "gpt-6-luna", "--max-cost", "20")
         self.assertEqual(lines[1], f"Stage 1 of 3: {6 - len(records)} games, {6 - len(records)} at a time.")
         self.assertEqual(len(self.records()), 6)
+        # Where it has changed, a run that isn't to get as far as that bot is played.
+        self.here["naval"] = "another"
+        self.runner.played.clear()
+        self.rate("--model", "gpt-6-luna", "--effort", "low", "--max-cost", "20", "--max-games", "2")
+        self.assertEqual(sorted(self.runner.played), [("supply", 1, 1001), ("supply", 2, 1001)])
 
     def test_without_the_arenas_record_the_bots_cant_be_checked(self):
         site_files(self.root, sha256=None)
@@ -1287,6 +1337,22 @@ class OnAnAccount(Rating, unittest.TestCase):
                 "Over this run, the plan's weekly limit went from 20% used to 45%."])
             mine = [r for r in self.records() if r["effort"] == effort]
             self.assertEqual((len(mine), {r["void"] for r in mine}, len(self.rooms.opened)), (6, {None}, 7))
+
+    def test_a_run_of_so_many_games_at_most(self):
+        lines = self.rate(*self.ONE, "--max-games", "2")
+        self.assertEqual((lines[4], lines[7:9]), ("Stage 1 of 3: 2 of the 6 games still to play, 2 at a time.", [
+            "The run ends with 4 games of stage 1 still to play: it has played the 2 games that --max-games allows. Run "
+            "this again to go on.", "Over this run, the plan's weekly limit went from 20% used to 23%."]))
+        self.assertEqual((sorted(self.runner.played), len(self.rooms.opened)),
+                         ([("supply", 1, 1001), ("supply", 2, 1001)], 3))
+        # The plan ends a run that has games left to play by its number: the second of these two isn't begun.
+        self.rooms.fresh(used={3: 45})
+        lines = self.rate(*self.ONE, "--max-games", "2", "--at-once", "1")
+        self.assertEqual((lines[4], lines[6:8]), ("Stage 1 of 3: 2 of the 4 games still to play, 1 at a time.", [
+            "  [..] no new game begins: " + self.SAID,
+            f"The run ends with 3 games of stage 1 still to play: {self.SAID}. Run this again with a higher --max-plan, "
+            "or once the limit has reset, to go on."]))
+        self.assertEqual((len(self.records()), sorted(self.rooms.opened)), (3, sorted(self.rooms.closed)))
 
     def test_codex_has_to_say_how_much_of_the_plan_is_used(self):
         said = "^Codex didn't say how much of the plan is used, which is what --max-plan goes by: run this again to go on$"
