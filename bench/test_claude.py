@@ -700,7 +700,8 @@ class TheCommand(unittest.TestCase):
                 events.append("closed")
 
         given = ["--model", "claude-opus-5-5", "--effort", "high", "--against", "naval", "--account"]
-        setup = lambda args, *more: play.Setup({}, args.model, play.provider_of(args), args.effort, {}, None, Path("x"), {}, None)
+        setup = lambda args, opponents: play.Setup({}, args.model, play.provider_of(args), args.effort, {}, None, Path("x"),
+                                                   dict.fromkeys(opponents, "its command"), None)
         with mock.patch.object(play, "ready", setup), mock.patch("bench.claude.Room", Room), \
                 mock.patch.object(play, "one", lambda args, setup, room: events.append(("played", setup.provider))), \
                 contextlib.redirect_stdout(io.StringIO()) as out:

@@ -1,19 +1,22 @@
 """Tests for a model playing by hand: the game as the player is told it
 (hand.py), a turn (player.py), the model's API (models.py), and the command
-(play.py). The games at the end are played through the runner, and are
-skipped where it isn't built.
+(play.py), with the season's bots that it plays in a container (entrant.py).
+The games at the end are played through the runner, and are skipped where it
+isn't built.
 
     python -m unittest bench.test_play
 """
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -24,11 +27,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from bench import cli, play
+from bench import cli, entrant, guests, play, uploads
 from bench.hand import ORDERS_MAX, Hand, bb, tools
 from bench.models import Call, ModelError, OpenAI, Reply, Usage, cost, make
 from bench.player import Journal, Player
-from bench.sandbox import ROOT, BenchmarkError
+from bench.sandbox import ROOT, BenchmarkError, archive_of
 
 # The strategic rules as an init message gives them.
 RULES = """\
@@ -1489,7 +1492,8 @@ class TheCommand(unittest.TestCase):
                              "a turn needs at least 600 tokens"),
                             (("--model", "gpt-unlisted", "--against", "naval", "--max-cost", "1"),
                              "--max-cost needs prices"),
-                            (("--model", "scripted", "--against", "nobody"), "'nobody' isn't a reference bot")):
+                            (("--model", "scripted", "--against", "nobody"),
+                             "there's no bot named 'nobody' to play. The islets track's reference bots are supply, ")):
             with mock.patch.object(play, "runner", return_value=Path("bitbath")), \
                     self.assertRaisesRegex(BenchmarkError, said):
                 play.play(arguments(*given))
@@ -1507,6 +1511,123 @@ class TheCommand(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()) as out:
             cli.main()
         self.assertEqual(out.getvalue(), "No game has been played by hand yet.\n")
+
+
+class Box:
+    """In place of sandbox.Docker: it keeps what it is asked for, and there is no container."""
+    made, failing = [], None
+
+    def __init__(self, image, **limits):
+        self.image, self.limits, self.calls, self.files, self.closed = image, limits, [], {}, False
+        Box.made.append(self)
+
+    def preflight(self, track):
+        return {"id": "sha256:the-image", "track": track, "kit_commit": "c0ffee", "kit_sha256": "kit"}
+
+    def offline(self, label, **how):
+        self.calls.append(("offline", how["user"]))
+        return f"bb-1-{label}"
+
+    def put(self, container, archive, destination):
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            self.files.update((f"{destination}/{m.name}", tar.extractfile(m).read().decode()) for m in tar.getmembers())
+
+    def run(self, container, *command, user=None, workdir=None, timeout=120):
+        if self.failing and self.failing in command:
+            raise BenchmarkError("docker exec failed: error: it doesn't compile")
+        self.calls.append((*command[3:], user, workdir))
+
+    def close(self):
+        self.closed = True
+
+
+def a_season(case, command="./its_bot --name 'a b'"):
+    """A season of the arena's with an LLM entry and a guest, in a directory for the length of a test. Both run
+    `command`. Returns the directory."""
+    tmp = Path(entered(case, tempfile.TemporaryDirectory()))
+    files = archive_of({"bot.toml": f'run = "{command}"\nbuild = "rustc bot.rs -o its_bot"\n'.encode(),
+                        "bot.rs": b"fn main() {}"})
+    sha256 = hashlib.sha256(files).hexdigest()
+    for path, text in (("arena/nines/arena.json", {"bots": {
+                            "supply": {"kind": "reference", "source": "bots/supply_bot.py", "sha256": "its own"},
+                            "model-x-4h": {"kind": "entry", "source": "2026-model-x", "sha256": sha256}}}),
+                       ("arena/nines/guests/guests.json", {"bots": {
+                            "otter-2": {"kind": "guest", "source": "otter@c0ffee", "sha256": sha256}}})):
+        (tmp / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp / path).write_text(json.dumps(text), encoding="utf-8")
+    for path in ("entries/2026-model-x", "guests/otter-2"):
+        (tmp / path).mkdir(parents=True)
+        (tmp / path / "submission.tar").write_bytes(files)
+    for patch in (mock.patch.object(uploads, "SEASONS", tmp / "arena"), mock.patch.object(guests, "GUESTS", tmp / "guests"),
+                  mock.patch.object(uploads, "current_season", return_value="nines"),
+                  mock.patch.object(entrant, "ENTRIES", tmp / "entries"), mock.patch.object(entrant, "Docker", Box),
+                  mock.patch.object(Box, "made", [])):
+        entered(case, patch)
+    return tmp
+
+
+class TheSeasonsOtherBots(unittest.TestCase):
+    """An LLM entry or a guest as the opponent, in a container."""
+    track = {"name": "islets", "references": {"supply": "bots/supply_bot.py", "naval": "bots/naval_bot.py"}}
+
+    def test_they_are_found_by_the_arenas_records(self):
+        tmp = a_season(self)
+        self.assertEqual(play.across(self.track, "supply"), f"{play.quoted(sys.executable)} bots/supply_bot.py")
+        entry, guest = play.across(self.track, "model-x-4h"), play.across(self.track, "otter-2")
+        self.assertEqual((entry.bot["kind"], guest.bot["kind"], entry.season), ("entry", "guest", "nines"))
+        self.assertEqual(entry.archive, (tmp / "entries/2026-model-x/submission.tar").read_bytes())
+        self.assertEqual(Box.made, [])      # finding one makes no container
+        with self.assertRaisesRegex(BenchmarkError, "there's no bot named 'model-x' to play. The islets track's "
+                                                    "reference bots are supply, naval. nines's LLM entries are "
+                                                    "model-x-4h. nines's guests are otter-2.$"):
+            play.across(self.track, "model-x")
+
+    def test_they_are_the_files_that_the_arena_played(self):
+        tmp = a_season(self)
+        path = tmp / "entries/2026-model-x/submission.tar"
+        path.write_bytes(path.read_bytes() + b"more")
+        with self.assertRaisesRegex(BenchmarkError, "submission.tar isn't the file that nines played as model-x-4h"):
+            play.across(self.track, "model-x-4h")
+        (tmp / "guests/otter-2/submission.tar").unlink()
+        with self.assertRaisesRegex(BenchmarkError, "otter-2's files aren't on this machine: there's no "):
+            play.across(self.track, "otter-2")
+
+    def test_without_the_arenas_records_there_are_only_the_reference_bots(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(uploads, "SEASONS", Path(tmp)), \
+                mock.patch.object(uploads, "current_season", return_value="nines"), \
+                self.assertRaisesRegex(BenchmarkError, "are supply, naval. This machine hasn't the arena's records of "
+                                                       "nines, which say what other bots it has.$"):
+            play.across(self.track, "model-x-4h")
+
+    def test_one_is_built_in_a_container_with_no_network_and_started_there(self):
+        a_season(self)
+        other = play.across(self.track, "otter-2").open()
+        box, = Box.made
+        self.assertEqual((box.image, box.limits), ("bitbath-bench:islets", {"cpus": 2, "memory": "4g"}))
+        # The bot's directory is its own while it is built, as its user, and root's afterward.
+        self.assertEqual(box.calls, [
+            ("offline", "0:0"), ("sh", "2001", "/workspace/hand/bot", None, None),
+            ("sh", "/workspace/hand/bot", "rustc", "bot.rs", "-o", "its_bot", "2001:2001", "/workspace/hand/bot"),
+            ("sh", "2001", "/workspace/hand/bot", None, None), ("sh", "/workspace/hand/work", "2001", None, None)])
+        self.assertEqual(box.files["/workspace/hand/bot/bot.rs"], "fn main() {}")
+        self.assertEqual(box.files["/workspace/hand/start/bot.sh"].splitlines()[:2],
+                         ["ulimit -v 2097152", "set -- /workspace/hand/bot ./its_bot --name 'a b'"])
+        self.assertEqual(other.command, "docker exec -i --user 2001:2001 --workdir /workspace/hand/work --env "
+                                        "PYTHONUNBUFFERED=1 bb-1-bot sh /workspace/hand/start/bot.sh")
+        self.assertEqual({key: value for key, value in other.about.items() if key != "sha256"},
+                         {"season": "nines", "kind": "guest", "source": "otter@c0ffee", "image": "sha256:the-image"})
+        self.assertFalse(box.closed)
+        other.close()
+        self.assertTrue(box.closed)
+
+    def test_one_that_doesnt_build_leaves_no_container_and_no_game(self):
+        tmp = a_season(self)
+        with mock.patch.object(Box, "failing", "rustc"), mock.patch.object(play, "PLAYS", tmp / "plays"), \
+                mock.patch.object(play, "runner", return_value=Path("bitbath")), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(BenchmarkError, "it doesn't compile"):
+            play.play(arguments("--model", "scripted", "--against", "model-x-4h"))
+        self.assertEqual([box.closed for box in Box.made], [True])
+        self.assertFalse((tmp / "plays").exists())
 
 
 class HowAGameStands(unittest.TestCase):
@@ -1774,6 +1895,26 @@ class Games(unittest.TestCase):
         self.assertEqual((record["totals"]["ended"], record["void"]), ({"replies": 4}, None))
         first = json.loads((directory / "turns.jsonl").read_text(encoding="utf-8").splitlines()[0])
         self.assertTrue(first["report"].startswith("Round 1 of 4. You are player 2."))
+
+    def test_a_game_against_another_of_the_seasons_bots(self):
+        """With one of the repository's own bots in the place of the one in a container."""
+        a_season(self)
+
+        def start(other):
+            other.docker = Box("image")
+            other.command = f"{play.quoted(sys.executable)} {play.quoted(ROOT / 'bots' / 'naval_bot.py')}"
+            other.about = {"season": other.season, "kind": other.bot["kind"], "sha256": other.bot["sha256"]}
+
+        with mock.patch.object(entrant.Entrant, "open", autospec=True, side_effect=start):
+            directory, record, said = self.play("--rounds", "4", "--against", "model-x-4h")
+        self.assertRegex(directory.name, r"^\d{8}-\d{6}-scripted-vs-model-x-4h$")
+        self.assertEqual((record["opponent"], record["void"], record["result"]["round"]), ("model-x-4h", None, 4))
+        self.assertEqual({key: record["entrant"][key] for key in ("season", "kind")}, {"season": "nines", "kind": "entry"})
+        self.assertNotIn("rated", record)       # it isn't one of the games that rate a player
+        self.assertEqual(said.splitlines()[0], "Building model-x-4h, one of nines's LLM entries, in a container with no "
+                                               "network, as in the arena.")
+        self.assertIn("\nscripted ", said)
+        self.assertEqual([box.closed for box in Box.made], [True])
 
     def test_a_game_the_player_gives_up_doesnt_count(self):
         script = self.tmp / "quitter.py"

@@ -928,7 +928,8 @@ class TheCommand(unittest.TestCase):
             if args.against == "forager":
                 raise BenchmarkError("the game didn't finish")
 
-        ready = lambda args, opponents, limits=None: play.Setup({}, args.model, "codex", args.effort, {}, None, Path("bitbath"), {}, None)
+        ready = lambda args, opponents, limits=None: play.Setup({}, args.model, "codex", args.effort, {}, None, Path("bitbath"),
+                                                                dict.fromkeys(opponents, "its command"), None)
         for against, auth in (("naval", None), ("forager", "another.json")):
             events.clear()
             given = ["--model", "gpt-6-luna", "--effort", "high", "--against", against, "--account"]

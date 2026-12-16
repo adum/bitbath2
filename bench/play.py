@@ -1,13 +1,14 @@
 """`python benchmark.py play`: a model plays a game itself, giving its
-orders by hand, against one of a track's reference bots (SPEC §5, mode 1).
-It measures how well the model plays, where the rest of the benchmark
-measures the bot it can build.
+orders by hand, against one of a track's reference bots or another bot of
+the season (SPEC §5, mode 1). It measures how well the model plays, where
+the rest of the benchmark measures the bot it can build.
 
 `player.py` is the model's side of a game. The runner starts it like any
 bot and takes its seat off the clock. The model writes no code and runs
 none, and it sees only what its side of the game is sent, so there is
-nothing here to sandbox: the opponent is one of the repository's own bots,
-and the game is played on this machine, outside the arena's container.
+nothing of its to sandbox, and the game is played on this machine. The
+opponent runs here too if it is one of the repository's own bots. Any other
+is in a container, as in the arena (entrant.py).
 
 A game's record is a directory in plays/:
 
@@ -37,6 +38,7 @@ import time
 from pathlib import Path, PurePosixPath
 
 from . import tracks, uploads
+from .entrant import KINDS, Entrant
 from .harnesses import KEYS_FILE, PROVIDERS, keys_file
 from .models import PRICES, ModelError, OpenAI, cost
 from .player import FLOOR, LIMITS
@@ -133,6 +135,13 @@ def opponent(track, name):
     return " ".join([quoted(binary.relative_to(ROOT) if binary.is_relative_to(ROOT) else binary), *program[1:]])
 
 
+def across(track, name):
+    """Who plays the other side: the command that runs a reference bot, or
+    an `Entrant` for another of the season's bots, whose container is opened
+    for the game."""
+    return opponent(track, name) if name in track["references"] else Entrant(track, name)
+
+
 def built(name, files, program, build):
     """The program of a reference bot that has to be built, in a directory of
     its own under BUILT that holds its files side by side, as the arena
@@ -196,7 +205,7 @@ class Setup:
     limits: dict
     prices: dict
     binary: Path
-    opponents: dict     # each reference bot the command plays, with the command that runs it
+    opponents: dict     # each bot the command plays, with the command that runs it or its Entrant
     key: str
 
 
@@ -255,7 +264,7 @@ def ready(args, opponents, limits=None):
         raise BenchmarkError(f"--max-cost needs prices, and there are none on file for {args.model}: give "
                              "--prices too")
     binary = runner()
-    others = {name: opponent(track, name) for name in opponents}
+    others = {name: across(track, name) for name in opponents}
     effort = None if provider == "scripted" else args.effort
     key = None
     if provider == "openai":
@@ -277,6 +286,7 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
     the replay, and `rated` what makes the game one of a player's rated ones.
     `room` is the container that a game on an account has its program in."""
     track, limits, other = setup.track, setup.limits, setup.opponents[against]
+    other, entrant = (other.command, other.about) if isinstance(other, Entrant) else (other, None)
     play_id = play_id or (dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S-")
                           + f"{bot_name(setup.model)}-vs-{against}")
     directory, again = PLAYS / play_id, 1
@@ -303,6 +313,8 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
               "commit": commit(), "started": now()}
     if rated:
         record["rated"] = rated
+    if entrant:
+        record["entrant"] = entrant
     if room:
         record[setup.provider] = {key: room.about[key] for key in ("version", "image", "offered")}
     write_json(directory / "play.json", record)
@@ -380,17 +392,24 @@ def play(args):
     if not args.model or not args.against:
         raise BenchmarkError("play needs --model and --against, or --list for the games played so far")
     setup = ready(args, [args.against])
-    if setup.provider not in PROGRAMS:
-        return one(args, setup)
-    print(setting_up(setup), flush=True)
-    room = room_for(args, setup)
+    other, room = setup.opponents[args.against], None
     try:
-        if room.spent:
-            raise BenchmarkError(f"the plan has nothing left for a game: {room.spent}")
-        print(through(room, args.model))
+        if isinstance(other, Entrant):
+            print(f"Building {args.against}, one of {other.season}'s {KINDS[other.bot['kind']]}, in a container with no "
+                  "network, as in the arena.", flush=True)
+            other.open()
+        if setup.provider in PROGRAMS:
+            print(setting_up(setup), flush=True)
+            room = room_for(args, setup)
+            if room.spent:
+                raise BenchmarkError(f"the plan has nothing left for a game: {room.spent}")
+            print(through(room, args.model))
         return one(args, setup, room)
     finally:
-        room.close()
+        if room is not None:
+            room.close()
+        if isinstance(other, Entrant):
+            other.close()
 
 
 def setting_up(setup):
@@ -473,8 +492,10 @@ def provider_key(name):
 
 def environment(name, key):
     """The game's environment: this one without any provider's key, plus the
-    one key the player needs. The runner hands its environment to both bots,
-    so the opponent, one of the repository's own bots, has that key too."""
+    one key the player needs. The runner hands its environment to both
+    bots, so an opponent that is one of the repository's own has that key
+    too. One in a container isn't given it: `docker exec` passes on only
+    what it is told to."""
     secret = {key_name for _, names in PROVIDERS.values() for key_name in names}
     env = {k: v for k, v in os.environ.items() if k not in secret}
     if key:
@@ -772,7 +793,10 @@ def listing():
 def add_arguments(p):
     p.add_argument("--model", help="the model that plays, such as gpt-6-luna or, with --account, claude-opus-5-5; "
                                    "`scripted` plays by a few fixed rules with no model, to try the harness out")
-    p.add_argument("--against", metavar="BOT", help="the reference bot it plays, by its name in the track")
+    p.add_argument("--against", metavar="BOT",
+                   help="the bot it plays, by its name in the arena's ratings: one of the track's reference bots, or an "
+                        "LLM entry or a guest of the season the homepage shows, which plays in a container as it does "
+                        "in the arena")
     p.add_argument("--track", default="islets", choices=TRACKS, help="the game they play (default: islets)")
     p.add_argument("--provider", default="openai", choices=("openai",), help="whose API the model is behind (default: openai)")
     p.add_argument("--effort", default="medium", help="the model's reasoning effort (default: medium)")

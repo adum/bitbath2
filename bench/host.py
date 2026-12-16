@@ -129,6 +129,19 @@ def manifest(archive):
     return found["run"], found.get("build")
 
 
+def install(docker, container, bot):
+    """Puts a bot's files into its directory in the container and builds it
+    there, as the arena does. Afterward its group can read the directory,
+    and no bot can write to it."""
+    directory, group = bot["directory"], str(bot["group"])
+    docker.put(container, bot["archive"], directory)
+    docker.run(container, "sh", "-c", OWN, "sh", group, directory)
+    if bot["build"]:
+        docker.run(container, "sh", "-c", COMMAND, "sh", directory, *shlex.split(bot["build"]),
+                   user=f"{group}:{group}", workdir=directory, timeout=900)
+    docker.run(container, "sh", "-c", LOCK, "sh", group, directory)
+
+
 def language(run, build):
     """The language a bot is written in, as the bot index spells it, if its commands say."""
     first = (shlex.split(run) or [""])[0].rsplit("/", 1)[-1]
@@ -395,14 +408,8 @@ class Host:
                 raise BenchmarkError(done)
             say(f"building {name} for its first game")
             started = time.monotonic()
-            directory = bot["directory"]
             try:
-                self.docker.put(self.container, bot["archive"], directory)
-                self.docker.run(self.container, "sh", "-c", OWN, "sh", str(bot["group"]), directory)
-                if bot["build"]:
-                    self.docker.run(self.container, "sh", "-c", COMMAND, "sh", directory, *shlex.split(bot["build"]),
-                                    user=f"{bot['group']}:{bot['group']}", workdir=directory, timeout=900)
-                self.docker.run(self.container, "sh", "-c", LOCK, "sh", str(bot["group"]), directory)
+                install(self.docker, self.container, bot)
             except BenchmarkError as e:
                 self.built[name] = f"{name} didn't build: {e}"[-2000:]
                 say(f"{self.built[name]}. The site stops offering it.")

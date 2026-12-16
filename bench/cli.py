@@ -291,8 +291,8 @@ def main():
     p.add_argument("--memory", default="12g", help="memory for the bots' container (default: 12g)")
     p.set_defaults(run=cmd_host)
 
-    p = commands.add_parser("play", help="have a model play a game itself, giving its orders by hand, against a "
-                                         "reference bot")
+    p = commands.add_parser("play", help="have a model play a game itself, giving its orders by hand, against one of "
+                                         "the bots")
     from .play import add_arguments
     add_arguments(p)
     p.set_defaults(run=cmd_play)
