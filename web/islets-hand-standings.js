@@ -58,6 +58,32 @@ const ISLETS_HAND_STANDINGS = {
       "dollars": null
     },
     {
+      "player": "claude-haiku-5-5-xhigh-cc-hand",
+      "model": "claude-haiku-5-5",
+      "effort": "xhigh",
+      "provider": "claude-code",
+      "claude-code": [
+        "2.1.325"
+      ],
+      "rating": 1145,
+      "deviation": 282,
+      "interval": [
+        710,
+        1635
+      ],
+      "provisional": true,
+      "wins": 4,
+      "draws": 0,
+      "losses": 0,
+      "stage": 1,
+      "bots": [],
+      "turns": 152,
+      "short": 15,
+      "tokens": 18335,
+      "seconds": 83.9,
+      "dollars": null
+    },
+    {
       "player": "gpt-6-luna-high-codex-hand",
       "model": "gpt-6-luna",
       "effort": "high",
