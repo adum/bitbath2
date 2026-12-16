@@ -65,22 +65,22 @@ const ISLETS_HAND_STANDINGS = {
       "claude-code": [
         "2.1.325"
       ],
-      "rating": 1145,
-      "deviation": 282,
+      "rating": 1238,
+      "deviation": 153,
       "interval": [
-        710,
-        1635
+        990,
+        1490
       ],
       "provisional": true,
-      "wins": 4,
+      "wins": 7,
       "draws": 0,
-      "losses": 0,
-      "stage": 1,
+      "losses": 3,
+      "stage": 2,
       "bots": [],
-      "turns": 152,
-      "short": 15,
-      "tokens": 18335,
-      "seconds": 83.9,
+      "turns": 412,
+      "short": 36,
+      "tokens": 17975,
+      "seconds": 82.6,
       "dollars": null
     },
     {
