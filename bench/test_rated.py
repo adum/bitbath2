@@ -30,7 +30,8 @@ from unittest import mock
 from bench import arena, cli, play, rated, uploads
 from bench.player import LIMITS
 from bench.sandbox import ROOT, BenchmarkError, archive_of
-from bench.test_play import arguments, entered, no_containers, runner_built
+from bench.test_play import (arguments, entered, held, no_containers, pauser, runner_built, standings_line,
+                             unstamped)
 
 # The reference bots' ratings as the bots' table has them, and as a rated game takes them.
 RATINGS = {"supply": 138.2, "forager": 604.5, "naval": 1000.0, "brigantine": 1276.6, "armada": 1582.49,
@@ -256,11 +257,6 @@ class Heard(io.StringIO):
         if self.text in said:
             self.then()
         return super().write(said)
-
-
-def unstamped(text):
-    """What a run printed, without the times of day."""
-    return re.sub(r"\[\d\d:\d\d\]", "[..]", text)
 
 
 class Players(unittest.TestCase):
@@ -678,14 +674,67 @@ class GamesAtOnce(unittest.TestCase):
 
         def say(text):
             self.said.append(text)
-            if "going:" in text:
+            if "round" in text:
                 runner.release.set()
 
-        with mock.patch.object(rated, "BEAT", 0.05), mock.patch.object(rated, "run", runner):
+        with mock.patch.object(play, "BEAT", 0.05), mock.patch.object(rated, "run", runner):
             done, stopped = rated.together(setup(), specs, self.begin, 2, say=say)
         self.assertIsNone(stopped)
-        self.assertEqual(unstamped(self.said[0]), "  [..] going: naval/1 round 12, supply/2 round 24; $1.10 so far")
+        # Each game has a line, then the run has one. Here the games have no replay to tell the armies by. What the
+        # lines mean is said once, by the first game in them.
+        self.assertEqual([unstamped(text) for text in self.said[:2]], [
+            "  How each game stands, once a minute, with the model's numbers before the bot's. naval/1 is the game "
+            "against naval in which the model moves first.",
+            "  [..] naval/1 round 13; 500k tokens in, 1.0M out\n"
+            "          supply/2 round 25; 500k tokens in, 1.0M out\n"
+            "          $1.10 so far"])
+        self.assertEqual(sum("once a minute" in text for text in self.said), 1)
         self.assertEqual([done[spec]["void"] for spec in specs], [None, None])
+
+    def test_on_several_maps_a_game_is_called_by_its_map_too(self):
+        specs = [("supply", 2, 1001), ("supply", 2, 1002)]
+        runner = Runner({spec: "slow" for spec in specs})
+
+        def say(text):
+            self.said.append(unstamped(text))
+            if "round" in text:
+                runner.release.set()
+
+        with mock.patch.object(play, "BEAT", 0.05), mock.patch.object(rated, "run", runner):
+            rated.together(setup(), specs, self.begin, 2, say=say)
+        self.assertTrue(self.said[0].endswith(" supply/2 on map 1001 is the game against supply in which the model "
+                                              "moves second."), self.said[0])
+        self.assertEqual([line.split(";")[0].strip() for line in self.said[1].splitlines()[:2]],
+                         ["[..] supply/2 on map 1001 round 25", "supply/2 on map 1002 round 25"])
+
+    def test_a_game_that_ends_while_the_games_are_looked_at_isnt_said_to_go_on(self):
+        specs = [("naval", 1, 1001), ("supply", 1, 1001)]
+        inner, over, looks = Runner({specs[0]: "slow"}), threading.Event(), []
+
+        def runner(game, stop):
+            if game.record["opponent"] == "supply":
+                over.wait(20)
+            return inner(game, stop)
+
+        def progress(setup, game):
+            looks.append(game.record["opponent"])
+            if game.record["opponent"] == "supply":
+                over.set()
+                while not any("supply, moving first" in line for line in self.said):
+                    time.sleep(0.01)
+            return "round 5 of 300", 3600
+
+        def say(text):
+            self.said.append(unstamped(text))
+            if "round 5" in text:
+                inner.release.set()
+
+        with mock.patch.object(play, "BEAT", 0.3), mock.patch.object(rated, "run", runner), \
+                mock.patch.object(play, "progress", progress):
+            done, _ = rated.together(setup(), specs, self.begin, 2, say=say)
+        self.assertEqual((sorted(done), looks[:2]), (specs, ["naval", "supply"]))
+        self.assertIn("  [..] supply, moving first, map 1001: lost by cities in round 300; $1.10", self.said[0])
+        self.assertEqual(self.said[2], "  [..] naval/1 round 5 of 300\n          up to 1 h more at this pace; $1.65 so far")
 
     def test_a_game_that_cant_be_begun_ends_the_run_once_the_others_are_over(self):
         specs = [(bot, 1, 1001) for bot in ("supply", "forager", "naval")]
@@ -774,11 +823,11 @@ class GamesAtOnce(unittest.TestCase):
     def test_how_much_of_the_plan_is_used(self):
         # The most-used of the plan's limits is the one that counts, by the last word of each game.
         five = {"used_percent": 61.5, "window_minutes": 300}
-        words = [rated.last_told(one) for one in (through(45), through(50, first=99), None, {}, {"limits": {}})]
+        words = [play.last_told(one) for one in (through(45), through(50, first=99), None, {}, {"limits": {}})]
         self.assertEqual(words[2:], [None] * 3)
-        self.assertEqual(rated.plan_used(words), (50, "weekly limit"))
-        self.assertEqual(rated.plan_used([*words, {"primary": five, "secondary": None}]), (61.5, "5-hour limit"))
-        self.assertIsNone(rated.plan_used([None, {}, {"primary": {}}, {"primary": None}]))
+        self.assertEqual(play.plan_used(words), (50, "weekly limit"))
+        self.assertEqual(play.plan_used([*words, {"primary": five, "secondary": None}]), (61.5, "5-hour limit"))
+        self.assertIsNone(play.plan_used([None, {}, {"primary": {}}, {"primary": None}]))
         # A run is at its end at the percent it was given, and not only past it.
         said = "the plan's weekly limit is at 50% used, and --max-plan is 50"
         self.assertEqual([rated.reached((percent, "weekly limit"), 50) for percent in (49.9, 50)], [None, said])
@@ -804,14 +853,16 @@ class GamesAtOnce(unittest.TestCase):
 
         def say(text):
             self.said.append(text)
-            if "going:" in text:
+            if "round" in text:
                 runner.release.set()
 
-        with mock.patch.object(rated, "BEAT", 0.05), mock.patch.object(rated, "run", runner):
+        with mock.patch.object(play, "BEAT", 0.05), mock.patch.object(rated, "run", runner):
             done, stopped = rated.together(setup(account=True), specs, self.begin, 2, say=say, plan=90)
         self.assertIsNone(stopped)
-        self.assertEqual(unstamped(self.said[0]),
-                         "  [..] going: naval/1 round 12, supply/2 round 24; the plan's weekly limit at 31.5% used")
+        self.assertEqual(unstamped(self.said[1]),
+                         "  [..] naval/1 round 13; 500k tokens in, 1.0M out\n"
+                         "          supply/2 round 25; 500k tokens in, 1.0M out\n"
+                         "          the plan's weekly limit at 31.5% used")
         self.assertEqual([done[spec]["void"] for spec in specs], [None, None])
 
     def test_a_games_room_is_closed_when_the_game_is_over(self):
@@ -1654,6 +1705,22 @@ class ThroughTheRunner(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(rated.publish(self.root, "islets", site), 0)
         self.assertEqual(site.sent, [])
+
+    def test_a_run_says_how_its_games_stand(self):
+        said, specs = [], [("supply", 1, 1001), ("supply", 2, 1001)]
+        with mock.patch.object(play, "player_command", pauser(self.tmp)), mock.patch.object(play, "BEAT", 0.2):
+            ready = play.ready(arguments("--model", "scripted", "--against", "supply"), ["supply"])
+            done, stopped = rated.together(
+                ready, specs, lambda spec: play.begin(ready, spec[0], spec[2], spec[1], name="scripted-hand",
+                                                      play_id=f"a-game-p{spec[1]}"), 2, say=said.append)
+        self.assertEqual((sorted(done), stopped, [done[spec]["void"] for spec in specs]), (specs, None, [None, None]))
+        self.assertEqual(said[0], "  How each game stands, once a minute, with the model's numbers before the bot's. "
+                                  "supply/1 is the game against supply in which the model moves first.")
+        told = [line.split("] ")[-1].strip() for text in said for line in text.splitlines()]
+        for bot, side, _ in specs:
+            had = held(play.PLAYS / done[bot, side, 1001]["id"] / "replay.bbr")
+            self.assertIn(f"{bot}/{side} round 3 of 8: {standings_line(had, side, 3)}", told)
+        self.assertIn("up to 1 min more at this pace", told)
 
     def test_a_run_that_is_stopped_leaves_nothing_running(self):
         beats, script = self.tmp / "beats.txt", self.tmp / "heartbeat.py"

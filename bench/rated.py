@@ -65,9 +65,7 @@ STAGES = {"islets": (("supply", "forager", "naval"), ("brigantine", "armada"), (
 # For each track, the bots' table on the site and the players'.
 BOTS = {"islets": "islets-standings.js"}
 TABLE = {"islets": "islets-hand-standings.js"}
-# Seconds between the lines that say where a run's games have got to, and
-# between looks at what the run has cost.
-BEAT = 300
+# Seconds between looks at what a run has cost.
 LOOK = 5
 # How often one run starts a game that keeps not counting, before it gives up.
 TRIES = 2
@@ -405,29 +403,9 @@ class Enough(Exception):
     """Raised for a game that isn't to begin, nor any after it, with why."""
 
 
-def last_told(through):
-    """What Codex last told a game of the plan's limits, by what the game
-    keeps of it (`through`)."""
-    return ((through or {}).get("limits") or {}).get("last")
-
-
-def plan_used(words):
-    """How much of an account's plan is used, by what Codex said of its
-    limits to some games or to the rooms they are played in: the most-used
-    limit as (the percent used, what the limit is called), or None where it
-    has said nothing."""
-    most = None
-    for limits in words:
-        for limit in (limits or {}).values():
-            percent = (limit or {}).get("used_percent")
-            if isinstance(percent, (int, float)) and (most is None or percent > most[0]):
-                most = (percent, games.window(limit.get("window_minutes")))
-    return most
-
-
 def plan_at(room):
-    """How much of the plan is used as a room opens (`plan_used`)."""
-    now = plan_used([room.limits])
+    """How much of the plan is used as a room opens (`games.plan_used`)."""
+    now = games.plan_used([room.limits])
     if now is None:
         raise BenchmarkError("Codex didn't say how much of the plan is used, which is what --max-plan goes by: run "
                              "this again to go on")
@@ -444,9 +422,9 @@ def reached(now, plan):
 def hear(heard, records):
     """Keeps the last that a run's games were told of the plan, in `heard`:
     by the one that ended last."""
-    told = [record for record in records if last_told(record.get("through"))]
+    told = [record for record in records if games.last_told(record.get("through"))]
     if told:
-        heard["last"] = last_told(max(told, key=lambda record: record["finished"])["through"])
+        heard["last"] = games.last_told(max(told, key=lambda record: record["finished"])["through"])
 
 
 def title(spec):
@@ -475,7 +453,7 @@ def together(setup, specs, begin, at_once, most=None, before=0.0, say=print, pla
     games' records by spec, and why the run was stopped or began no more
     games, if that kept one from its end or its beginning."""
     stop, slots, lock = threading.Event(), threading.Semaphore(at_once), threading.Lock()
-    going, done, why, enough, failed, cut = {}, {}, [], [], [], []
+    going, done, why, enough, failed, cut, explained = {}, {}, [], [], [], [], []
 
     def one(spec):
         with slots:
@@ -520,8 +498,30 @@ def together(setup, specs, begin, at_once, most=None, before=0.0, say=print, pla
         """Of the plan, by the games that are going: theirs is the latest word."""
         with lock:
             directories = [game.directory for game in going.values()]
-        return plan_used(last_told((games.read_json(directory / "summary.json") or {}).get("through"))
-                         for directory in directories)
+        return games.plan_used(games.last_told((games.read_json(directory / "summary.json") or {}).get("through"))
+                               for directory in directories)
+
+    def label(spec):
+        bot, side, seed = spec
+        return f"{bot}/{side}" + (f" on map {seed}" if len({seed for _, _, seed in specs}) > 1 else "")
+
+    def status():
+        """Says how the games going stand. A look at one takes a moment, and
+        the lock isn't held for it: a game that ends meanwhile is left out."""
+        with lock:
+            now = sorted(going.items())
+        stands = [(spec, *games.progress(setup, game)) for spec, game in now]
+        used_by_now = games.used_so_far(setup, so_far(), used())
+        with lock:
+            still = [(spec, line, left) for spec, line, left in stands if spec in going]
+            if still and not explained:
+                bot, side, _ = first = still[0][0]
+                explained.append(first)
+                say("  How each game stands, once a minute, with the model's numbers before the bot's. "
+                    f"{label(first)} is the game against {bot} in which the model moves "
+                    f"{'first' if side == 1 else 'second'}.")
+            if still:
+                say(games.news([(f"{label(spec)} {line}", left) for spec, line, left in still], used_by_now))
 
     threads = [threading.Thread(target=one, args=(spec,), daemon=True) for spec in specs]
     for thread in threads:
@@ -540,17 +540,9 @@ def together(setup, specs, begin, at_once, most=None, before=0.0, say=print, pla
                     if full:
                         why.append(full)
                         stop.set()
-            if time.monotonic() - told >= BEAT:
+            if time.monotonic() - told >= games.BEAT:
                 told = time.monotonic()
-                with lock:
-                    rounds = [(spec, (games.read_json(game.directory / "summary.json") or {}).get("round", 0))
-                              for spec, game in going.items()]
-                where = ", ".join(f"{spec[0]}/{spec[1]} round {number}" for spec, number in sorted(rounds))
-                if where:
-                    now = used() if setup.provider == "codex" else None
-                    price = (f"; ${so_far():.2f} so far" if setup.prices
-                             else f"; the plan's {now[1]} at {now[0]:g}% used" if now else "")
-                    say(f"  [{datetime.now():%H:%M}] going: {where}{price}")
+                status()
     except KeyboardInterrupt:
         why.append("the run was interrupted")
         stop.set()
@@ -658,7 +650,7 @@ def stages(args, setup, against, player, seeds):
                           f" At {plan:g}%, no new game begins, and the games in progress "
                           + ("are stopped and don't count." if halts else "play to their ends.")))
                 if on_account:
-                    enough = reached(plan_used([heard["last"]]), plan)
+                    enough = reached(games.plan_used([heard["last"]]), plan)
             if enough:
                 print(f"The run ends with {games.some(len(due), 'game')} of stage {number} still to play: {enough}. Run "
                       "this again with a higher --max-plan, or once the limit has reset, to go on.")

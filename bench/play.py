@@ -26,15 +26,17 @@ import dataclasses
 import datetime as dt
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path, PurePosixPath
 
-from . import tracks
+from . import tracks, uploads
 from .harnesses import KEYS_FILE, PROVIDERS, keys_file
 from .models import PRICES, ModelError, OpenAI, cost
 from .player import FLOOR, LIMITS
@@ -61,6 +63,12 @@ ENDED = {"replies": "out of replies", "tokens": "out of tokens", "time": "out of
          "silent": "it called no tool", "unanswered": "no more replies came", "won": "the game was won",
          "over": "the game ended", "stopped": "the player stopped"}
 SHORT = ("replies", "tokens", "time", "silent")
+# Seconds between the times that a command says how the games it is playing
+# stand. Of a turn that has gone on for LONG seconds it says how long that is.
+BEAT = 60
+LONG = 120
+# What a side had as a turn of its began, in the runner's text of a replay.
+HOLDS = re.compile(r"^  P([12]) .* bread +\d+ +cities +(\d+) +units +(\d+) +army +(\d+) ", re.MULTILINE)
 
 
 def changed_since(program, sources):
@@ -377,8 +385,17 @@ def one(args, setup, room=None):
           + (f", in a game cut to {args.rounds} rounds." if args.rounds else "."))
     print(f"  A turn: {limits['replies']} replies, {limits['tokens']:,} tokens, {limits['seconds']} seconds."
           + (f" Effort: {setup.effort}." if setup.effort else ""))
+    print("  Once a minute it says how the game stands, with the model's numbers before the bot's.")
+
+    def status():
+        summary = read_json(directory / "summary.json") or {}
+        usage = (summary.get("totals") or {}).get("usage")
+        dollars = cost(usage, setup.prices) if usage and setup.prices else 0.0
+        plan = plan_used([last_told(summary.get("through"))])
+        return news([progress(setup, game)], used_so_far(setup, dollars, plan))
+
     try:
-        follow(game.command, directory, args.verbose, game.env)
+        follow(game.command, directory, args.verbose, game.env, status)
     except KeyboardInterrupt:
         finish(setup, game, "the game was interrupted")
         raise
@@ -465,9 +482,92 @@ class Tail:
         return data[:end].decode("utf-8", "replace").splitlines()
 
 
-def follow(command, directory, verbose, env):
+def standing(binary, replay, side):
+    """What each side of a game that is going has, by its replay so far, and
+    the rules' last round: the model's `side` as the turn it is in began, and
+    the other as its latest turn did. Neither is there where it can't be told.
+
+    These are the true numbers of both sides, for whoever runs the command.
+    The model is told what its side can see, and these mustn't reach it."""
+    try:
+        data = Path(replay).read_bytes()
+        lines = data[:data.rfind(b"\n") + 1].splitlines()     # a line still being written waits
+        last = json.loads(lines[-1])
+        limit = next((int(line.split()[2]) for line in json.loads(lines[0])["setup"]
+                      if line.startswith("RULE round_limit ")), None)
+        # The runner's text of a replay has what a side holds as each of its turns begins, and it wants a result.
+        # So the copy it reads goes on to the turn the model is in, with no orders, and ends there by a forfeit. A
+        # turn that would end the game by the rules, as the last round's can, doesn't go with that, and is left out.
+        end = [] if last["type"] == "result" else [{"type": "result", "winner": 3 - side, "reason": "crash"}]
+        ways = [end]
+        if last["type"] == "turn" and last["player"] != side:
+            turn = {"type": "turn", "player": side, "round": last["round"] + (side == 1), "orders": []}
+            ways.insert(0, [turn, *end])
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            copy = Path(tmp, "so-far.bbr")
+            for more in ways:
+                copy.write_bytes(b"\n".join([*lines, *(json.dumps(record).encode() for record in more)]) + b"\n")
+                shown = subprocess.run([str(binary), "replay", str(copy), "--text"], stdin=subprocess.DEVNULL,
+                                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
+                if shown.returncode == 0:
+                    break
+    except (OSError, ValueError, LookupError, TypeError, subprocess.SubprocessError):
+        return {}, None
+    return {int(player): {"army": int(army), "cities": int(cities), "units": int(units)}
+            for player, cities, units, army in HOLDS.findall(shown.stdout)}, limit
+
+
+def progress(setup, game):
+    """How a game that is going stands, in a line: the round it is in, what
+    the model has against what the bot has, and the tokens of the turns the
+    model has finished. With it, how many seconds the game would still take
+    at the pace of those turns, if it went on to the rules' last round."""
+    directory, side = game.directory, game.record["side"]
+    summary = read_json(directory / "summary.json") or {}
+    totals, done = summary.get("totals") or {}, summary.get("round", 0)
+    sides, last = standing(setup.binary, directory / "replay.bbr", side)
+    line = f"round {min(done + 1, last)} of {last}" if last else f"round {done + 1}"
+    try:
+        since = time.time() - (directory / ("summary.json" if summary else "play.json")).stat().st_mtime
+    except OSError:
+        since = 0
+    if since >= LONG:
+        line += f", {uploads.minutes(since)} into the turn"
+    mine, theirs = sides.get(side), sides.get(3 - side)
+    if mine and theirs:
+        line += ": " + ", ".join(f"{what} {mine[what]} vs {theirs[what]}" for what in mine)
+    usage = totals.get("usage") or {}
+    if usage.get("output"):
+        line += f"; {short(usage['input'])} tokens in, {short(usage['output'])} out"
+    return line, (last - done) * totals["seconds"] / totals["turns"] if last and totals.get("turns") else 0
+
+
+def short(number):
+    """A number of tokens in a few characters: 950, 25k, 4.1M."""
+    return str(number) if number < 1000 else f"{number / 1e3:.0f}k" if number < 999_500 else f"{number / 1e6:.1f}M"
+
+
+def used_so_far(setup, dollars, plan):
+    """What has been used, as the status has it: dollars on a key, and on an
+    account how much of its plan, by `plan_used`."""
+    if setup.prices:
+        return f"${dollars:.2f} so far"
+    return f"the plan's {plan[1]} at {plan[0]:g}% used" if plan else ""
+
+
+def news(games, used):
+    """The status that is printed once a minute: how each of some games
+    stands, by `progress`, then how long they may go on and what is used."""
+    left = max(seconds for _, seconds in games)
+    rest = [f"up to {uploads.minutes(left)} more at this pace" if left else "", used]
+    lines = [line for line, _ in games] + ["; ".join(part for part in rest if part)]
+    return f"  [{dt.datetime.now():%H:%M}] " + "\n          ".join(line for line in lines if line)
+
+
+def follow(command, directory, verbose, env, status):
     """Runs the game, printing the runner's lines and each of the model's
-    turns, as the player records it, in the order they happened."""
+    turns, as the player records it, in the order they happened, and what
+    `status` says every BEAT seconds."""
     process = subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                text=True, encoding="utf-8", errors="replace")
     said = []
@@ -478,7 +578,7 @@ def follow(command, directory, verbose, env):
 
     listener = threading.Thread(target=listen, daemon=True)
     listener.start()
-    turns, heard = Tail(directory / "turns.jsonl"), 0
+    turns, heard, told = Tail(directory / "turns.jsonl"), 0, time.monotonic()
     try:
         while True:
             over = process.poll() is not None
@@ -495,6 +595,9 @@ def follow(command, directory, verbose, env):
                 print("\n".join(lines), flush=True)
             if over:
                 break
+            if time.monotonic() - told >= BEAT:
+                told = time.monotonic()
+                print(status(), flush=True)
             time.sleep(0.5)
     except KeyboardInterrupt:
         process.terminate()
@@ -567,6 +670,26 @@ def plan_use(limits):
             continue
         parts.append(f"the plan's {window(minutes)} went from {before:g}% used to {after:g}%")
     return ": " + ", and ".join(parts) if parts else ""
+
+
+def last_told(through):
+    """What Codex last told a game of the plan's limits, by what the game
+    keeps of it (`through`)."""
+    return ((through or {}).get("limits") or {}).get("last")
+
+
+def plan_used(words):
+    """How much of an account's plan is used, by what Codex said of its
+    limits to some games or to the rooms they are played in: the most-used
+    limit as (the percent used, what the limit is called), or None where it
+    has said nothing."""
+    most = None
+    for limits in words:
+        for limit in (limits or {}).values():
+            percent = (limit or {}).get("used_percent")
+            if isinstance(percent, (int, float)) and (most is None or percent > most[0]):
+                most = (percent, window(limit.get("window_minutes")))
+    return most
 
 
 def window(minutes):

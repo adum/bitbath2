@@ -64,7 +64,16 @@ class Journal:
     def summary(self, value):
         temporary = self.directory / "summary.json.tmp"
         temporary.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8", newline="\n")
-        temporary.replace(self.directory / "summary.json")
+        # The command that plays the game looks at the summary while the game goes on, and Windows won't replace a
+        # file that another program has open. It is open for an instant, so this is tried again, for up to 10 seconds.
+        for left in range(200, -1, -1):
+            try:
+                temporary.replace(self.directory / "summary.json")
+                break
+            except PermissionError:
+                if not left:
+                    raise
+                time.sleep(0.05)
 
     def log(self, text):
         with open(self.directory / "player.log", "a", encoding="utf-8", newline="\n") as f:

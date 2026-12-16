@@ -16,10 +16,12 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from collections import deque
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from bench import cli, play
@@ -871,6 +873,20 @@ class Turns(unittest.TestCase):
         self.assertEqual(totals["ended"], {"player": 1})
         self.assertEqual(totals["usage"]["output"], 400)
 
+    def test_the_summary_is_rewritten_though_another_program_is_reading_it(self):
+        # As the command that plays the game does, to say how it stands. Windows doesn't replace a file that is open.
+        journal = Journal(self.directory)
+        journal.summary({"round": 1})
+        reader = open(self.directory / "summary.json", encoding="utf-8")
+        threading.Timer(0.3, reader.close).start()
+        journal.summary({"round": 2})
+        self.assertEqual((self.summary(), [path.name for path in self.directory.iterdir()]), ({"round": 2}, ["summary.json"]))
+        # One that never lets go of it is an error in the end.
+        with mock.patch.object(Path, "replace", side_effect=PermissionError("in use")) as replace, \
+                mock.patch("bench.player.time.sleep") as sleep, self.assertRaises(PermissionError):
+            journal.summary({"round": 3})
+        self.assertEqual((replace.call_count, sleep.call_count), (201, 200))
+
     def test_the_next_turn_is_told_the_notes_and_the_orders(self):
         referee = Referee(INIT, TURN_1).answer("OK 2 1 2").then(TURN_2).then("GAMEOVER 0 draw")
         player = self.player(referee, say(give("move 1 to 2,1"), end("hold (2,1)")), say(end("still holding")))
@@ -1220,6 +1236,11 @@ def arguments(*given):
     return parser.parse_args(list(given))
 
 
+def unstamped(text):
+    """What a run printed, without the times of day."""
+    return re.sub(r"\[\d\d:\d\d\]", "[..]", text)
+
+
 RESULT = {"type": "result", "winner": 2, "reason": "cities", "round": 300,
           "stats": [{"timeouts": 0, "missed_turns": 0}, {"timeouts": 0, "missed_turns": 0}]}
 
@@ -1414,6 +1435,106 @@ class TheCommand(unittest.TestCase):
         self.assertEqual(out.getvalue(), "No game has been played by hand yet.\n")
 
 
+class HowAGameStands(unittest.TestCase):
+    """The lines that say once a minute how the games being played stand."""
+
+    ONE, TWO = {"army": 3318, "cities": 2, "units": 18}, {"army": 2602, "cities": 1, "units": 9}
+    USAGE = {"input": 4_123_456, "cached": 3_000_000, "written": 0, "output": 281_950, "reasoning": 200_000}
+
+    def setUp(self):
+        self.directory = Path(entered(self, tempfile.TemporaryDirectory()))
+        self.file("play.json", {})
+
+    def file(self, name, value, ago=0):
+        path = self.directory / name
+        path.write_text(json.dumps(value), encoding="utf-8")
+        os.utime(path, (time.time() - ago,) * 2)
+
+    def progress(self, side=1, sides=None, last=300):
+        sides = {1: self.ONE, 2: self.TWO} if sides is None else sides
+        with mock.patch.object(play, "standing", return_value=(sides, last)) as standing:
+            told = play.progress(SimpleNamespace(binary="a runner"), play.Game(self.directory, {"side": side}, [], {}))
+        standing.assert_called_once_with("a runner", self.directory / "replay.bbr", side)
+        return told
+
+    def test_a_game_in_a_line(self):
+        # Before the model has finished a turn, there is the round and what stands on the map.
+        self.assertEqual(self.progress(sides={}), ("round 1 of 300", 0))
+        self.assertEqual(self.progress(side=2), ("round 1 of 300: army 2602 vs 3318, cities 1 vs 2, units 9 vs 18", 0))
+        # It has finished 112 turns, at 78 seconds each, and is in the next.
+        self.file("summary.json", {"round": 112, "totals": {"turns": 112, "seconds": 8736.0, "usage": self.USAGE}})
+        self.assertEqual(self.progress(), ("round 113 of 300: army 3318 vs 2602, cities 2 vs 1, units 18 vs 9; 4.1M "
+                                           "tokens in, 282k out", 188 * 78))
+        # Where a side isn't known there are no numbers, rather than one side's.
+        self.assertEqual(self.progress(sides={1: self.ONE})[0], "round 113 of 300; 4.1M tokens in, 282k out")
+        self.assertEqual(self.progress(sides={}, last=None), ("round 113; 4.1M tokens in, 282k out", 0))
+        # With its last turn behind it, it isn't in a round after the last.
+        self.file("summary.json", {"round": 300, "totals": {"turns": 300, "seconds": 9000.0, "usage": {}}})
+        self.assertEqual(self.progress(sides={}), ("round 300 of 300", 0))
+
+    def test_a_long_turn_says_how_long_it_has_gone_on(self):
+        self.file("play.json", {}, ago=110)
+        self.assertEqual(self.progress(sides={})[0], "round 1 of 300")
+        self.file("play.json", {}, ago=200)
+        self.assertEqual(self.progress(sides={})[0], "round 1 of 300, 3 min into the turn")
+        # From the second turn on, it began when the one before it was written down.
+        self.file("summary.json", {"round": 7, "totals": {}}, ago=15)
+        self.assertEqual(self.progress(sides={})[0], "round 8 of 300")
+        self.file("summary.json", {"round": 7, "totals": {}}, ago=660)
+        self.assertEqual(self.progress()[0], "round 8 of 300, 11 min into the turn: army 3318 vs 2602, cities 2 vs 1, "
+                                             "units 18 vs 9")
+
+    def test_what_is_printed(self):
+        self.assertEqual([play.short(n) for n in (0, 950, 1000, 24_904, 999_499, 999_500, 4_123_456)],
+                         ["0", "950", "1k", "25k", "999k", "1.0M", "4.1M"])
+        paid, on_account = SimpleNamespace(prices={"input": 1}), SimpleNamespace(prices=None)
+        used = [play.used_so_far(paid, 1.1, None), play.used_so_far(on_account, 0.0, (28, "weekly limit")),
+                play.used_so_far(on_account, 0.0, None)]
+        self.assertEqual(used, ["$1.10 so far", "the plan's weekly limit at 28% used", ""])
+        # The game with the most still to go says how long that is.
+        self.assertEqual(unstamped(play.news([("supply/1 round 9 of 300", 600), ("supply/2 round 4 of 300", 14_700)],
+                                             used[0])),
+                         "  [..] supply/1 round 9 of 300\n          supply/2 round 4 of 300\n"
+                         "          up to 4 h 5 min more at this pace; $1.10 so far")
+        self.assertEqual(unstamped(play.news([("round 9", 0)], used[1])),
+                         "  [..] round 9\n          the plan's weekly limit at 28% used")
+        self.assertEqual(unstamped(play.news([("round 1 of 300", 0)], used[2])), "  [..] round 1 of 300")
+
+    def test_a_game_played_alone_says_what_it_has_used(self):
+        """What a command that plays one game prints of it, on a key and on an account."""
+        said = []
+        week = {"used_percent": 28.0, "window_minutes": 10080}
+
+        def follow(command, directory, verbose, env, status):
+            summary = {"round": 2, "totals": {"turns": 2, "seconds": 90.0,
+                                              "usage": {"input": 1_000_000, "cached": 0, "written": 0, "output": 1_000_000}},
+                       "through": {"limits": {"first": {}, "last": {"primary": week}}}}
+            (directory / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+            said.append(unstamped(status()))
+
+        for provider, prices in (("openai", {"input": 0.10, "cached": 0.01, "output": 0.50}), ("codex", None)):
+            setup = play.Setup({"name": "islets", "check_config": "configs/islets.toml"}, "a-model", provider, "high",
+                               {"replies": 8, "tokens": 32000, "seconds": 600, "notes": 2000}, prices, Path("no runner"),
+                               {"naval": "python bots/naval_bot.py"}, None)
+            with mock.patch.object(play, "PLAYS", self.directory / provider), mock.patch.object(play, "follow", follow), \
+                    contextlib.redirect_stdout(io.StringIO()) as out, \
+                    self.assertRaisesRegex(BenchmarkError, "the game didn't finish"):
+                play.one(arguments("--model", "a-model", "--against", "naval"), setup)
+            self.assertIn("\n  Once a minute it says how the game stands, with the model's numbers before the bot's.\n",
+                          out.getvalue())
+        self.assertEqual(said, ["  [..] round 3; 1.0M tokens in, 1.0M out\n          " + used
+                                for used in ("$0.60 so far", "the plan's weekly limit at 28% used")])
+
+    def test_a_replay_that_cant_be_read_tells_nothing(self):
+        replay = self.directory / "replay.bbr"
+        header = json.dumps({"type": "header", "setup": ["MAP 24 18", "RULE round_limit 300"]})
+        for written in (None, "", header[:20], "not json\n", "5\n", "{}\n", header + "\n"):
+            if written is not None:
+                replay.write_text(written, encoding="utf-8")
+            # There is no runner there either, and that is no reason to stop a game.
+            self.assertEqual(play.standing(self.directory / "no-runner", replay, 1), ({}, None), written)
+
+
 def runner_built():
     try:
         play.runner()
@@ -1459,6 +1580,53 @@ class Idler(Scripted):
 player.make = lambda settings, log=None: Idler()
 raise SystemExit(player.main(sys.argv[1:2]))
 """
+
+
+# A player that plays by rule and takes its time, above all over round 3.
+PAUSER = """\
+import sys, time
+sys.path.insert(0, sys.argv[2])
+import bench.player as player
+from bench.models import Scripted
+
+
+class Pauser(Scripted):
+    def ask(self, max_tokens):
+        time.sleep(1 if self.hand.state.round == 3 else 0.1)
+        return super().ask(max_tokens)
+
+
+player.make = lambda settings, log=None: Pauser()
+raise SystemExit(player.main(sys.argv[1:2]))
+"""
+
+
+def pauser(directory):
+    """In place of play.player_command: the player above, kept in a directory."""
+    script = Path(directory, "pauser.py")
+    script.write_text(PAUSER, encoding="utf-8", newline="\n")
+    return lambda settings: " ".join(play.quoted(part) for part in (sys.executable, script, settings, ROOT))
+
+
+def held(replay):
+    """What each side had as each of its turns began, by the runner's text of a whole game's replay."""
+    shown = subprocess.run([str(play.runner()), "replay", str(replay), "--text"], capture_output=True, text=True,
+                           check=True).stdout
+    had, turn_round = {}, 0
+    for line in shown.splitlines():
+        words = line.split()
+        if line.startswith("Round "):
+            turn_round = int(words[1])
+        elif line.startswith(("  P1 ", "  P2 ")) and "army" in words:
+            had[turn_round, int(words[0][1])] = {what: int(words[words.index(what) + 1])
+                                                 for what in ("army", "cities", "units")}
+    return had
+
+
+def standings_line(had, side, turn_round):
+    """How a game stands that is in the model's turn of a round, as it is printed."""
+    mine, theirs = had[turn_round, side], had[turn_round - (side == 1), 3 - side]
+    return ", ".join(f"{what} {mine[what]} vs {theirs[what]}" for what in ("army", "cities", "units"))
 
 
 @unittest.skipUnless(runner_built(), "the runner isn't built from the source as it stands")
@@ -1586,6 +1754,40 @@ class Games(unittest.TestCase):
         self.assertEqual(told, did)
         # It did take a city that way, and not just add to one.
         self.assertTrue([c for captures in did.values() for c in captures if c[2] == "captured"], did)
+
+    def test_how_a_game_stands_by_its_replay_so_far(self):
+        directory, _, _ = self.play("--rounds", "8", "--seed", "3")
+        whole = (directory / "replay.bbr").read_bytes()
+        had, lines = held(directory / "replay.bbr"), whole.splitlines(keepends=True)
+        self.assertEqual(sorted(had), [(n, side) for n in range(1, 9) for side in (1, 2)])
+        self.assertGreater(len({str(numbers) for numbers in had.values()}), 8)      # they do change from turn to turn
+        so_far, binary = self.tmp / "so-far.bbr", play.runner()
+        for at, line in enumerate(lines[1:], 1):
+            record = json.loads(line)
+            # With the next line half written, as it can be found while the game goes on.
+            so_far.write_bytes(b"".join(lines[:at + 1]) + b"".join(lines[at + 1:at + 2])[:30])
+            for side in (1, 2):
+                sides, last = play.standing(binary, so_far, side)
+                # The latest turn of each side that has had one.
+                latest = {turn["player"]: turn["round"] for turn in map(json.loads, lines[2:at + 1]) if "player" in turn}
+                if at == len(lines) - 2:
+                    latest = {}         # the rules have ended the game here, and its result isn't written yet
+                elif record["type"] == "turn" and record["player"] != side and (side, record["round"]) != (2, 8):
+                    # It is this side's turn, as the game had it. Player 2's last turn ends the game with no order.
+                    latest[side] = record["round"] + (side == 1)
+                self.assertEqual((sides, last), ({player: had[n, player] for player, n in latest.items()}, 8), (at, side))
+        self.assertEqual((directory / "replay.bbr").read_bytes(), whole)
+
+    def test_a_game_says_how_it_stands_while_it_is_played(self):
+        with mock.patch.object(play, "player_command", pauser(self.tmp)), mock.patch.object(play, "BEAT", 0.1):
+            directory, record, said = self.play("--rounds", "6", "--side", "2")
+        self.assertIsNone(record["void"])
+        line = standings_line(held(directory / "replay.bbr"), 2, 3)
+        self.assertIn(f"\n  [..] round 3 of 6: {line}\n          up to 1 min more at this pace\n", unstamped(said))
+        self.assertIn("\n  Once a minute it says how the game stands, with the model's numbers before the bot's.\n", said)
+        # The model was told none of it: its reports have its own side's army only, and no file of the game has these.
+        for path in directory.iterdir():
+            self.assertNotIn(line, path.read_text(encoding="utf-8"), path.name)
 
     def test_a_player_that_never_starts_doesnt_count(self):
         script = self.tmp / "absent.py"

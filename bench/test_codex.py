@@ -704,7 +704,7 @@ class HowMuchOfThePlanIsUsed(unittest.TestCase):
         limits, runs = self.asked(answer)
         self.assertEqual((limits, len(runs), self.slept), ({"primary": kept}, 1, 0))
         # The same form as a game's record of the plan has, so that the two can be set side by side.
-        self.assertEqual(rated.plan_used([limits]), (24, "weekly limit"))
+        self.assertEqual(play.plan_used([limits]), (24, "weekly limit"))
         limits, _ = self.asked({"result": {"rateLimits": {"primary": five, "secondary": week}}})
         self.assertEqual(limits, {"primary": {"used_percent": 3, "window_minutes": 300, "resets_at": None},
                                   "secondary": kept})
