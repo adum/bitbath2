@@ -10,13 +10,17 @@ var BitbathBots = (() => {
       .split("-").map(titleCase).join(" ").replace(/^Deepseek\b/, "DeepSeek");
   }
 
+  /** The programs that a model on an account is reached through, by the by-hand standings' word for each. */
+  const PROGRAMS = { codex: "Codex", "claude-code": "Claude Code" };
+
   /**
    * A model that plays by hand, by its row in the by-hand standings: GPT‑6 Luna · medium, with its reasoning effort.
-   * One reached through Codex on an account is another player than the model behind the API, and says so.
+   * One reached through a program on an account is another player than the model behind the API, and says so.
    */
   function handName(row) {
+    const program = PROGRAMS[row.provider];
     return name(row.model.split("/").pop().replace(/[^A-Za-z0-9_-]+/g, "-")) + (row.effort ? " · " + row.effort : "") +
-      (row.provider === "codex" ? " · Codex" : "");
+      (program ? " · " + program : "");
   }
 
   /** The mark of the bot's vendor, or a plain one. */
@@ -39,5 +43,5 @@ var BitbathBots = (() => {
     return "bot.html?" + new URLSearchParams(map === "micro" ? { id, map } : { id });
   }
 
-  return { name, handName, badge, page };
+  return { name, handName, badge, page, PROGRAMS };
 })();

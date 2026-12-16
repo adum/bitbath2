@@ -42,6 +42,7 @@ from .models import PRICES, ModelError, OpenAI, cost
 from .player import FLOOR, LIMITS
 from .run import bot_name, now, write_json
 from .sandbox import ROOT, BenchmarkError
+from .through import PROGRAMS
 
 PLAYS = ROOT / "plays"
 # Where play builds its own copy of a reference bot that has to be built: the
@@ -55,6 +56,13 @@ TRACKS = ("islets",)
 # seconds, and how long it waits for one reply.
 PATIENCE = 900
 TIMEOUT = 300
+# Fewer tokens a second than any model writes, for the longest that a reply
+# which fills a turn could take.
+SLOWEST = 15
+# The families of Claude, and their newest models so far. Claude Code takes
+# the family's name too, for whichever model is its newest by then.
+CLAUDES = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5",
+           "fable": "claude-fable-5-2"}
 # How a game ends by the rules (SPEC §6.4). Any other ending is a forfeit.
 ENDINGS = ("elimination", "cities", "army", "draw")
 # How a turn ended, other than by the player ending it, as it's printed. The
@@ -67,6 +75,9 @@ SHORT = ("replies", "tokens", "time", "silent")
 # stand. Of a turn that has gone on for LONG seconds it says how long that is.
 BEAT = 60
 LONG = 120
+# The plan's limits that are for one family of models, by Claude Code's names
+# for them.
+OF_A_FAMILY = {"seven_day_opus": "Opus", "seven_day_sonnet": "Sonnet", "seven_day_overage_included": "Fable"}
 # What a side had as a turn of its began, in the runner's text of a replay.
 HOLDS = re.compile(r"^  P([12]) .* bread +\d+ +cities +(\d+) +units +(\d+) +army +(\d+) ", re.MULTILINE)
 
@@ -192,12 +203,30 @@ class Setup:
 @dataclasses.dataclass
 class Game:
     """One game, with its record begun and its runner's command ready. A
-    game through Codex has the room its Codex is in, which is its own."""
+    game on an account has the room its Codex or Claude Code is in, which is
+    its own."""
     directory: Path
     record: dict
     command: list
     env: dict
     room: object = None
+
+
+def provider_of(args):
+    """How a command's model is reached: the name of its API's provider, or
+    of the program that it is played through on an account."""
+    if args.model == "scripted":
+        return "scripted"
+    claude = args.model.startswith("claude-")
+    if args.model in CLAUDES:
+        raise BenchmarkError(f"'{args.model}' is whichever {args.model.title()} is the newest: give the model's own "
+                             f"id, such as {CLAUDES[args.model]}, so that its name says which it was")
+    if claude and not args.account:
+        raise BenchmarkError(f"{args.model} plays by hand on your Claude account, through Claude Code: add --account. "
+                             "There is no way here to reach it with an API key")
+    if claude and args.auth_file:
+        raise BenchmarkError("--auth-file names a sign-in for Codex, and a Claude model is played through Claude Code")
+    return args.provider if not args.account else "claude-code" if claude else "codex"
 
 
 def ready(args, opponents, limits=None):
@@ -214,14 +243,14 @@ def ready(args, opponents, limits=None):
         raise BenchmarkError("a game on the account isn't paid for by the token, so it has no cost to cap: "
                              "--max-cost and --prices are for a game on an API key"
                              + (". What bounds a run of rated games on the account is --max-plan" if args.rated else ""))
-    provider = "scripted" if args.model == "scripted" else "codex" if args.account else args.provider
+    provider = provider_of(args)
     limits = dict(limits) if limits else {"replies": args.turn_replies, "tokens": args.turn_tokens,
                                           "seconds": args.turn_seconds, "notes": args.notes}
     if min(limits.values()) < 1 or (args.rounds is not None and args.rounds < 1):
         raise BenchmarkError("a turn's limits, and --rounds, are all at least 1")
     if limits["tokens"] < FLOOR:
         raise BenchmarkError(f"a turn needs at least {FLOOR} tokens: with fewer, the player would never be asked")
-    prices = None if provider in ("scripted", "codex") else prices_for(args)
+    prices = None if provider == "scripted" or provider in PROGRAMS else prices_for(args)
     if args.max_cost is not None and not prices:
         raise BenchmarkError(f"--max-cost needs prices, and there are none on file for {args.model}: give "
                              "--prices too")
@@ -246,7 +275,7 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
     """Begins a game's record in a new directory of PLAYS, and returns the
     game ready for the runner. `name` is what the model's side is called in
     the replay, and `rated` what makes the game one of a player's rated ones.
-    `room` is the container that a game through Codex has its Codex in."""
+    `room` is the container that a game on an account has its program in."""
     track, limits, other = setup.track, setup.limits, setup.opponents[against]
     play_id = play_id or (dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S-")
                           + f"{bot_name(setup.model)}-vs-{against}")
@@ -259,6 +288,8 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
     # Codex asks again by itself for a reply that stops part-way, once it has heard nothing of it for
     # 5 minutes, but it goes on waiting for one that never begins. Neither can be told from a long
     # reply. So a reply has as long there as a whole turn may take, which lets Codex see to the first.
+    # Claude Code sees to both, within about 6 minutes, and says when a reply is on its way: it has as
+    # long again from there.
     timeout = max(TIMEOUT, limits["seconds"]) if room else TIMEOUT
     settings = {"id": play_id, "model": setup.model, "provider": setup.provider, "effort": setup.effort,
                 "limits": limits, "directory": directory.as_posix(), "timeout": timeout, "patience": PATIENCE,
@@ -273,7 +304,7 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
     if rated:
         record["rated"] = rated
     if room:
-        record["codex"] = {key: room.about[key] for key in ("version", "image", "offered")}
+        record[setup.provider] = {key: room.about[key] for key in ("version", "image", "offered")}
     write_json(directory / "play.json", record)
 
     mine = player_command(directory / "settings.json")
@@ -282,10 +313,13 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
         players.reverse()
     # The seat's time is a backstop, longer than a turn can take: the
     # player's own limit on a turn, then one more reply, which waits out a
-    # failing API for PATIENCE between a first try and a last. Through Codex
+    # failing API for PATIENCE between a first try and a last. On an account
     # it is the turn's first reply that is waited out so, and the player's
-    # limit begins with the last try, which comes to the same.
+    # limit begins with the last try, which comes to the same. A reply that
+    # Claude Code says is on its way has as long as the turn's tokens take.
     seat_seconds = limits["seconds"] + 2 * timeout + PATIENCE + 180
+    if setup.provider == "claude-code":
+        seat_seconds += limits["tokens"] // SLOWEST
     command = [str(setup.binary), "play", "--p1", players[0][0], "--p2", players[1][0],
                "--name1", players[0][1], "--name2", players[1][1],
                "--map", f"seed:{seed}", "--config", track["check_config"],
@@ -346,34 +380,41 @@ def play(args):
     if not args.model or not args.against:
         raise BenchmarkError("play needs --model and --against, or --list for the games played so far")
     setup = ready(args, [args.against])
-    if setup.provider != "codex":
+    if setup.provider not in PROGRAMS:
         return one(args, setup)
-    print(SETTING_UP)
+    print(setting_up(setup), flush=True)
     room = room_for(args, setup)
     try:
-        print(through_codex(room, args.model))
+        if room.spent:
+            raise BenchmarkError(f"the plan has nothing left for a game: {room.spent}")
+        print(through(room, args.model))
         return one(args, setup, room)
     finally:
         room.close()
 
 
-SETTING_UP = "Setting up Codex in a container of its own, with the account's sign-in."
+def setting_up(setup):
+    """What is said before the first room of a command is opened."""
+    return f"Setting up {PROGRAMS[setup.provider]} in a container of its own, with the account's sign-in."
 
 
 def room_for(args, setup):
-    """The room for a game through Codex, opened and checked: the game's
+    """The room for a game on an account, opened and checked: the game's
     own, to close when the game is over. None for a game that has no use
     for one."""
-    if setup.provider != "codex":
-        return None
-    from .codex import Room
-    return Room(args.track, args.model, setup.effort, args.auth_file).open()
+    if setup.provider == "codex":
+        from .codex import Room
+        return Room(args.track, args.model, setup.effort, args.auth_file).open()
+    if setup.provider == "claude-code":
+        from .claude import Room
+        return Room(args.track, args.model, setup.effort).open()
+    return None
 
 
-def through_codex(room, model):
-    """What a room found of the Codex in it, in a line."""
-    return (f"Codex {room.about['version']} plays {model} on the sign-in in {room.about['sign_in']}, not on an API "
-            "key. Tried on a stand-in for the model, it offers the game's tools and none to run code with.")
+def through(room, model):
+    """What a room found of the program in it, in a line."""
+    return (f"{room.name} {room.about['version']} plays {model} on the sign-in in {room.about['sign_in']}, not on an "
+            "API key. Tried on a stand-in for the model, it offers the game's tools and none to run code with.")
 
 
 def one(args, setup, room=None):
@@ -628,6 +669,7 @@ def turn_lines(turn, verbose):
 def describe(record):
     """A finished game in a few lines."""
     result, totals = record["result"], record.get("totals") or {}
+    program = PROGRAMS.get(record.get("provider"))
     how = "drew with" if result["drawn"] else "beat" if result["won"] else "lost to"
     lines = [f"{record['model']} {how} {record['opponent']} by {result['reason']} in round {result['round']}."]
     if record.get("void"):
@@ -640,63 +682,65 @@ def describe(record):
                      f"{some(short, 'turn')} ran out of budget.")
         if ended.get("unanswered"):
             lines.append(f"  {some(ended['unanswered'], 'turn')} ended early, with the orders given so far, because "
-                         "Codex failed or went quiet.")
+                         f"{program} failed or went quiet.")
         usage = totals.get("usage") or {}
         if usage.get("input") or usage.get("output"):
             price = f"; about ${record['cost']['dollars']:.2f}" if record.get("cost") else ""
             lines.append(f"  Tokens: {usage['input']:,} in, {usage['cached']:,} of them from the cache, and "
                          f"{usage['output']:,} out, {usage['reasoning']:,} of them reasoning{price}.")
         lines.append(f"  Its turns took {totals['seconds'] / 60:.1f} minutes in all.")
-    if record.get("codex"):
+    if program:
         through = record.get("through") or {}
-        lines.append(f"  Played through Codex {record['codex']['version']} on the account's sign-in"
+        lines.append(f"  Played through {program} {record[record['provider']]['version']} on the account's sign-in"
                      + plan_use(through.get("limits")) + ".")
         own = through.get("own_tools") or {}
         if own:
-            lines.append("  The model also called tools of Codex's own, which reach nothing: "
+            lines.append(f"  The model also called tools of {program}'s own, which reach nothing: "
                          + ", ".join(f"{name} {some(count, 'time')}" for name, count in sorted(own.items())) + ".")
     return "\n".join(lines)
 
 
 def plan_use(limits):
-    """What a game took of the account's plan, as Codex reported the plan's
-    windows at the game's first reply and at its last."""
+    """What a game took of the account's plan, as the program reported the
+    plan's limits at the game's first reply and at its last."""
     first, last = (limits or {}).get("first") or {}, (limits or {}).get("last") or {}
     parts = []
-    for name in ("primary", "secondary"):
-        before, after = (first.get(name) or {}).get("used_percent"), (last.get(name) or {}).get("used_percent")
-        minutes = (last.get(name) or {}).get("window_minutes")
+    for name, limit in last.items():
+        before, after = (first.get(name) or {}).get("used_percent"), (limit or {}).get("used_percent")
+        minutes = (limit or {}).get("window_minutes")
         if before is None or after is None or not minutes:
             continue
-        parts.append(f"the plan's {window(minutes)} went from {before:g}% used to {after:g}%")
+        parts.append(f"the plan's {window(minutes, name)} went from {before:g}% used to {after:g}%")
     return ": " + ", and ".join(parts) if parts else ""
 
 
 def last_told(through):
-    """What Codex last told a game of the plan's limits, by what the game
-    keeps of it (`through`)."""
+    """What a game was last told of the plan's limits, by what it keeps of
+    the program it is played through (`through`)."""
     return ((through or {}).get("limits") or {}).get("last")
 
 
 def plan_used(words):
-    """How much of an account's plan is used, by what Codex said of its
-    limits to some games or to the rooms they are played in: the most-used
-    limit as (the percent used, what the limit is called), or None where it
-    has said nothing."""
+    """How much of an account's plan is used, by what some games were told
+    of its limits, or the rooms they are played in: the most-used limit as
+    (the percent used, what the limit is called), or None where nothing has
+    been said of them."""
     most = None
     for limits in words:
-        for limit in (limits or {}).values():
+        for name, limit in (limits or {}).items():
             percent = (limit or {}).get("used_percent")
             if isinstance(percent, (int, float)) and (most is None or percent > most[0]):
-                most = (percent, window(limit.get("window_minutes")))
+                most = (percent, window(limit.get("window_minutes"), name))
     return most
 
 
-def window(minutes):
-    """What one of a plan's limits is called, by how long its window is."""
+def window(minutes, name=None):
+    """What one of a plan's limits is called, by how long its window is, and
+    by its name where it is for one family of models."""
     if not minutes:
         return "limit"
-    return ("weekly" if minutes == 10080 else f"{minutes // 60}-hour" if minutes % 60 == 0 else f"{minutes}-minute") + " limit"
+    length = "weekly" if minutes == 10080 else f"{minutes // 60}-hour" if minutes % 60 == 0 else f"{minutes}-minute"
+    return " ".join(word for word in (length, OF_A_FAMILY.get(name), "limit") if word)
 
 
 def listing():
@@ -716,7 +760,7 @@ def listing():
         else:
             outcome = "draw" if result["drawn"] else ("won" if result["won"] else "lost") + " by " + result["reason"]
         usage = totals.get("usage") or {}
-        on = {"codex": "account", "scripted": "-"}.get(r.get("provider"), "key")
+        on = "account" if r.get("provider") in PROGRAMS else "-" if r.get("provider") == "scripted" else "key"
         rows.append((r["id"], r["model"], r.get("effort") or "-", on, r["opponent"], r["seed"], r["side"], outcome,
                      result["round"] if result else "-", totals.get("replies", "-"), totals.get("refused", "-"),
                      f"{usage.get('output', 0):,}", f"${r['cost']['dollars']:.2f}" if r.get("cost") else "-"))
@@ -726,8 +770,8 @@ def listing():
 
 
 def add_arguments(p):
-    p.add_argument("--model", help="the model that plays, such as gpt-6-luna; `scripted` plays by a few fixed "
-                                   "rules with no model, to try the harness out")
+    p.add_argument("--model", help="the model that plays, such as gpt-6-luna or, with --account, claude-opus-5-5; "
+                                   "`scripted` plays by a few fixed rules with no model, to try the harness out")
     p.add_argument("--against", metavar="BOT", help="the reference bot it plays, by its name in the track")
     p.add_argument("--track", default="islets", choices=TRACKS, help="the game they play (default: islets)")
     p.add_argument("--provider", default="openai", choices=("openai",), help="whose API the model is behind (default: openai)")
@@ -753,9 +797,12 @@ def add_arguments(p):
                         "to it, output; or just input,output (default: the list in bench/models.py, if the model "
                         "is on it)")
     p.add_argument("--account", action="store_true",
-                   help="reach the model through Codex on the ChatGPT sign-in in ~/.codex/auth.json, in place of an "
-                        "API key. Codex runs in the track's image, in a container, with the game's tools alone")
-    p.add_argument("--auth-file", metavar="PATH", help="with --account, another Codex auth.json to sign in with")
+                   help="play on your account's plan in place of an API key: a Claude model through Claude Code, on "
+                        "the sign-in that `login --claude` saves, and any other through Codex, on the ChatGPT sign-in "
+                        "in ~/.codex/auth.json. The program runs in the track's image, in a container, with the "
+                        "game's tools alone")
+    p.add_argument("--auth-file", metavar="PATH",
+                   help="with --account, another Codex auth.json to sign in with")
     p.add_argument("--no-check", action="store_true", help="skip the two small requests that check the model answers")
     p.add_argument("--verbose", action="store_true", help="print each turn's orders and notes as it's played")
     p.add_argument("--list", action="store_true", help="list the games played so far")

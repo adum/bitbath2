@@ -28,21 +28,45 @@ HARNESSES = ("claude", "codex", "opencode", "agy")
 KEYS_FILE = Path.home() / ".bitbath" / "keys.env"
 
 
+def key_line(line):
+    """The name and value that a line of a keys file sets, or None."""
+    name, equals, value = line.lstrip("\ufeff").strip().partition("=")
+    name, value = name.removeprefix("export ").strip(), value.strip().strip("\"'")
+    return (name, value) if equals and name and not name.startswith("#") else None
+
+
+def keys_text(path):
+    try:
+        return Path(path).read_bytes().decode("utf-8")
+    except UnicodeError:
+        raise BenchmarkError(f"{path} isn't plain text: save it as UTF-8") from None
+
+
 def keys_file(path=KEYS_FILE):
     """The names and values a keys file sets, in its order."""
     try:
-        lines = Path(path).read_text(encoding="utf-8-sig").splitlines()
+        return [pair for pair in map(key_line, keys_text(path).splitlines()) if pair]
     except OSError:
         return []
-    except UnicodeError:
-        raise BenchmarkError(f"{path} isn't plain text: save it as UTF-8") from None
-    pairs = []
-    for line in lines:
-        name, equals, value = line.strip().partition("=")
-        name, value = name.removeprefix("export ").strip(), value.strip().strip("\"'")
-        if equals and name and not name.startswith("#"):
-            pairs.append((name, value))
-    return pairs
+
+
+def save_key(name, value, path=KEYS_FILE):
+    """Puts a key in a keys file, in place of the one it has under that name.
+    The file's other lines stay as they are."""
+    path = Path(path).resolve()
+    temporary = path.with_name(path.name + ".tmp")
+    try:
+        # Only a file that isn't there is begun anew: one that can't be read has keys to lose.
+        text = keys_text(path) if path.exists() else ""
+        end = "\r\n" if "\r\n" in text else "\n"
+        lines = [line for line in text.splitlines() if (key_line(line) or ("",))[0] != name]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(temporary, "wb", opener=lambda file, flags: os.open(file, flags, 0o600)) as file:
+            file.write(end.join([*lines, f"{name}={value}", ""]).encode())
+        os.replace(temporary, path)
+    except OSError as e:
+        temporary.unlink(missing_ok=True)
+        raise BenchmarkError(f"couldn't write {path}, so {name} isn't saved: {e}") from None
 
 
 def load_keys(path=KEYS_FILE):

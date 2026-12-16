@@ -1,7 +1,8 @@
 """The models that can sit in a player's place (`player.py`): one behind
 OpenAI's Responses API, and a scripted stand-in that needs no model, for
-trying the harness out. A third, behind Codex on an account's sign-in, is
-in `codex.py`.
+trying the harness out. Two more, on an account's sign-in, are reached
+through their provider's own program: Codex (`codex.py`) and Claude Code
+(`claude.py`).
 
 A model is used a turn at a time. `begin` gives it the game's briefing and
 its tools, once. Each turn, `turn` starts it afresh on that turn's report,
@@ -355,10 +356,16 @@ def make(settings, log=None):
         return OpenAI(settings["model"], key, effort=settings.get("effort"),
                       timeout=settings.get("timeout", 300), patience=settings.get("patience", 900),
                       cache_key=settings.get("id"), log=log)
-    if provider == "codex":
-        # No key: Codex signs in with the account, inside the game's container.
-        from .codex import Codex, serving
-        return Codex(settings["model"], serving(settings["container"]), effort=settings.get("effort"),
-                     timeout=settings.get("timeout", 300), patience=settings.get("patience", 900), log=log,
-                     errors=os.path.join(settings["directory"], "seat.log"))
+    if provider in ("codex", "claude-code"):
+        # No key: the program signs in with the account, inside the game's container.
+        from .through import serving
+        if provider == "codex":
+            from .codex import Codex as through
+            command = serving(settings["container"])
+        else:
+            from .claude import Claude as through
+            command = serving(settings["container"], "claude_seat.py")
+        return through(settings["model"], command, effort=settings.get("effort"),
+                       timeout=settings.get("timeout", 300), patience=settings.get("patience", 900), log=log,
+                       errors=os.path.join(settings["directory"], "seat.log"))
     raise ModelError(f"there's no provider '{provider}'")

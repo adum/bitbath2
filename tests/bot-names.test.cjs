@@ -26,8 +26,10 @@ test("a model that plays by hand is named for its model and its effort", () => {
   assert.equal(handName({ model: "gpt-6-luna", effort: "medium" }), GPT + "6 Luna · medium");
 });
 
-test("one reached through Codex on an account is another player, and its name says so", () => {
+test("one reached through a program on an account is another player, and its name says so", () => {
   assert.equal(handName({ model: "gpt-6-luna", effort: "high", provider: "codex", codex: ["0.177.4"] }),
     GPT + "6 Luna · high · Codex");
   assert.equal(handName({ model: "gpt-6.3-astra", effort: "xhigh", provider: "codex" }), GPT + "6.3 Astra · xhigh · Codex");
+  assert.equal(handName({ model: "claude-opus-5-5", effort: "high", provider: "claude-code", "claude-code": ["2.1.325"] }),
+    "Claude Opus 5.5 · high · Claude Code");
 });

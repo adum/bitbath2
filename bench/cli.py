@@ -69,7 +69,10 @@ def cmd_resume(args):
 
 
 def cmd_login(args):
-    from .signin import login
+    if args.claude:
+        from .claude import login
+    else:
+        from .signin import login
     login(args)
 
 
@@ -178,14 +181,19 @@ def main():
     sign_in(p)
     p.set_defaults(run=cmd_resume)
 
-    p = commands.add_parser("login", help="sign Antigravity in to a Google account once, for agy runs without an API key")
+    p = commands.add_parser("login", help="sign in to an account once, for what can run on one without an API key: "
+                                          "Antigravity on a Google account, or with --claude, a Claude model")
     track(p)
+    p.add_argument("--claude", action="store_true",
+                   help="sign in to a Claude account, for `play --account` with a Claude model. The sign-in is saved "
+                        "with the providers' keys, in ~/.bitbath/keys.env")
     p.add_argument("--check", action="store_true",
                    help="don't sign in: only check that the saved sign-in works in a run's container")
     p.add_argument("--interactive", action="store_true",
                    help="sign in on Antigravity's own screen, which has no time limit, "
                         "and not by pasting a code within its 60 seconds")
-    p.add_argument("--model", help="the model the check asks its one question (default: the account's own choice)")
+    p.add_argument("--model", help="the model the check asks its one question (default: the account's own choice, or "
+                                   "Claude's smallest)")
     p.add_argument("--auth-file", help="where the sign-in is saved (default: ~/.bitbath/agy-signin.tar)")
     image(p)
     p.set_defaults(run=cmd_login)

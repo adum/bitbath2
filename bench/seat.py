@@ -1,6 +1,7 @@
 """The model's seat inside the container, for a game played by hand through
 Codex on an account's sign-in. `codex.py` is the half outside; this half
 runs under the image's own Python and uses nothing but the standard library.
+The seat for Claude Code (claude_seat.py) is built on this one.
 
     python3 seat.py serve <dir>     runs Codex a turn at a time, as it is asked to on stdin
     python3 seat.py mcp <dir>       the game's tools, as the MCP server Codex starts
@@ -16,7 +17,7 @@ stand-in in the model's place, and looks at what Codex offered it.
 `serve` speaks lines of JSON with the player outside:
 
     in   {"do": "begin", "briefing": ..., "tools": [...]}      once
-         {"do": "turn", "prompt": ...}                         a new Codex session for a turn
+         {"do": "turn", "prompt": ..., "tokens": ...}          a new session for a turn, with the tokens it has
          {"do": "results", "results": [[call id, text], ...]}  for the last reply's calls
          {"do": "stop"}                                        the turn is over: end the session
     out  {"is": "ready"}
@@ -108,10 +109,13 @@ class Session:
         self.text = ""          # the model's last message
         self.failures, self.warnings, self.items = [], [], []
         self.last = None        # the kind of the last event it reported
+        self.finished = False   # it came to its own end, with nothing wrong
         self.over = False       # stopped from outside
 
 
 class Seat:
+    session_of = Session
+
     def __init__(self, directory, send, *, home=None, codex=None, cwd=None):
         self.directory = Path(directory)
         self.send = send
@@ -131,16 +135,21 @@ class Seat:
         (self.directory / "seat.json").write_text(json.dumps({
             "port": self.server.getsockname()[1], "token": self.token, "tools": tools}), encoding="utf-8")
 
-    def turn(self, prompt):
+    def launch(self, tokens):
+        """The command for a session, and the environment it runs in. Codex
+        can't be held to a number of tokens, so it isn't told of the turn's."""
+        return ([*self.codex, "exec", "--json", "--strict-config", "--ignore-rules", "--skip-git-repo-check",
+                 "--dangerously-bypass-approvals-and-sandbox", "--cd", self.cwd, "-"],
+                {**os.environ, "CODEX_HOME": str(self.home)})
+
+    def turn(self, prompt, tokens=None):
         self.stop()
-        errors = open(self.directory / "codex.err", "w+", encoding="utf-8", errors="replace")
+        command, environment = self.launch(tokens)
+        errors = open(self.directory / "program.err", "w+", encoding="utf-8", errors="replace")
         process = subprocess.Popen(
-            [*self.codex, "exec", "--json", "--strict-config", "--ignore-rules", "--skip-git-repo-check",
-             "--dangerously-bypass-approvals-and-sandbox", "--cd", self.cwd, "-"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, cwd=self.cwd,
-            env={**os.environ, "CODEX_HOME": str(self.home)}, encoding="utf-8", errors="replace",
-            start_new_session=os.name == "posix")
-        session = Session(process, errors)
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, cwd=self.cwd, env=environment,
+            encoding="utf-8", errors="replace", start_new_session=os.name == "posix")
+        session = self.session_of(process, errors)
         with self.lock:
             self.session = session
         threading.Thread(target=self.watch, args=(session,), daemon=True).start()
@@ -169,31 +178,8 @@ class Seat:
                 event = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(event, dict):
-                continue
-            kind, item = event.get("type"), event.get("item")
-            session.last = kind
-            if kind == "thread.started":
-                with self.lock:
-                    session.thread = event.get("thread_id")
-                    self.lock.notify_all()
-            elif kind in ("error", "turn.failed"):
-                problem = event.get("message") or event.get("error")
-                while isinstance(problem, dict):
-                    problem = problem.get("message") or problem.get("error")
-                session.failures.append(str(problem or json.dumps(event))[:1000])
-            elif kind in ("item.started", "item.completed") and isinstance(item, dict):
-                what = item.get("type")
-                if what == "agent_message":
-                    session.text = str(item.get("text") or "")
-                elif what == "error":
-                    if kind == "item.completed":
-                        session.warnings.append(str(item.get("message") or "")[:500])
-                elif what != "reasoning" and not (what == "mcp_tool_call" and item.get("server") == "game"):
-                    # Anything else the model did: a command, a file, a tool that isn't the game's.
-                    name = str(item.get("tool") if what == "mcp_tool_call" else what)
-                    if name not in session.items:
-                        session.items.append(name)
+            if isinstance(event, dict):
+                self.follow(session, event)
         code = session.process.wait()
         with self.lock:
             if session.over:
@@ -202,6 +188,32 @@ class Seat:
             # Sent before the lock is let go: after it, the session can be stopped and another
             # begun, whose end this would be taken for.
             self.send({"is": "ended", "code": code, **self.closing(session)})
+
+    def follow(self, session, event):
+        """Takes in one event of a session's."""
+        kind, item = event.get("type"), event.get("item")
+        session.last, session.finished = kind, kind == "turn.completed"
+        if kind == "thread.started":
+            with self.lock:
+                session.thread = event.get("thread_id")
+                self.lock.notify_all()
+        elif kind in ("error", "turn.failed"):
+            problem = event.get("message") or event.get("error")
+            while isinstance(problem, dict):
+                problem = problem.get("message") or problem.get("error")
+            session.failures.append(str(problem or json.dumps(event))[:1000])
+        elif kind in ("item.started", "item.completed") and isinstance(item, dict):
+            what = item.get("type")
+            if what == "agent_message":
+                session.text = str(item.get("text") or "")
+            elif what == "error":
+                if kind == "item.completed":
+                    session.warnings.append(str(item.get("message") or "")[:500])
+            elif what != "reasoning" and not (what == "mcp_tool_call" and item.get("server") == "game"):
+                # Anything else the model did: a command, a file, a tool that isn't the game's.
+                name = str(item.get("tool") if what == "mcp_tool_call" else what)
+                if name not in session.items:
+                    session.items.append(name)
 
     def closing(self, session):
         found, limits = self.record(session)
@@ -213,7 +225,7 @@ class Seat:
         return {"text": session.text, "replies": len(found), "total": found[-1]["total"] if found else {},
                 "other": [name for response in found for name in response["other"]], "items": session.items,
                 "failures": session.failures, "warnings": session.warnings, "stderr": stderr, "last": session.last,
-                "limits": limits}
+                "finished": session.finished, "limits": limits}
 
     def accept(self):
         while True:
@@ -236,11 +248,14 @@ class Seat:
             session = self.session
             result = self.called(session, call.get("id"), call.get("name"))
             if result is not None:
-                stream.write(json.dumps({"text": result}) + "\n")
-                stream.flush()
+                try:
+                    stream.write(json.dumps({"text": result}) + "\n")
+                    stream.flush()
+                except OSError:
+                    pass    # the program has gone, and its server with it
             elif session is not None:
-                # The turn is over. Codex goes before its call is let go, or it
-                # would take the call as answered and ask the model for more.
+                # The turn is over. The program goes before its call is let go, or
+                # it would take the call as answered and ask the model for more.
                 try:
                     session.process.wait(timeout=30)
                 except subprocess.TimeoutExpired:
@@ -293,7 +308,7 @@ class Seat:
 
 
 def kill(process):
-    """Codex is a launcher and the program it starts: both go."""
+    """The program can be a launcher and another that it starts: both go."""
     if process.poll() is None:
         try:
             if os.name == "posix":
@@ -308,7 +323,7 @@ def kill(process):
         pass
 
 
-def serve(directory):
+def serve(directory, kind=Seat):
     out = threading.Lock()
 
     def send(message):
@@ -316,7 +331,7 @@ def serve(directory):
             sys.stdout.write(json.dumps(message) + "\n")
             sys.stdout.flush()
 
-    seat = Seat(directory, send)
+    seat = kind(directory, send)
     try:
         for line in sys.stdin:
             try:
@@ -328,7 +343,7 @@ def serve(directory):
                 seat.begin(ask["briefing"], ask["tools"])
                 send({"is": "ready"})
             elif do == "turn":
-                seat.turn(ask["prompt"])
+                seat.turn(ask["prompt"], ask.get("tokens"))
             elif do == "results":
                 seat.deliver(ask["results"])
             elif do == "stop":
@@ -341,17 +356,18 @@ def serve(directory):
 
 
 def mcp(directory):
-    """The game's tools, as Codex's MCP server: each call goes to `serve`,
-    and its answer comes back from the player outside."""
+    """The game's tools, as the program's MCP server: each call goes to
+    `serve`, and its answer comes back from the player outside."""
     setup = json.loads((Path(directory) / "seat.json").read_text(encoding="utf-8"))
     tools = [{"name": tool["name"], "description": tool["description"], "inputSchema": tool["parameters"]}
              for tool in setup["tools"]]
 
     def call(params):
+        about = params.get("_meta") or {}
+        call_id = about.get("callId") or about.get("claudecode/toolUseId")      # as Codex has it, and Claude Code
         with socket.create_connection(("127.0.0.1", setup["port"])) as connection, \
                 connection.makefile("rw", encoding="utf-8", newline="\n") as stream:
-            stream.write(json.dumps({"token": setup["token"], "id": (params.get("_meta") or {}).get("callId"),
-                                     "name": params.get("name")}) + "\n")
+            stream.write(json.dumps({"token": setup["token"], "id": call_id, "name": params.get("name")}) + "\n")
             stream.flush()
             line = stream.readline()
         if not line:
@@ -391,10 +407,7 @@ PING = {"name": "ping", "description": "Answers pong.",
         "parameters": {"type": "object", "properties": {"word": {"type": "string"}}, "required": ["word"],
                        "additionalProperties": False}}
 WORDS = ("one", "two")
-USED = ({"input_tokens": 1000, "input_tokens_details": {"cached_tokens": 100}, "output_tokens": 50,
-         "output_tokens_details": {"reasoning_tokens": 30}, "total_tokens": 1050},
-        {"input_tokens": 2000, "input_tokens_details": {"cached_tokens": 200}, "output_tokens": 100,
-         "output_tokens_details": {"reasoning_tokens": 60}, "total_tokens": 2100})
+TOKENS = 31000      # what the turn has for the model's output
 
 
 def offered(body):
@@ -423,6 +436,11 @@ class StandIn(BaseHTTPRequestHandler):
 
     protocol_version = "HTTP/1.1"
     requests = None     # the server's list of the bodies it was sent
+    # What each of its responses says it used.
+    used = ({"input_tokens": 1000, "input_tokens_details": {"cached_tokens": 100}, "output_tokens": 50,
+             "output_tokens_details": {"reasoning_tokens": 30}, "total_tokens": 1050},
+            {"input_tokens": 2000, "input_tokens_details": {"cached_tokens": 200}, "output_tokens": 100,
+             "output_tokens_details": {"reasoning_tokens": 60}, "total_tokens": 2100})
 
     def log_message(self, *args):
         pass
@@ -461,7 +479,8 @@ class StandIn(BaseHTTPRequestHandler):
                           "content": [{"type": "output_text", "text": "done"}]})
         events = [{"type": "response.created", "response": {"id": f"resp_{number}"}}]
         events += [{"type": "response.output_item.done", "item": item} for item in items]
-        last = {"type": "response.completed", "response": {"id": f"resp_{number}", "usage": USED[min(number, 2) - 1]}}
+        usage = self.used[min(number, 2) - 1]
+        last = {"type": "response.completed", "response": {"id": f"resp_{number}", "usage": usage}}
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Connection", "close")
@@ -481,24 +500,20 @@ def texts(body, role):
             for part in item.get("content") or [] if isinstance(part, dict)]
 
 
-def check(directory):
-    """Plays the check's turn through the Codex in this container, with the
-    settings a game's Codex has but for where the model is, and prints what
-    was wrong with it, which is nothing if a game can be played."""
-    directory = Path(directory)
-    home = directory / "check"
-    settings = (home / "config.toml").read_text(encoding="utf-8")
-    port = int(re.search(r'base_url = "http://127\.0\.0\.1:(\d+)/', settings).group(1))
-    model = re.search(r'^model = "([^"]+)"', settings, re.M).group(1)
-    effort = re.search(r'^model_reasoning_effort = "([^"]+)"', settings, re.M)
+def rehearse(standin, seated, port=0):
+    """Plays the check's turn with a stand-in in the model's place. `seated`
+    makes the seat, from what is to hear it and the stand-in's port. Returns
+    what the stand-in was asked, how the session ended, and what was wrong
+    with the way the turn went."""
     requests, heard, arrived = [], [], threading.Condition()
-    server = ThreadingHTTPServer(("127.0.0.1", port), type("Handler", (StandIn,), {"requests": requests}))
+    server = ThreadingHTTPServer(("127.0.0.1", port), type("Handler", (standin,), {"requests": requests}))
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     def send(message):
         with arrived:
-            heard.append(message)
-            arrived.notify_all()
+            if message.get("is") != "writing":
+                heard.append(message)
+                arrived.notify_all()
 
     def wait(seconds=90):
         with arrived:
@@ -506,11 +521,11 @@ def check(directory):
                 return {"is": "nothing"}
             return heard.pop(0)
 
-    problems = []
-    seat = Seat(directory, send, home=home)
+    problems, ended, wrote = [], {}, [used["output_tokens"] for used in standin.used]
+    seat = seated(send, server.server_address[1])
     try:
         seat.begin(BRIEFING, [PING])
-        seat.turn(PROMPT)
+        seat.turn(PROMPT, TOKENS)
         reply = wait()
         calls = reply.get("calls") or []
         if reply.get("is") != "reply":
@@ -519,20 +534,39 @@ def check(directory):
             got = [(call.get("name"), call.get("arguments")) for call in calls]
             if got != [(PING["name"], json.dumps({"word": word})) for word in WORDS]:
                 problems.append(f"the reply's calls weren't the two the stand-in made: {got}")
-            if (reply.get("total") or {}).get("output_tokens") != USED[0]["output_tokens"]:
+            if (reply.get("total") or {}).get("output_tokens") != wrote[0]:
                 problems.append(f"the reply's tokens weren't counted as the stand-in gave them: {reply.get('total')}")
             seat.deliver([[call.get("id"), f"pong {index + 1}"] for index, call in enumerate(calls)])
             ended = wait()
             total = (ended.get("total") or {}).get("output_tokens")
             if ended.get("is") != "ended" or ended.get("code") != 0 or ended.get("text") != "done":
                 problems.append(f"the session didn't end as it should have: {json.dumps(ended)[:1500]}")
-            elif total != USED[0]["output_tokens"] + USED[1]["output_tokens"]:
+            elif total != sum(wrote):
                 problems.append(f"the session's tokens weren't counted as the stand-in gave them: {ended.get('total')}")
             elif ended.get("items") or ended.get("other"):
                 problems.append(f"something besides the game's tools was used: {ended.get('items')} {ended.get('other')}")
     finally:
         seat.stop()
         server.shutdown()
+    return requests, ended, problems
+
+
+def verdict(problems, offered, requests):
+    """Prints what a check found, for the half outside."""
+    print(json.dumps({"ok": not problems, "problems": problems, "offered": offered, "requests": len(requests)}))
+    return 0
+
+
+def check(directory):
+    """Plays the check's turn through the Codex in this container, with the
+    settings a game's Codex has but for where the model is, and prints what
+    was wrong with it, which is nothing if a game can be played."""
+    home = Path(directory) / "check"
+    settings = (home / "config.toml").read_text(encoding="utf-8")
+    port = int(re.search(r'base_url = "http://127\.0\.0\.1:(\d+)/', settings).group(1))
+    model = re.search(r'^model = "([^"]+)"', settings, re.M).group(1)
+    effort = re.search(r'^model_reasoning_effort = "([^"]+)"', settings, re.M)
+    requests, _, problems = rehearse(StandIn, lambda send, port: Seat(directory, send, home=home), port)
     tools = []
     if requests:
         first = requests[0]
@@ -555,8 +589,7 @@ def check(directory):
             problems.append("the calls' results didn't reach the model")
     else:
         problems.append("Codex never asked the stand-in anything")
-    print(json.dumps({"ok": not problems, "problems": problems, "offered": tools, "requests": len(requests)}))
-    return 0
+    return verdict(problems, tools, requests)
 
 
 def told(home):
@@ -624,11 +657,11 @@ def limits(directory):
     return 0
 
 
-def main(argv):
-    commands = {"serve": serve, "mcp": mcp, "check": check, "limits": limits}
+def main(argv, commands=None):
+    commands = commands or {"serve": serve, "mcp": mcp, "check": check, "limits": limits}
     if len(argv) == 2 and argv[0] in commands:
         return commands[argv[0]](argv[1])
-    print(f"usage: python3 seat.py {'|'.join(commands)} <directory>", file=sys.stderr)
+    print(f"usage: python3 {Path(sys.argv[0]).name} {'|'.join(commands)} <directory>", file=sys.stderr)
     return 2
 
 

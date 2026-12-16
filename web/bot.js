@@ -31,6 +31,8 @@
     hang: ["Opponent too slow", "Too slow"], init: ["Opponent never ready", "Never ready"],
   };
   const RESULTS = { win: "Win", loss: "Loss", draw: "Draw" };
+  // Where a model that plays by hand on an account is reached.
+  const ACCOUNTS = { codex: "OpenAI's Codex on a ChatGPT plan", "claude-code": "Anthropic's Claude Code on a Claude plan" };
 
   function el(tag, text, className) {
     const node = document.createElement(tag);
@@ -97,8 +99,9 @@
       origin.append(" by ", owner, ", version " + bot.version);
     }
     if (hand?.effort) origin.append(" · reasoning effort: " + hand.effort);
-    const throughCodex = hand?.provider === "codex";
-    if (throughCodex) origin.append(" · through Codex" + (hand.codex?.length ? " " + hand.codex.join(", ") : ""));
+    const program = BitbathBots.PROGRAMS[hand?.provider];
+    const versions = hand?.[hand.provider];
+    if (program) origin.append(" · through " + program + (versions?.length ? " " + versions.join(", ") : ""));
     const language = indexed?.language;
     if (language) origin.append(" · " + (LANGUAGES[language] ?? language));
     if (hand) {
@@ -106,8 +109,8 @@
         "its units their orders, within " + number.format(handBoard.limits.tokens) + " tokens of output and " +
         handBoard.limits.replies + " replies. It met the tournament's bots weakest first, and went on to the next " +
         "group while it took at least half the points." +
-        (throughCodex ? " It is reached through OpenAI's Codex on a ChatGPT plan, with the game's tools in place of " +
-          "Codex's own, and is rated apart from the same model behind the API: the two needn't play alike." : "");
+        (program ? " It is reached through " + ACCOUNTS[hand.provider] + ", with the game's tools in place of " +
+          program + "'s own, and is rated apart from the same model behind the API: the two needn't play alike." : "");
       $("about").hidden = false;
       $("games-title").textContent = "Games played by hand";
     }

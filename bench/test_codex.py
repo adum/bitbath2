@@ -360,7 +360,7 @@ class ThroughTheSeat(unittest.TestCase):
         model = self.model({"fail": "stream disconnected before completion: reset"})
         model.patience = 0
         model.turn("Round 1.")
-        with mock.patch("bench.codex.time.monotonic", side_effect=iter(range(0, 1000, 5))):
+        with mock.patch("bench.through.time.monotonic", side_effect=iter(range(0, 1000, 5))):
             with self.assertRaisesRegex(ModelError, "Codex failed for too long: stream disconnected"):
                 model.ask(32000)
 
@@ -378,8 +378,8 @@ class ThroughTheSeat(unittest.TestCase):
                            {"responses": [{"calls": [["look", {}]], "usage": USED}]})
         start = model.start
 
-        def up():
-            start()
+        def up(tokens):
+            start(tokens)
             self.pid(model.sessions - 1)    # its time is counted from when it is up, however busy the machine is
 
         # The session that goes quiet has a second, and the one after it all it needs.
@@ -450,7 +450,7 @@ class ThroughTheSeat(unittest.TestCase):
             model.tell([(reply.calls[0].id, "plains")])
             return model.ask(31950) is None
 
-        with mock.patch("bench.codex.time.monotonic", lambda: clock[0]):
+        with mock.patch("bench.through.time.monotonic", lambda: clock[0]):
             # A turn that goes by whole ends the trouble before it, so the third turn's is new.
             self.assertEqual([turn(0), turn(15), turn(30), turn(50)], [True, False, True, True])
             with self.assertRaisesRegex(ModelError, "Codex failed for too long: the stream broke"):
@@ -483,7 +483,7 @@ class ThroughTheSeat(unittest.TestCase):
     def test_a_seat_that_doesnt_answer(self):
         model = self.model({"quiet": True})
         model.turn("Round 1.")
-        model.start()
+        model.start(32000)
         with mock.patch.object(model.heard, "get", side_effect=queue.Empty), \
                 self.assertRaisesRegex(ModelError, "^the seat for Codex gave no answer in 60 seconds$"):
             model.ask(32000)
@@ -910,6 +910,8 @@ class TheCommand(unittest.TestCase):
         events = []
 
         class Room:
+            name, spent = "Codex", None
+
             def __init__(self, track, model, effort, auth_file=None):
                 self.about = {"version": "0.177.4", "sign_in": "/home/someone/.codex/auth.json"}
                 events.append(("made for", track, model, effort, auth_file))

@@ -200,12 +200,13 @@ def through(used, first=20):
 
 def setup(model="gpt-6-luna", effort="medium", prices=PRICES, account=False):
     """What a run's games have in common, with nothing checked or built.
-    With `account`, the model is reached through Codex, and nothing is priced."""
+    With `account`, the model is reached through Codex or Claude Code, and
+    nothing is priced."""
     track = {"name": "islets", "check_config": "configs/islets.toml", "python_kit": "kits/python/bitbath.py",
              "maps": [{"config": "configs/islets.toml", "seeds": "1001-1020"}],
              "references": {bot: f"bots/{bot}_bot.py" for bot in RATINGS}}
-    by_rule = model == "scripted"
-    return play.Setup(track, model, "scripted" if by_rule else "codex" if account else "openai",
+    by_rule, through = model == "scripted", "claude-code" if model.startswith("claude-") else "codex"
+    return play.Setup(track, model, "scripted" if by_rule else through if account else "openai",
                       None if by_rule else effort, dict(LIMITS), None if by_rule or account else prices,
                       Path("bitbath"), {bot: f"python bots/{bot}_bot.py" for bot in RATINGS}, None)
 
@@ -217,6 +218,7 @@ class Room:
     plan's weekly limit that Codex says is used in a room, by that order,
     where it isn't 20, and None for a room in which Codex doesn't say."""
     lock, asked, opened, closed, fails, used = threading.Lock(), 0, [], [], (), {}
+    name, spent, version, sign_in = "Codex", None, "0.177.4", "/home/someone/.codex/auth.json"
 
     def __init__(self, track, model, effort, auth_file=None):
         self.given, self.container, self.about = (track, model, effort, auth_file), None, {}
@@ -232,7 +234,7 @@ class Room:
             percent = Room.used.get(Room.asked, 20)
             if percent is not None:
                 self.limits = through(percent)["limits"]["last"]
-        self.about = {"version": "0.177.4", "image": "sha256:an-image", "sign_in": "/home/someone/.codex/auth.json",
+        self.about = {"version": self.version, "image": "sha256:an-image", "sign_in": self.sign_in,
                       "offered": ["end_turn", "move"]}
         return self
 
@@ -244,6 +246,11 @@ class Room:
     def fresh(cls, fails=(), used=None):
         cls.asked, cls.opened, cls.closed, cls.fails, cls.used = 0, [], [], fails, used or {}
         return cls
+
+
+class ClaudeRoom(Room):
+    """The same for a game through Claude Code."""
+    name, version, sign_in = "Claude Code", "2.1.325", "CLAUDE_CODE_OAUTH_TOKEN"
 
 
 class Heard(io.StringIO):
@@ -1221,6 +1228,7 @@ class OnAnAccount(Rating, unittest.TestCase):
         super().setUp()
         self.runner.used, self.rooms = 23, Room.fresh()
         entered(self, mock.patch("bench.codex.Room", self.rooms))
+        entered(self, mock.patch("bench.claude.Room", ClaudeRoom))
 
     def test_a_models_rated_games(self):
         player = "gpt-6-luna-high-codex-hand"
@@ -1290,6 +1298,43 @@ class OnAnAccount(Rating, unittest.TestCase):
         self.assertEqual((len(self.records()), len(self.rooms.opened)), (20, 11))
         self.assertEqual([(r["player"], r["provider"], r["rating"], r["dollars"]) for r in self.table()["rows"]],
                          [(player, "codex", 671, None), ("gpt-6-luna-high-hand", "openai", 671, 1.1)])
+
+    def test_a_claude_models_rated_games(self):
+        player = "claude-opus-5-5-high-cc-hand"
+        given = ("--model", "claude-opus-5-5", "--effort", "high", "--account", "--max-plan", "60")
+        lines = self.rate(*given, "--max-games", "2")
+        self.assertEqual(lines[:5], [
+            f"{player}: claude-opus-5-5 at high effort, by hand through Claude Code on the account, in islets-9-hand. "
+            "A turn: 8 replies, 32,000 tokens, 600 seconds.",
+            "Setting up Claude Code in a container of its own, with the account's sign-in.",
+            "Claude Code 2.1.325 plays claude-opus-5-5 on the sign-in in CLAUDE_CODE_OAUTH_TOKEN, not on an API key. "
+            "Tried on a stand-in for the model, it offers the game's tools and none to run code with.",
+            "The plan's weekly limit is at 20% used. At 60%, no new game begins, and the games in progress play to "
+            "their ends.",
+            "Stage 1 of 3: 2 of the 6 games still to play, 2 at a time."])
+        self.assertEqual([(r["provider"], r["claude-code"]["version"], "codex" in r, r["rated"]["player"])
+                          for r in self.records()], [("claude-code", "2.1.325", False, player)] * 2)
+        row, = self.table()["rows"]
+        self.assertEqual((row["player"], row["provider"], row["claude-code"], "codex" in row, row["dollars"]),
+                         (player, "claude-code", ["2.1.325"], False, None))
+        # On a plan with nothing left, the room says so, and the run ends before any game.
+        with mock.patch.object(ClaudeRoom, "spent", "rate_limit: You've hit your weekly limit"):
+            self.rooms.fresh(used={1: 100})
+            lines = self.rate(*given)
+            self.assertEqual(lines[3:5], [
+                "The plan's weekly limit is at 100% used.",
+                "The run ends with 4 games of stage 1 still to play: the plan's weekly limit is at 100% used, and "
+                "--max-plan is 60. Run this again with a higher --max-plan, or once the limit has reset, to go on."])
+            # It may not say which of the plan's limits that is, or how much of it is used.
+            for used in (None, 45):
+                self.rooms.fresh(used={1: used})
+                with self.assertRaisesRegex(BenchmarkError, "^the plan has nothing left for a game: rate_limit: You've"):
+                    self.rate(*given)
+        self.rooms.fresh(used={1: None})
+        with self.assertRaisesRegex(BenchmarkError, "^Claude Code didn't say how much of the plan is used, which is "
+                                                    "what --max-plan goes by: run this again to go on$"):
+            self.rate(*given)
+        self.assertEqual((len(self.records()), sorted(self.rooms.opened)), (2, sorted(self.rooms.closed)))
 
     ONE = ("--model", "gpt-6-luna", "--effort", "high", "--account", "--max-plan", "40")
     SAID = "the plan's weekly limit is at 45% used, and --max-plan is 40"

@@ -2,9 +2,10 @@
 `python benchmark.py play --rated`, `--standings`, and `--publish`.
 
 A player is a model at one reasoning effort, such as gpt-6-luna at high. A
-model reached through Codex on an account (`--account`, codex.py) is a
-player of its own, apart from the same model at the same effort behind the
-API: it needn't play the same, and its name says which it is.
+model reached through Codex or Claude Code on an account (`--account`,
+through.py) is a player of its own, apart from the same model at the same
+effort behind the API: it needn't play the same, and its name says which it
+is.
 Every player plays the same games in the same way, so that their results
 can be set side by side:
 
@@ -58,6 +59,7 @@ from .models import cost
 from .player import LIMITS
 from .run import bot_name
 from .sandbox import ROOT, BenchmarkError, archive_of
+from .through import PROGRAMS
 from .tracks import reference
 
 # A track's reference bots in the order a player meets them, a stage at a time.
@@ -77,9 +79,9 @@ GRID = [START + (i - RADIUS) * STEP for i in range(2 * RADIUS + 1)]
 
 def player_name(model, effort, provider=None):
     """A player's name, as its games and the site have it: the model's, its
-    effort, -codex where the model is reached through Codex on an account,
-    and -hand, within the 32 characters a name may have."""
-    parts = (bot_name(effort) if effort else "", "codex" if provider == "codex" else "", "hand")
+    effort, -codex or -cc where the model is reached through Codex or Claude
+    Code on an account, and -hand, within the 32 characters a name may have."""
+    parts = (bot_name(effort) if effort else "", {"codex": "codex", "claude-code": "cc"}.get(provider), "hand")
     tail = "-".join(part for part in parts if part)
     return bot_name(model)[:31 - len(tail)].rstrip("-") + "-" + tail
 
@@ -95,7 +97,7 @@ def whose(season, player):
 def said(model, effort, provider):
     """A model as a player, in words."""
     return (model + (f" at {effort} effort" if effort else "")
-            + (" through Codex on an account" if provider == "codex" else ""))
+            + (f" through {PROGRAMS[provider]} on an account" if provider in PROGRAMS else ""))
 
 
 def leaderboard(root, track):
@@ -277,12 +279,14 @@ def standings(root, track, scripted=False):
         totals = [r.get("totals") or {} for r in theirs]
         turns = sum(t.get("turns", 0) for t in totals)
         dollars = [r["cost"]["dollars"] for r in theirs if r.get("cost")]
-        versions = sorted({r["codex"]["version"] for r in theirs if (r.get("codex") or {}).get("version")})
+        provider = theirs[0]["provider"]
+        versions = sorted({r[provider]["version"] for r in theirs if (r.get(provider) or {}).get("version")})
         rows.append({
             "player": player, "model": theirs[0]["model"], "effort": theirs[0]["effort"],
-            # How the model is reached: behind its provider's API, or through Codex on an account, in
-            # which case these are the versions of Codex its games were played through.
-            "provider": theirs[0]["provider"], **({"codex": versions} if theirs[0]["provider"] == "codex" else {}),
+            # How the model is reached: behind its provider's API, or through Codex or Claude Code on an
+            # account, in which case the versions of it that its games were played through are there too,
+            # under the same name.
+            "provider": provider, **({provider: versions} if provider in PROGRAMS else {}),
             **rating([(elo[r["opponent"]], p) for r, p in zip(theirs, took)]),
             "wins": took.count(1), "draws": took.count(0.5), "losses": took.count(0),
             # The last stage it has played a game of, and the season's bots that the same model built.
@@ -378,7 +382,7 @@ def halt(process):
 def run(game, stop):
     """Plays a game to its end with nothing printed: what the runner says
     goes to runner.log in the game's directory. Returns False if `stop`
-    ended it first, or kept it from starting: a game through Codex takes a
+    ended it first, or kept it from starting: a game on an account takes a
     while to get ready, and a run can be stopped in that time."""
     if stop.is_set():
         return False
@@ -406,9 +410,11 @@ class Enough(Exception):
 def plan_at(room):
     """How much of the plan is used as a room opens (`games.plan_used`)."""
     now = games.plan_used([room.limits])
+    if room.spent and (now is None or now[0] < 100):
+        raise BenchmarkError(f"the plan has nothing left for a game: {room.spent}")
     if now is None:
-        raise BenchmarkError("Codex didn't say how much of the plan is used, which is what --max-plan goes by: run "
-                             "this again to go on")
+        raise BenchmarkError(f"{room.name} didn't say how much of the plan is used, which is what --max-plan goes by: "
+                             "run this again to go on")
     return now
 
 
@@ -573,6 +579,7 @@ def play_rated(args):
     if track not in STAGES:
         raise BenchmarkError(f"rated games are played on these tracks so far: {', '.join(STAGES)}")
     by_rule = args.model == "scripted"
+    games.provider_of(args)     # what is wrong with the model comes before what the run lacks
     if args.account:
         # Nothing is paid by the token there, so what bounds the run is how much of the plan is used.
         if args.max_plan is None:
@@ -605,9 +612,9 @@ def play_rated(args):
 
 def stages(args, setup, against, player, seeds):
     track, limits, season = setup.track["name"], setup.limits, against + "-hand"
-    on_account = setup.provider == "codex"
-    print(f"{player}: {args.model}" + (f" at {setup.effort} effort" if setup.effort else "")
-          + f", by hand{' through Codex on the account' if on_account else ''}, in {season}. A turn: "
+    on_account = setup.provider in PROGRAMS
+    print(f"{player}: {args.model}" + (f" at {setup.effort} effort" if setup.effort else "") + ", by hand"
+          + (f" through {PROGRAMS[setup.provider]} on the account" if on_account else "") + f", in {season}. A turn: "
           f"{limits['replies']} replies, {limits['tokens']:,} tokens, {limits['seconds']} seconds.")
     if not as_rated(ROOT, against):
         print(f"This machine hasn't the arena's record of {against}, so the bots can't be checked against the ones "
@@ -636,12 +643,12 @@ def stages(args, setup, against, player, seeds):
                 for bot in sorted({bot for bot, _, _ in specs}):
                     same_bot(setup.track, against, bot)
                 if on_account and not heard:
-                    # Once, before any game: what would keep every game from starting shows here, what Codex it
-                    # is, and how much of the plan was used before the run.
-                    print(games.SETTING_UP, flush=True)
+                    # Once, before any game: what would keep every game from starting shows here, what version
+                    # of the program it is, and how much of the plan was used before the run.
+                    print(games.setting_up(setup), flush=True)
                     room = games.room_for(args, setup)
                     try:
-                        print(games.through_codex(room, args.model))
+                        print(games.through(room, args.model))
                     finally:
                         room.close()
                     now = plan_at(room)
