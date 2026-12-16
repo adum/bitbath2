@@ -121,6 +121,46 @@ test("sea, capacity, boarding and landing follow each unit's movement type", () 
   assert.equal(paths().path(u, t.hex), null);
 });
 
+test("a selected transport sails with its passengers and can land them after using all its MP", () => {
+  const { add, kit, paths } = setup(["~~~."]);
+  const ship = add(0, 0, "T");
+  const passengers = [add(0), add(0, 0, "S")];
+  for (const u of passengers) u.carrier = ship.id;
+  const ids = [ship.id, ...passengers.map(u => u.id)];
+  const water = [2, 0], shore = [3, 0];
+  const before = paths();
+  const sail = before.group(before.movers(ids, water), water, new Map());
+  assert.deepEqual(sail.map(m => m.id), [ship.id]);
+  checkLegs(kit, ship, sail[0].path, water);
+
+  // The new view moves everyone to the ship's hex. Only the ship spent MP.
+  for (const u of [ship, ...passengers]) [u.q, u.r] = water;
+  ship.mp = 0;
+  ship.moved = true;
+  const after = paths();
+  const land = after.movers(ids, shore);
+  assert.deepEqual(land, passengers);
+  const moves = after.group(land, shore, new Map());
+  assert.deepEqual(moves.map(m => m.id), passengers.map(u => u.id));
+  for (const m of moves) {
+    assert.equal(m.path.turns, 1);
+    checkLegs(kit, kit.view.units.get(m.id), m.path, shore);
+  }
+  add(3);
+  assert.equal(paths().group(land, shore, new Map()).length, 1);
+});
+
+test("sailing to another transport does not send passengers ashore to board it", () => {
+  const { add, paths } = setup(["~~", ".."]);
+  const ship = add(0, 0, "T"), other = add(1, 0, "T");
+  const passenger = add(0);
+  passenger.carrier = ship.id;
+  const planner = paths();
+  assert.ok(planner.path(passenger, other.hex));
+  assert.deepEqual(planner.movers([passenger.id, ship.id], other.hex), [ship]);
+  assert.deepEqual(planner.movers([passenger.id], other.hex), [passenger]);
+});
+
 test("groups reserve destinations and use nearby room without switching terrain types", () => {
   const { add, paths } = setup([".......", "......~"]);
   const units = [add(0), add(1), add(2), add(6, 1, "T")];

@@ -138,6 +138,20 @@ const BitbathRoutes = (() => {
       return this.searches.get(key).path(i);
     }
 
+    // With a transport and its passengers selected together, a land order
+    // is for the passengers. On water they ride along, even if another
+    // transport at the destination would be reachable by going ashore.
+    movers(ids, goal) {
+      const units = ids.map(id => this.kit.view.units.get(id));
+      if (!units.some(u => u.carrier)) return units;
+      if (this.world.passable(goal)) {
+        const carriers = new Set(units.map(u => u.carrier));
+        return units.filter(u => !carriers.has(u.id));
+      }
+      const selected = new Set(ids);
+      return units.filter(u => !selected.has(u.carrier));
+    }
+
     // Reserve destinations for the group. Fill the requested hex first,
     // then the nearest legal adjacent spaces if the group is too large.
     // Never turn an order to board into a different land destination.

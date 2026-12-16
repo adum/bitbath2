@@ -641,14 +641,13 @@
       return this.sel?.group || (this.sel?.unit != null ? [this.sel.unit] : []);
     }
 
-    /** Box selection picks visible pieces, so a ship's passengers stay aboard.
+    /** Passengers share their transport's token, even in a stack of ships.
      * @param {number} left @param {number} top @param {number} right @param {number} bottom */
     unitsInBox(left, top, right, bottom) {
       const inside = ([x, y]) => x >= left && x <= right && y >= top && y <= bottom;
       const ids = [];
       for (const u of this.kit.view.myUnits()) {
-        if (u.carrier) continue;
-        const at = v.unitPos.get(u.id);
+        const at = v.unitPos.get(u.carrier || u.id);
         if ((at && inside(at)) || inside(V.center(...u.hex))) ids.push(u.id);
       }
       return ids;
@@ -881,15 +880,15 @@
         }
         const dirs = this.reach.get(this.world.index(hex));
         if (!this.sel?.group && dirs !== undefined) return this.order("M " + unit.id + " " + dirs);
-        const moves = this.moveOptions(hex);
+        const { movers, moves } = this.moveOptions(hex);
         // A member already at the rendezvous should not leave it later
         // under an old order when the rest of the group starts moving.
         if (this.sel?.group && moves.length) {
-          for (const id of this.sel.group) {
-            if (this.routes.has(id) && !Kit.distance(this.kit.view.units.get(id).hex, hex)) moves.push({ id, to: hex });
+          for (const u of movers) {
+            if (this.routes.has(u.id) && !Kit.distance(u.hex, hex)) moves.push({ id: u.id, to: hex });
           }
         }
-        if (moves.length) return this.issue(moves, this.selectedIds().length - moves.length);
+        if (moves.length) return this.issue(moves, movers.length - moves.length);
         if (input === "order" && !this.kit.view.enemyAt(hex)) {
           this.problem = "No available route to that hex.";
           this.render();
@@ -906,8 +905,8 @@
 
     /** @param {number[]} hex */
     moveOptions(hex) {
-      const units = this.selectedIds().map(id => this.kit.view.units.get(id));
-      return this.paths.group(units, hex, this.routes);
+      const movers = this.paths.movers(this.selectedIds(), hex);
+      return { movers, moves: this.paths.group(movers, hex, this.routes) };
     }
 
     /** @param {number[]} ids */
@@ -2165,17 +2164,19 @@
         return ["Right-click to attack.", n + " of " + group.length + " can attack this turn."];
       }
       if (group || dirs === undefined) {
-        const moves = this.moveOptions([q, r]);
+        const { movers, moves } = this.moveOptions([q, r]);
         if (!moves.length) return [];
         const rounds = moves.map(m => v.state.round + m.path.turns - 1);
         const first = Math.min(...rounds), last = Math.max(...rounds);
         const when = first !== last ? "Arrivals in rounds " + first + "–" + last :
           last > v.state.round ? "Arrival in round " + last : "This turn";
-        const count = group ? moves.length + " of " + group.length + " units" : moves[0].path.cost + " MP";
+        const count = movers.length > 1 ? moves.length + " of " + movers.length + " units" : moves[0].path.cost + " MP";
         const spread = moves.some(m => this.world.index(m.to) !== i);
         const board = moves.every(m => !this.kit.unitType(this.kit.view.units.get(m.id)).naval && !this.world.passable(m.to));
+        const landing = movers.every(u => u.carrier && Kit.distance(u.hex, [q, r]) === 1);
         const action = board ? "Right-click to board the transport." :
-          spread ? "Right-click to move here and nearby." : "Right-click to move here.";
+          spread ? "Right-click to move here and nearby." :
+          landing ? "Right-click to land here." : "Right-click to move here.";
         const lines = [action, count + " · " + when];
         if (last > v.state.round) {
           const now = moves.some(m => m.path.legs[0].turn === 0);
@@ -2443,7 +2444,7 @@
       if (unit && this.reach.size) this.drawReach(ctx, unit);
       const hover = unit && !this.picking && !this.marking ? v.hover : null;
       const direct = hover && !this.sel?.group && this.reach.has(this.world.index(hover));
-      const preview = hover && !direct && !this.kit.view.enemyAt(hover) ? this.moveOptions(hover) : [];
+      const preview = hover && !direct && !this.kit.view.enemyAt(hover) ? this.moveOptions(hover).moves : [];
       this.drawRoutes(ctx, preview, !!direct);
       if (!hover || this.sel?.group) return;
       ctx.save();
