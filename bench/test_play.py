@@ -298,6 +298,7 @@ class TheBriefing(unittest.TestCase):
                      "plus 10 for each level it has dug in",
                      "A wagon carries up to 1000 goods",
                      "Transports carry up to 4 land units",
+                     "When it comes into view during your turn, you learn them as your next turn starts",
                      "at 2 bread a ration",
                      "it loses 10 HP",
                      "A full unit can hold still for 60 turns, or move for 30.",
@@ -774,6 +775,79 @@ class Questions(unittest.TestCase):
         self.assertEqual(hand.tool("look", {"q": 2, "r": 2, "radius": 99}),
                          hand.tool("look", {"q": 2, "r": 2, "radius": 3}))
         self.assertEqual(hand.tool("look", {"q": 0, "r": 9, "radius": 1}), "(0,9) is off the map")
+
+
+class WhatComesIntoViewInATurn(unittest.TestCase):
+    """A turn's message gives 0 for what a city or a site out of view holds,
+    and nothing more is said when an order brings it into view. That 0 isn't
+    a number to tell a player."""
+
+    @staticmethod
+    def look(hand, q, r):
+        return hand.tool("look", {"q": q, "r": r, "radius": 0})
+
+    def test_what_they_hold_isnt_known_until_the_next_turn(self):
+        hand, referee = position(TURN_1.replace("CITY 3 0 0 0 0", "CITY 3 2 0 0 0"))
+        self.assertEqual(self.look(hand, 1, 5), "(1,5) city; city 2, neutral, a port, not in view; not in view")
+        self.assertEqual(self.look(hand, 6, 3), "(6,3) site; site 1, pile not in view; not in view")
+        # From the hill the scout sees a neutral port with an enemy on it, a city of the enemy's, and the far site.
+        referee.answer("SEE 9 2 I 1 5 100 0 0 0 0 60", "OK 2 3 2")
+        orders(hand, "move 3 to 2,3")
+        seen = {
+            (1, 5): "(1,5) city; city 2, neutral, a port, bread and capture progress not known until your next turn; "
+                    "enemy infantry 9 with 100 HP",
+            (5, 5): "(5,5) city; city 3, the enemy's, bread not known until your next turn",
+            (6, 3): "(6,3) site; site 1, pile not known until your next turn"}
+        self.assertEqual({at: self.look(hand, *at) for at in seen}, seen)
+        self.assertIn("  site 1 at (6,3): grows 50 a round up to 1500; pile not known until your next turn\n",
+                      hand.report())
+        # What was in view as the turn began is known, and some of it is really empty.
+        self.assertEqual(self.look(hand, 5, 2), "(5,2) city; city 1, the enemy's, a port, 0 bread")
+        self.assertEqual(self.look(hand, 1, 2), "(1,2) site; site 0, 0 wheat piled")
+        self.assertIn("city 0, yours, a port, 302 bread; ", self.look(hand, 3, 0))
+
+        referee.then(TURN_2.replace("UNIT 3 1 S 3 0", "UNIT 3 1 S 2 3").replace("CITY 2 0 0 0 0", "CITY 2 0 2 100 0")
+                     .replace("CITY 3 0 0 0 0", "CITY 3 2 0 0 340").replace("SITE 1 0 0 0 0", "SITE 1 0 0 0 100")
+                     .replace("GO\n", "UNIT 9 2 I 1 5 100 0 0 0 0 60\nGO\n"))
+        hand.end_turn()
+        hand.begin_turn(referee.read())
+        self.assertEqual([self.look(hand, *at) for at in seen], [
+            "(1,5) city; city 2, neutral, a port, 0 bread; the enemy has 100 of the 250 capture points it takes; "
+            "enemy infantry 9 with 100 HP",
+            "(5,5) city; city 3, the enemy's, 340 bread",
+            "(6,3) site; site 1, 100 wheat piled"])
+        self.assertNotIn("not known", hand.report())
+
+    def test_a_wagon_that_loads_there_tells_what_is_left(self):
+        hand, referee = position(TURN_1.replace("UNIT 4 1 W 3 0", "UNIT 4 1 W 6 0"))
+        referee.answer("OK 6 3 1").answer("ERR no_goods there is nothing to load").answer("OK 60 0 40")
+        orders(hand, "move 4 to 6,3")
+        unknown = "(6,3) site; site 1, pile not known until your next turn; wagon 4 with 100 HP"
+        self.assertEqual(self.look(hand, 6, 3), unknown)
+        orders(hand, "load 4")          # refused, so it tells nothing
+        self.assertEqual(self.look(hand, 6, 3), unknown)
+        self.assertEqual(orders(hand, "load 4 60"),
+                         ["wagon 4 now carries 60 wheat and 0 bread; site 1 has 40 wheat left"])
+        self.assertEqual(self.look(hand, 6, 3), "(6,3) site; site 1, 40 wheat piled; wagon 4 with 100 HP")
+
+    def test_a_city_taken_on_sight(self):
+        hand, referee = position(
+            TURN_1.replace("UNIT 1 1 I 3 0", "UNIT 1 1 I 2 2").replace("UNIT 2 1 I 3 0", "UNIT 2 1 I 2 2")
+                  .replace("UNIT 4 1 W 3 0 100 0 0 0", "UNIT 4 1 W 1 2 100 0 0 90"))
+        referee.answer("OK 1 5 0").answer("OK 200 250").answer("OK 1 5 0").answer("OK captured")
+        referee.answer("OK 1 5 1").answer("OK 0 0 130")
+        orders(hand, "move 1 to 1,5", "capture 1")
+        self.assertEqual(self.look(hand, 1, 5),
+                         "(1,5) city; city 2, neutral, a port, bread not known until your next turn; you have 200 of "
+                         "the 250 capture points it takes; infantry 1 with 100 HP")
+        orders(hand, "move 2 to 1,5", "capture 2")
+        self.assertEqual(self.look(hand, 1, 5),
+                         "(1,5) city; city 2, yours, a port, bread not known until your next turn; infantry 1 with "
+                         "100 HP; infantry 2 with 100 HP")
+        # Wheat brought there tells what the city has.
+        self.assertEqual(orders(hand, "move 4 to 1,5", "unload 4")[1],
+                         "wagon 4 now carries 0 wheat and 0 bread; city 2 has 130 bread")
+        self.assertIn("city 2, yours, a port, 130 bread; ", self.look(hand, 1, 5))
 
 
 class Model:

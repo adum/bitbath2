@@ -153,8 +153,9 @@ Zones of control reach across the shore, both ways.
 You always see your own units. You see enemy units only on hexes that one of your units or cities sees: a unit \
 sees as far as its vision, plus its hex's vision bonus, and a city sees {city_vision} hexes. What you're shown of \
 an enemy unit in view is all true: its HP, rations, cargo and passengers. Who owns each city is always known. A \
-city's bread and capture progress, and the wheat piled at a site, are known only while that hex is in view. Enemy \
-units out of view could be anywhere, and they move on the enemy's turn.
+city's bread and capture progress, and the wheat piled at a site, are known only while that hex is in view. When it \
+comes into view during your turn, you learn them as your next turn starts, if it is still in view then. Enemy units \
+out of view could be anywhere, and they move on the enemy's turn.
 """
 
 HOW = """\
@@ -262,6 +263,7 @@ class Hand(bb.Bot):
         self.state = None
         self.over = None        # (winner, reason), once the referee says so
         self.won = False        # the enemy's last city was just taken: the game is ending
+        self.known = set()      # the hexes whose city's bread, or site's wheat, the player has been told this turn
         self.revealed = []      # enemy units that the order being carried out brought into view
         self.before = {}        # my units as my last turn ended: id -> (type code, hex)
         self.took = []          # what my last turn's end captured with no order, in words
@@ -305,6 +307,9 @@ class Hand(bb.Bot):
         """Reads a turn's state, given its first line."""
         self._turn_start = time.monotonic()
         self.state = bb._parse_turn(self, first, self.read)
+        # The message has the bread, capture progress and wheat of what is in view now, and 0 for the rest. An order
+        # that brings a city or a site into view tells none of that, so the kit's 0 stays, and isn't to be believed.
+        self.known = self.visible()
         self.given = []
 
     def end_turn(self):
@@ -533,8 +538,8 @@ class Hand(bb.Bot):
         if s.sites:
             lines.append("Sites:")
         for site in s.sites:
-            pile = f"{site.wheat} wheat piled" if site.hex in seen else "pile not in view"
-            lines.append(f"  site {site.id} at {at(site.hex)}: grows {site.output} a round up to {site.cap}; {pile}")
+            lines.append(f"  site {site.id} at {at(site.hex)}: grows {site.output} a round up to {site.cap}; "
+                         f"{self.pile(site, seen)}")
         mine = sorted(s.my_units(), key=lambda u: u.id)
         lines.append(f"Your units ({len(mine)}):" if mine else "You have no units.")
         lines += ["  " + self.unit_line(u) for u in mine]
@@ -577,14 +582,25 @@ class Hand(bb.Bot):
         text = f"city {city.id} at {at(city.hex)}: {self.owner(city.owner)}"
         if self.map.is_port(city.hex):
             text += ", a port"
-        if city.owner == self.player or city.hex in seen:
+        if city.owner != self.player and city.hex not in seen:
+            text += ", not in view"
+        elif city.hex in self.known:
             text += f", {city.bread} bread"
         else:
-            text += ", not in view"
+            # Only a neutral city can have capture progress that the player hasn't been told of: the enemy's.
+            untold = "bread" if city.owner or city.capturer else "bread and capture progress"
+            text += f", {untold} not known until your next turn"
         if city.capturer:
             who = "you have" if city.capturer == self.player else "the enemy has"
             text += f"; {who} {city.progress} of the {c['capture_points']} capture points it takes"
         return text
+
+    def pile(self, site, seen):
+        if site.hex not in seen:
+            return "pile not in view"
+        if site.hex not in self.known:
+            return "pile not known until your next turn"
+        return f"{site.wheat} wheat piled"
 
     def unit_line(self, unit):
         t = self.unit_type(unit)
@@ -882,6 +898,7 @@ class Hand(bb.Bot):
         reply = self.load(unit, amount) if verb == "load" else self.unload(unit, amount)
         if not reply.ok:
             return self.told(reply)
+        self.known.add(unit.hex)        # the reply says what is left there
         city, site = self.state.city_at(unit.hex), self.state.site_at(unit.hex)
         left = f"city {city.id} has {city.bread} bread" if city is not None else f"site {site.id} has {site.wheat} wheat left"
         return f"{self.name(unit)} now carries {unit.wheat} wheat and {unit.bread} bread; {left}"
@@ -1084,9 +1101,7 @@ class Hand(bb.Bot):
                 parts.append(self.city_line(cities[h], seen).split(": ", 1)[1])
                 parts[-1] = f"city {cities[h].id}, {parts[-1]}"
             if h in sites:
-                site = sites[h]
-                pile = f"{site.wheat} wheat piled" if h in seen else "pile not in view"
-                parts.append(f"site {site.id}, {pile}")
+                parts.append(f"site {sites[h].id}, {self.pile(sites[h], seen)}")
             for unit in units.get(h, []):
                 extra = f", aboard transport {unit.carrier}" if unit.carrier else ""
                 parts.append(f"{self.name(unit)} with {unit.hp} HP{extra}")
