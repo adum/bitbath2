@@ -1060,7 +1060,9 @@
       else if (key === "Escape" && (this.picking || this.marking)) this.stopPointing();
       else if (this.picking) return;
       else if (key === "Backspace" && this.selectedIds().some(id => this.routes.has(id))) this.cancelRoutes(this.selectedIds());
-      else if (key === "E" || key === "Enter") this.requestEnd();
+      else if (key === "E" || key === "Enter") {
+        if (!e.repeat) this.requestEnd();
+      }
       else if (key === "N" || key === "Tab") this.nextUnit();
       else if (key === "H") this.suggest();
       else if (key === "Y" && this.plan) this.accept();
@@ -3183,21 +3185,35 @@
     }
 
     /** @param {string} title @param {string} message @param {string} detail
-     * @param {string} label @param {() => void} run @param {boolean} [review] */
-    confirmAction(title, message, detail, label, run, review = false) {
+     * @param {string} label @param {() => void} run @param {boolean} [endTurn] */
+    confirmAction(title, message, detail, label, run, endTurn = false) {
       if (!this.myTurn()) return;
       const dialog = $("action-dialog");
       $("action-title").textContent = title;
       $("action-info").replaceChildren(el("div", message), el("small", detail, "muted"));
-      $("action-confirm").textContent = label;
-      $("action-confirm").onclick = () => {
+      const button = $("action-confirm");
+      button.textContent = label;
+      button.ariaKeyShortcuts = endTurn ? "E" : null;
+      if (endTurn) {
+        const hint = el("kbd", "E");
+        hint.setAttribute("aria-hidden", "true");
+        button.append(" ", hint);
+      }
+      button.onclick = () => {
         dialog.close();
         if (this.myTurn()) run();
       };
-      $("action-cancel").textContent = review ? "Review units" : "Cancel";
+      dialog.onkeydown = endTurn ? (/** @type {KeyboardEvent} */ e) => {
+        if (e.key.toUpperCase() !== "E" || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
+        e.preventDefault();
+        // Closing the dialog would otherwise let the same E reach the board.
+        e.stopPropagation();
+        button.click();
+      } : null;
+      $("action-cancel").textContent = endTurn ? "Review units" : "Cancel";
       $("action-cancel").onclick = () => {
         dialog.close();
-        if (review) this.showRoster();
+        if (endTurn) this.showRoster();
       };
       dialog.showModal();
     }

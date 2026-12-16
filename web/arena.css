@@ -429,7 +429,7 @@ body { margin: 0; }
     font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace; padding: 0 4px;
     border: 1px solid var(--border); border-radius: 4px; background: var(--bg);
   }
-  #game kbd { margin-left: 2px; border: none; font: 500 11px/1.45 system-ui; background: color-mix(in srgb, currentColor 10%, transparent); }
+  #game kbd, #action-confirm kbd { margin-left: 2px; border: none; font: 500 11px/1.45 system-ui; background: color-mix(in srgb, currentColor 10%, transparent); }
   #inspector { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
   #play-note { font-size: 13px; color: var(--muted); }
   :scope.live #play-note:not(:empty) {
