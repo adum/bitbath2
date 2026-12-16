@@ -2,7 +2,7 @@
 const ISLETS_HAND_STANDINGS = {
   "season": "islets-3-hand",
   "against": "islets-3",
-  "date": "2026-12-15",
+  "date": "2026-12-16",
   "limits": {
     "replies": 8,
     "tokens": 32000,
@@ -25,6 +25,34 @@ const ISLETS_HAND_STANDINGS = {
     ]
   ],
   "rows": [
+    {
+      "player": "gpt-6-3-astra-xhigh-codex-hand",
+      "model": "gpt-6.3-astra",
+      "effort": "xhigh",
+      "provider": "codex",
+      "codex": [
+        "0.177.4"
+      ],
+      "rating": 1939,
+      "deviation": 166,
+      "interval": [
+        1685,
+        2230
+      ],
+      "provisional": true,
+      "wins": 14,
+      "draws": 0,
+      "losses": 0,
+      "stage": 3,
+      "bots": [
+        "gpt-6-3-astra-4h"
+      ],
+      "turns": 336,
+      "short": 0,
+      "tokens": 2303,
+      "seconds": 76.9,
+      "dollars": null
+    },
     {
       "player": "gpt-6-luna-high-codex-hand",
       "model": "gpt-6-luna",
