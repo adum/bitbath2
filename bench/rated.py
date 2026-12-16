@@ -11,8 +11,8 @@ can be set side by side:
 
 - by the track's own rules and with the budget for a turn that player.py
   gives (LIMITS), against the track's reference bots, which run on this
-  machine, and last the season's best bot that a model built, which runs in
-  a container as it does in the arena (entrant.py);
+  machine, and last the season's best LLM entry and best guest, which run
+  in containers as they do in the arena (entrant.py);
 - in stages, the weakest bots first (STAGES): each bot on the tournament's
   first maps, once from each side. A player goes on to the next stage if it
   took at least half the points of the one before, so a weak player isn't
@@ -28,11 +28,12 @@ is only begun against a bot that is still that one, file for file (same_bot).
 A player's rating is worked out as the site rates a person
 (site/rating-model.mjs): a distribution over Elo that starts wide around
 1000 and is weighed by each result against the bot's rating on the
-leaderboard (web/islets-standings.js). So it is on the scale of the bots and
-of the people who play them, and a player that has lost every game still
-has one. The site's rule that keeps a person's rating moving as they learn
-is left out: a model's play doesn't change, and without the rule the order
-of the games doesn't matter.
+leaderboard (web/islets-standings.js), or against a guest's in the guests'
+own table, since the leaderboard's file has no guest. So it is on the scale
+of the bots and of the people who play them, and a player that has lost
+every game still has one. The site's rule that keeps a person's rating
+moving as they learn is left out: a model's play doesn't change, and without
+the rule the order of the games doesn't matter.
 
 The table goes to web/islets-hand-standings.js, which the homepage and the
 players' pages read and which is committed, like the bots' table. The games
@@ -63,11 +64,11 @@ from .run import bot_name
 from .sandbox import ROOT, BenchmarkError, archive_of
 from .through import PROGRAMS
 
-# The bots that a track's players meet, in order, a stage at a time: the reference bots, then the one of the season's
-# LLM entries that is rated above them all. It is named here, and stays when a better entry joins the season, so that
-# every player meets the same bots. A season without it needs another in its place.
+# The bots that a track's players meet, in order, a stage at a time: the reference bots, then the season's best LLM
+# entry and its best guest, each rated above them all. The two are named here, and stay when a better bot joins the
+# season, so that every player meets the same bots. A season without them needs others in their place.
 STAGES = {"islets": (("supply", "forager", "naval"), ("brigantine", "armada"), ("breakwater", "trident"),
-                     ("gemini-4-neon-high-8h",))}
+                     ("gemini-4-neon-high-8h", "bitbath-mcts-v1"))}
 # For each track, the bots' table on the site and the players'.
 BOTS = {"islets": "islets-standings.js"}
 TABLE = {"islets": "islets-hand-standings.js"}
@@ -106,10 +107,18 @@ def said(model, effort, provider):
 
 def leaderboard(root, track):
     """The bots' table that the site shows for a track: its season, and each
-    bot's rating as the site rounds it for a rated game (web/ranked-maps.js)."""
+    bot's rating as the site rounds it for a rated game (web/ranked-maps.js).
+    The table has no guests. A guest that the players meet has the rating
+    that the guests' own table gives it, which is also what a person who
+    plays it is rated by (host.py). Only a machine with the arena's results
+    has that table. It rates the season's bots too, a little apart from
+    their own ratings, and those numbers aren't used."""
     text = (root / "web" / BOTS[track]).read_text(encoding="utf-8")
     table = json.loads(text[text.index("{"):text.rindex("}") + 1])
-    return table["season"], {row["bot"]: math.floor(row["rating"] + 0.5) for row in table["rows"]}
+    guests = games.read_json(root / "arena" / table["season"] / "guests" / "ratings.json") or {"ratings": []}
+    met = {bot for stage in STAGES[track] for bot in stage}
+    rows = [row for row in guests["ratings"] if row["bot"] in met] + table["rows"]
+    return table["season"], {row["bot"]: math.floor(row["rating"] + 0.5) for row in rows}
 
 
 def maps(track, count):
@@ -188,8 +197,8 @@ def as_rated(root, against):
 def same_bot(track, against, name):
     """Raises unless a bot is the one the season of bots rated. Returns its
     sha256. Where the arena's record of the season isn't here to say which
-    that was, it is None for a reference bot, and an LLM entry, whose files
-    aren't in the repository, can't be played at all."""
+    that was, it is None for a reference bot, and an LLM entry or a guest,
+    whose files aren't in the repository, can't be played at all."""
     if name not in track["references"]:
         return Entrant(track, name).bot["sha256"]
     sha256, commit = as_rated(ROOT, against).get(name) or (None, None)
@@ -599,13 +608,14 @@ def play_rated(args):
             raise BenchmarkError("play --rated needs --max-cost: the most the whole run may cost, in dollars")
     season, elo = leaderboard(ROOT, track)
     bots = [bot for stage in STAGES[track] for bot in stage]
-    unrated = [bot for bot in bots if bot not in elo]
-    if unrated:
-        raise BenchmarkError(f"web/{BOTS[track]} has no rating for {', '.join(unrated)} in {season}, and a player's "
-                             "rated games are rated by the bots' ratings there")
-    # An LLM entry is readied as its stage comes, for each game its own, so that a run can get as far as that without
-    # the arena's record of the season.
     references = tracks.load(track)["references"]
+    # An LLM entry or a guest is readied as its stage comes, for each game its own. So a run gets as far as that on a
+    # machine without the arena's record of the season, which can't play it and may not have its rating.
+    unrated = [bot for bot in bots if bot not in elo and (bot in references or as_rated(ROOT, season))]
+    if unrated:
+        raise BenchmarkError(f"{season} has no rating for {', '.join(unrated)}. A player's rated games are rated by "
+                             f"the bots' ratings in web/{BOTS[track]}, and a guest's in "
+                             f"arena/{season}/guests/ratings.json")
     setup = games.ready(args, [bot for bot in bots if bot in references], LIMITS)
     seeds = maps(setup.track, args.maps)
     player = player_name(args.model, setup.effort, setup.provider)
@@ -628,7 +638,7 @@ def stages(args, setup, against, player, seeds):
           f"{limits['replies']} replies, {limits['tokens']:,} tokens, {limits['seconds']} seconds.")
     if not as_rated(ROOT, against):
         print(f"This machine hasn't the arena's record of {against}, so the bots can't be checked against the ones "
-              "it rated, and the last stage, against an LLM entry, can't be played here.")
+              "it rated, and the last stage, against bots that aren't in the repository, can't be played here.")
     tries, before, most = collections.Counter(), 0.0, args.max_cost
     over = 0    # how many games the run has played, whether or not they count
     # On the account: how much of the plan may be used before no more games begin, whether the games going are
@@ -822,8 +832,12 @@ def command(args):
     if args.standings:
         table = refresh(ROOT, track)
         print(shown(table))
-        left = [(r["id"], uncounted(r)) for r in records(table["season"]) if uncounted(r)]
-        for name, why in left:
-            print(f"  doesn't count: {name}: {why}")
+        _, elo = leaderboard(ROOT, track)
+        for record in records(table["season"]):
+            why = uncounted(record)
+            if not why and record["opponent"] not in elo:
+                why = f"{record['opponent']} has no rating in {table['against']} on this machine"
+            if why:
+                print(f"  doesn't count: {record['id']}: {why}")
     if args.publish:
         publish(ROOT, track)

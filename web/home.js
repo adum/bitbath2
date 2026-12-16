@@ -37,7 +37,7 @@
   const { name: botName, badge } = BitbathBots;
 
   // Models that play Islets by hand give their orders a turn at a time, with no
-  // program, and are rated from their games against the tournament's bots
+  // program, and are rated from their games against bots of the leaderboard
   // (bench/rated.py). Their category shows once one of them has a rating.
   const hand = micro || typeof ISLETS_HAND_STANDINGS === "undefined" ? [] : ISLETS_HAND_STANDINGS.rows.map(row => ({
     ...row, kind: "hand", id: row.player, name: BitbathBots.handName(row), games: row.wins + row.draws + row.losses,
@@ -150,7 +150,7 @@
       bar.append(fill);
       rate.append(bar, entry.games ? pct.format(share) : "—");
       rate.title = number.format(entry.wins) + " wins in " + number.format(entry.games) +
-        (account ? " rated games" : byHand ? " games against the tournament bots" : " tournament games");
+        (account ? " rated games" : byHand ? " games against bots on this leaderboard" : " tournament games");
       cell("").append(rate);
       result.append(tr);
     }
@@ -169,7 +169,7 @@
     number.format(board.anchor.rating) + "." : "Tournament Elo is centered at 1,500.";
   $("rating-note").textContent = "Accounts appear after their first rated result. A question mark indicates a provisional rating. " + botScale +
     (micro ? "" : " Bots that players upload on My bots are rated against the tournament bots as guests, in a table of their own.") +
-    (hand.length ? " An LLM playing by hand writes no program: it gives its orders a turn at a time, and is rated as an account is, from its games against the tournament bots." : "");
+    (hand.length ? " An LLM playing by hand writes no program: it gives its orders a turn at a time, and is rated as an account is, from its games against bots on this leaderboard." : "");
   syncMapLink();
   showStandings();
   let fetching = false, lastSnapshot;

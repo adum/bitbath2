@@ -4,7 +4,7 @@
 // each other bot, its tournament games with their replays (site/arena.mjs),
 // and the games people played against it on the Play page. A model that
 // plays Islets by hand (bench/rated.py) has the same page: its rating from
-// its games against the tournament's bots, and those games.
+// its games against the leaderboard's bots, and those games.
 (() => {
   const $ = id => document.getElementById(id);
   const query = new URLSearchParams(location.search);
@@ -107,7 +107,7 @@
     if (hand) {
       $("about").textContent = "It writes no program. Each turn it is shown what a person sees on the Play page and gives " +
         "its units their orders, within " + number.format(handBoard.limits.tokens) + " tokens of output and " +
-        handBoard.limits.replies + " replies. It met the tournament's bots weakest first, and went on to the next " +
+        handBoard.limits.replies + " replies. It met the leaderboard's bots weakest first, and went on to the next " +
         "group while it took at least half the points." +
         (program ? " It is reached through " + ACCOUNTS[hand.provider] + ", with the game's tools in place of " +
           program + "'s own, and is rated apart from the same model behind the API: the two needn't play alike." : "");
@@ -186,7 +186,8 @@
       row.insertCell().append(show);
     }
     $("matchups").replaceChildren(wrap);
-    $("matchups-note").hidden = !rows.some(m => bots.get(m.id)?.kind === "guest") || bots.get(id)?.kind === "guest";
+    // A model that plays by hand is rated from its games against uploaded bots too.
+    $("matchups-note").hidden = !!hand || !rows.some(m => bots.get(m.id)?.kind === "guest") || bots.get(id)?.kind === "guest";
     $("matchups-section").hidden = !rows.length;
   }
 

@@ -36,16 +36,17 @@ from bench.test_play import (Box, a_season, arguments, entered, held, no_contain
 # The reference bots' ratings as the bots' table has them, and as a rated game takes them.
 RATINGS = {"supply": 138.2, "forager": 604.5, "naval": 1000.0, "brigantine": 1276.6, "armada": 1582.49,
            "breakwater": 1668.0, "trident": 1735.4}
-# The bot of the last stage, which a model built, is in a container for each of its games.
-TOP = "gemini-4-neon-high-8h"
+# The bots of the last stage, each in a container for each of its games: an LLM entry, and a guest, which has its
+# rating from the guests' own table.
+TOP, GUEST = "gemini-4-neon-high-8h", "bitbath-mcts-v1"
 ELO = {"supply": 138, "forager": 605, "naval": 1000, "brigantine": 1277, "armada": 1582, "breakwater": 1668,
-       "trident": 1735, TOP: 1838}
+       "trident": 1735, TOP: 1838, GUEST: 1844}
 PRICES = {"input": 0.10, "cached": 0.01, "written": 0.125, "output": 0.50}
 # What a whole game uses here, which costs $1.10 at those prices.
 USAGE = {"input": 1_000_000, "cached": 0, "written": 0, "output": 2_000_000, "reasoning": 1_800_000}
 TOTALS = {"turns": 300, "replies": 900, "orders": 600, "refused": 30, "ended": {"player": 297, "tokens": 2, "replies": 1},
           "seconds": 9000.0, "sent": 570, "usage": USAGE}
-STAGES = [["supply", "forager", "naval"], ["brigantine", "armada"], ["breakwater", "trident"], [TOP]]
+STAGES = [["supply", "forager", "naval"], ["brigantine", "armada"], ["breakwater", "trident"], [TOP, GUEST]]
 GUARD = no_containers()
 
 
@@ -64,8 +65,9 @@ def as_rated(track, name, root=None):
 
 def site_files(root, season="islets-9", without=(), sha256=as_rated):
     """A repository as far as the tables go: the bots' table of a season, three
-    of its bots built by models, and the arena's and the entries' records
-    that say which model built each and what each reference bot was."""
+    of its bots built by models, the guests' own table, and the arena's and
+    the entries' records that say which model built each and what each
+    reference bot was."""
     rows = [{"bot": bot, "rating": rating, "interval": [rating - 40, rating + 40], "wins": 3, "draws": 0, "losses": 3,
              "kind": "reference"} for bot, rating in RATINGS.items() if bot not in without]
     built = {"gpt-6-luna-1h": ("20261201-000000-gpt-6-luna", "gpt-6-luna", 902.4),
@@ -75,7 +77,11 @@ def site_files(root, season="islets-9", without=(), sha256=as_rated):
               "kind": "entry"} for bot, (_, _, rating) in built.items()]
     table = {"season": season, "date": "2026-12-14", "games": 6840, "anchor": {"bot": "naval", "rating": 1000.0},
              "rows": rows}
-    files = {root / "web" / "islets-standings.js":
+    # The guests' table has the season's bots too, at other ratings than their own.
+    guests = {**{row["bot"]: row["rating"] - 52.8 for row in rows}, GUEST: 1843.9, "a-guest": 1500.0}
+    files = {root / "arena" / season / "guests" / "ratings.json": json.dumps({"ratings": [
+                 {"bot": bot, "rating": rating} for bot, rating in guests.items() if bot not in without]}),
+             root / "web" / "islets-standings.js":
              "// Generated from Islets arena results by bench/leaderboard.py.\nconst ISLETS_STANDINGS = "
              + json.dumps(table, indent=2) + ';\nif (typeof module !== "undefined") module.exports = ISLETS_STANDINGS;\n',
              root / "arena" / season / "arena.json": json.dumps({"kit_commit": "0123456789abcdef0123", "bots": {
@@ -257,13 +263,15 @@ class ClaudeRoom(Room):
 
 
 class Other:
-    """In place of the last stage's bot (entrant.py), whose container nothing
-    here makes: it says when it was made and removed. `fails` names the
-    containers, by the order they are asked for, in which it doesn't build."""
+    """In place of a bot of the last stage (entrant.py), whose container
+    nothing here makes: it says when it was made and removed. `fails` names
+    the containers, by the order they are asked for, in which the bot doesn't
+    build."""
     lock, asked, made, gone, fails = threading.Lock(), 0, [], [], ()
 
     def __init__(self, track, name):
-        self.name, self.bot, self.container = name, {"kind": "entry", "sha256": as_rated(track, name)}, None
+        self.name, self.container = name, None
+        self.bot = {"kind": "guest" if name == GUEST else "entry", "sha256": as_rated(track, name)}
 
     def open(self):
         with Other.lock:
@@ -273,7 +281,7 @@ class Other:
             self.container = f"bot-{Other.asked}"
             Other.made.append(self.container)
         self.command = f"docker exec -i {self.container} sh bot.sh"
-        self.about = {"season": "islets-9", **self.bot, "source": "its entry", "image": "sha256:an-image"}
+        self.about = {"season": "islets-9", **self.bot, "source": "its files", "image": "sha256:an-image"}
         return self
 
     def close(self):
@@ -355,9 +363,10 @@ class TheSchedule(unittest.TestCase):
         self.assertEqual(rated.schedule("islets", {**done, **self.stage(STAGES[2], 1, 0, 0, 0.5)}, [1001]),
                          (3, [], "it took 1.5 of 4 points in stage 3, under the half that goes on to stage 4"))
         done.update(self.stage(STAGES[2], 1, 0, 0, 1))
-        self.assertEqual(rated.schedule("islets", done, [1001]), (4, [(TOP, 1, 1001), (TOP, 2, 1001)], None))
+        self.assertEqual(rated.schedule("islets", done, [1001]),
+                         (4, [(TOP, 1, 1001), (TOP, 2, 1001), (GUEST, 1, 1001), (GUEST, 2, 1001)], None))
         # The last stage goes on to nothing, however it went.
-        done.update(self.stage(STAGES[3], 0, 0))
+        done.update(self.stage(STAGES[3], 0, 0, 0, 0))
         self.assertEqual(rated.schedule("islets", done, [1001]), (4, [], "it has played every stage"))
 
     def test_more_maps_are_more_games_of_each_stage(self):
@@ -506,18 +515,19 @@ class TheSameBots(unittest.TestCase):
             # Without the arena's record of the season there is nothing to hold a bot to.
             self.assertEqual((rated.as_rated(self.root, "islets-8"), rated.same_bot(track, "islets-8", "naval")), ({}, None))
 
-    def test_a_bot_that_a_model_built_is_the_file_the_arena_played(self):
+    def test_an_entry_or_a_guest_is_the_file_the_arena_played(self):
         tmp = a_season(self)
-        path = tmp / "entries/2026-model-x/submission.tar"
-        self.assertEqual(rated.same_bot(self.track, "nines", "model-x-4h"), hashlib.sha256(path.read_bytes()).hexdigest())
-        path.write_bytes(path.read_bytes() + b"more")
-        with self.assertRaisesRegex(BenchmarkError, "submission.tar isn't the file that nines played as model-x-4h"):
-            rated.same_bot(self.track, "nines", "model-x-4h")
-        # Its files are only where the arena is.
-        with mock.patch.object(uploads, "SEASONS", tmp / "elsewhere"), \
-                self.assertRaisesRegex(BenchmarkError, "^there's no bot named 'model-x-4h' to play. .* This machine hasn't "
-                                                       "the arena's records of nines"):
-            rated.same_bot(self.track, "nines", "model-x-4h")
+        for name, files in (("model-x-4h", "entries/2026-model-x"), ("otter-2", "guests/otter-2")):
+            path = tmp / files / "submission.tar"
+            self.assertEqual(rated.same_bot(self.track, "nines", name), hashlib.sha256(path.read_bytes()).hexdigest())
+            path.write_bytes(path.read_bytes() + b"more")
+            with self.assertRaisesRegex(BenchmarkError, f"submission.tar isn't the file that nines played as {name}"):
+                rated.same_bot(self.track, "nines", name)
+            # Its files are only where the arena is.
+            with mock.patch.object(uploads, "SEASONS", tmp / "elsewhere"), \
+                    self.assertRaisesRegex(BenchmarkError, f"^there's no bot named '{name}' to play. .* This machine "
+                                                           "hasn't the arena's records of nines"):
+                rated.same_bot(self.track, "nines", name)
         self.assertEqual(Box.made, [])
 
 
@@ -574,6 +584,25 @@ class TheTable(unittest.TestCase):
         kept(finished("gpt-6-luna-medium-hand", "naval", 1, 2))
         self.assertEqual(rated.played("islets-9-hand", "gpt-6-luna-medium-hand")[("naval", 2, 1001)], 0)
         self.assertEqual(rated.standings(self.root, "islets")["rows"], table["rows"])
+
+    def test_a_guest_has_the_rating_of_the_guests_own_table(self):
+        # The season's bots have theirs from the bots' table, and a guest that no stage has isn't there.
+        built = {"gpt-6-luna-1h": 902, "gpt-6-sol-gpu": 1631}
+        self.assertEqual(rated.leaderboard(self.root, "islets"), ("islets-9", {**ELO, **built}))
+        player = "gpt-6-luna-medium-hand"
+        for side in (1, 2):
+            kept(finished(player, GUEST, 1, side, stage=4))
+        row, = rated.standings(self.root, "islets")["rows"]
+        self.assertEqual((row["wins"], row["rating"]), (2, rated.rating([(1844, 1)] * 2)["rating"]))
+        # Where the arena's results aren't, the games stand for nothing, and `--standings` says why.
+        (self.root / "arena" / "islets-9" / "guests" / "ratings.json").unlink()
+        self.assertNotIn(GUEST, rated.leaderboard(self.root, "islets")[1])
+        out = io.StringIO()
+        with mock.patch.object(rated, "ROOT", self.root), contextlib.redirect_stdout(out):
+            play.play(arguments("--standings"))
+        self.assertEqual(out.getvalue().splitlines(), ["No rated game counts yet in islets-9-hand."] + [
+            f"  doesn't count: 20261220-10000{side - 1}-{player}-vs-{GUEST}-p{side}-s1001: {GUEST} has no rating in "
+            "islets-9 on this machine" for side in (1, 2)])
 
     def test_a_player_is_set_beside_the_bots_its_model_built(self):
         self.assertEqual(dict(rated.built_by(self.root, "islets-9")),
@@ -667,7 +696,9 @@ class TheTable(unittest.TestCase):
         self.assertEqual(lines[4:], [
             "  doesn't count: 20261220-100012-gpt-6-luna-medium-hand-vs-naval-p1-s1001: the player's seat ran out of "
             "time on 2 of its turns",
-            "  doesn't count: 20261220-100013-gpt-6-luna-medium-hand-vs-naval-p1-s1001: it was cut short"])
+            "  doesn't count: 20261220-100013-gpt-6-luna-medium-hand-vs-naval-p1-s1001: it was cut short",
+            "  doesn't count: 20261220-100015-gpt-6-luna-medium-hand-vs-a-guest-p1-s1001: a-guest has no rating in "
+            "islets-9 on this machine"])
         self.assertTrue((self.root / "web" / "islets-hand-standings.js").is_file())
 
 
@@ -1014,7 +1045,7 @@ class TheRun(Rating, unittest.TestCase):
         self.assertEqual(lines[18:], ["The table is in web/islets-hand-standings.js. `play --publish` sends the games to "
                                       "the site; the table gets there when that file is committed and pushed."])
         # It was readied for every reference bot of the stages, with the standing budget for a turn. The last stage's
-        # bot, which it never met, had no container.
+        # bots, which it never met, had no container.
         args, bots, limits = self.ready.call_args.args
         self.assertEqual((bots, limits, args.model), ([bot for stage in STAGES[:3] for bot in stage], LIMITS, "gpt-6-luna"))
         self.assertEqual(self.others.made, [])
@@ -1075,61 +1106,66 @@ class TheRun(Rating, unittest.TestCase):
         self.runner.results = {(bot, side, 1001): int((bot, side) not in lost)
                                for stage in STAGES for bot in stage for side in (1, 2)}
 
-    def test_the_last_stage_is_against_a_bot_that_a_model_built(self):
+    def test_the_last_stage_is_against_an_entry_and_a_guest(self):
         player, there = "gpt-6-luna-medium-hand", []
         self.wins()
 
         def runner(game, stop):
             # A game's opponent has its container for as long as the game is played.
-            if game.record["opponent"] == TOP:
+            if game.record["opponent"] in (TOP, GUEST):
                 there.append((game.other.container, game.other.container in self.others.gone))
             return self.runner(game, stop)
 
         with mock.patch.object(rated, "run", runner):
             lines = self.rate("--model", "gpt-6-luna", "--max-cost", "90")
-        at = lines.index("Stage 4 of 4: 2 games, 2 at a time.")
-        self.assertEqual((sorted(lines[at + 1:at + 3]), lines[at + 3]), (
-            [f"  [..] {TOP}, moving first, map 1001: won by cities in round 300; $1.10",
-             f"  [..] {TOP}, moving second, map 1001: won by cities in round 300; $1.10"],
+        at = lines.index("Stage 4 of 4: 4 games, 4 at a time.")
+        self.assertEqual((sorted(lines[at + 1:at + 5]), lines[at + 5]), (
+            [f"  [..] {bot}, moving {order}, map 1001: won by cities in round 300; $1.10"
+             for bot in (GUEST, TOP) for order in ("first", "second")],
             f"{player} has no more games to play: it has played every stage."))
-        # Each of the two had a container of its own, which is gone.
-        self.assertEqual(sorted(there), [("bot-1", False), ("bot-2", False)])
-        self.assertEqual((sorted(self.others.made), sorted(self.others.gone)), (["bot-1", "bot-2"],) * 2)
-        last = [record for record in self.records() if record["opponent"] == TOP]
+        # Each of the four had a container of its own, which is gone.
+        boxes = ["bot-1", "bot-2", "bot-3", "bot-4"]
+        self.assertEqual(sorted(there), [(box, False) for box in boxes])
+        self.assertEqual((sorted(self.others.made), sorted(self.others.gone)), (boxes,) * 2)
+        last = [record for record in self.records() if "entrant" in record]
+        self.assertEqual(sorted((record["opponent"], record["side"]) for record in last),
+                         [(GUEST, 1), (GUEST, 2), (TOP, 1), (TOP, 2)])
         self.assertEqual(sorted(record["opponent_command"] for record in last),
-                         ["docker exec -i bot-1 sh bot.sh", "docker exec -i bot-2 sh bot.sh"])
+                         [f"docker exec -i {box} sh bot.sh" for box in boxes])
         for record in last:
-            command = self.runner.commands[TOP, record["side"], 1001]
+            bot = record["opponent"]
+            command = self.runner.commands[bot, record["side"], 1001]
             self.assertEqual(command[command.index(f"--p{3 - record['side']}") + 1], record["opponent_command"])
             self.assertEqual((record["rated"], record["entrant"]["kind"], record["entrant"]["sha256"]),
                              ({"player": player, "season": "islets-9-hand", "stage": 4,
-                               "opponent_sha256": "as-rated-" + TOP}, "entry", "as-rated-" + TOP))
-        self.assertEqual([record["opponent"] for record in self.records() if "entrant" in record], [TOP] * 2)
+                               "opponent_sha256": "as-rated-" + bot}, "guest" if bot == GUEST else "entry",
+                              "as-rated-" + bot))
         row, = self.table()["rows"]
         self.assertEqual({k: row[k] for k in ("wins", "losses", "stage", "rating", "interval", "provisional")},
-                         {"wins": 16, "losses": 0, "stage": 4, "rating": 2028, "interval": [1790, 2305],
+                         {"wins": 18, "losses": 0, "stage": 4, "rating": 2091, "interval": [1860, 2360],
                           "provisional": True})
 
     def test_a_last_stage_that_cant_be_played_leaves_the_games_before_it(self):
-        # One of its two games has a bot that doesn't build. The other is played to its end.
+        # One of its four games has a bot that doesn't build. The others are played to their ends.
         self.others.fresh(fails=(1,))
         self.wins()
         with self.assertRaisesRegex(BenchmarkError, "^docker exec failed: error: it doesn't compile$"):
             self.rate("--model", "gpt-6-luna", "--max-cost", "90")
-        self.assertEqual((self.others.made, self.others.gone), (["bot-2"],) * 2)
-        self.assertEqual((len(self.records()), self.table()["rows"][0]["wins"]), (15, 15))
+        self.assertEqual((sorted(self.others.made), sorted(self.others.gone)), (["bot-2", "bot-3", "bot-4"],) * 2)
+        self.assertEqual((len(self.records()), self.table()["rows"][0]["wins"]), (17, 17))
         # The next run plays that game alone.
         lines = self.rate("--model", "gpt-6-luna", "--max-cost", "90")
         self.assertEqual(lines[1], "Stage 4 of 4: 1 game, 1 at a time.")
-        self.assertEqual(self.table()["rows"][0]["wins"], 16)
+        self.assertEqual(self.table()["rows"][0]["wins"], 18)
 
     def test_the_last_stage_is_played_only_where_the_arena_is(self):
-        site_files(self.root, sha256=None)
+        # Another machine hasn't the guest's rating either, which doesn't keep it from the stages before.
+        site_files(self.root, sha256=None, without=(GUEST,))
         self.wins()
         with mock.patch.object(rated, "Entrant", play.Entrant), mock.patch.object(uploads, "SEASONS", self.tmp / "none"), \
                 mock.patch.object(uploads, "current_season", return_value="islets-9"), \
-                self.assertRaisesRegex(BenchmarkError, f"^there's no bot named '{TOP}' to play. .* This machine hasn't the "
-                                                       "arena's records of islets-9, which say what other bots it has.$"):
+                self.assertRaisesRegex(BenchmarkError, f"^there's no bot named '{GUEST}' to play. .* This machine hasn't "
+                                                       "the arena's records of islets-9, which say what other bots it has.$"):
             self.rate("--model", "gpt-6-luna", "--max-cost", "90")
         # Every game before it was played, and counts.
         self.assertEqual((len(self.records()), self.table()["rows"][0]["wins"]), (14, 14))
@@ -1265,12 +1301,13 @@ class TheRun(Rating, unittest.TestCase):
                 play.play(arguments(*given, "--max-games", "2"))
         # A model that isn't on the list of prices is rated with the prices it is given.
         self.assertEqual(self.rate("--model", "gpt-unlisted", "--prices", "1,2", "--max-cost", "90")[9], "This run cost $30.00.")
-        # Every bot a player meets has to be on the bots' table, whose ratings the games are rated by.
-        site_files(self.root, without=("trident", "armada"))
-        with self.assertRaisesRegex(BenchmarkError, "web/islets-standings.js has no rating for armada, trident in "
-                                                    "islets-9, and a player's rated games are rated by the bots' "
-                                                    "ratings there"):
-            self.rate("--model", "gpt-6-luna", "--max-cost", "9")
+        # Every bot a player meets has to have a rating that its games are rated by.
+        for without, said in ((("trident", "armada"), "armada, trident"), ((GUEST,), GUEST)):
+            site_files(self.root, without=without)
+            with self.assertRaisesRegex(BenchmarkError, f"^islets-9 has no rating for {said}. A player's rated games are "
+                                                        "rated by the bots' ratings in web/islets-standings.js, and a "
+                                                        "guest's in arena/islets-9/guests/ratings.json$"):
+                self.rate("--model", "gpt-6-luna", "--max-cost", "9")
         self.assertEqual((len(self.records()), len(self.runner.played)), (6, 6))
 
     def test_a_bot_that_has_changed_isnt_played(self):
@@ -1312,8 +1349,8 @@ class TheRun(Rating, unittest.TestCase):
         self.here["naval"] = "another"
         lines = self.rate("--model", "gpt-6-luna", "--max-cost", "20")
         self.assertEqual(lines[1:3], ["This machine hasn't the arena's record of islets-9, so the bots can't be checked "
-                                      "against the ones it rated, and the last stage, against an LLM entry, can't be "
-                                      "played here.", "Stage 1 of 4: 6 games, 6 at a time."])
+                                      "against the ones it rated, and the last stage, against bots that aren't in the "
+                                      "repository, can't be played here.", "Stage 1 of 4: 6 games, 6 at a time."])
         self.assertEqual({r["rated"]["opponent_sha256"] for r in self.records()}, {None})
 
     def test_two_runs_dont_play_one_players_games(self):
@@ -1422,18 +1459,20 @@ class OnAnAccount(Rating, unittest.TestCase):
         self.runner.results = {(bot, side, 1001): 1 for stage in STAGES for bot in stage for side in (1, 2)}
         given = ("--model", "gpt-6-luna", "--effort", "high", "--account", "--max-plan", "60")
         # The plan is looked at before the opponent is built: here something else has used it by then.
-        self.rooms.fresh(used={16: 70, 17: 70})
+        self.rooms.fresh(used=dict.fromkeys(range(16, 20), 70))
         lines = self.rate(*given)
-        self.assertIn("The run ends with 2 games of stage 4 still to play: the plan's weekly limit is at 70% used, and "
+        self.assertIn("The run ends with 4 games of stage 4 still to play: the plan's weekly limit is at 70% used, and "
                       "--max-plan is 60. Run this again with a higher --max-plan, or once the limit has reset, to go on.",
                       lines)
         self.assertEqual((len(self.records()), self.others.made), (14, []))
         self.rooms.fresh()
         lines = self.rate(*given)
-        self.assertEqual(lines[4], "Stage 4 of 4: 2 games, 2 at a time.")
-        self.assertEqual((sorted(self.rooms.opened), sorted(self.rooms.closed)), (["room-1", "room-2", "room-3"],) * 2)
-        self.assertEqual((sorted(self.others.made), sorted(self.others.gone)), (["bot-1", "bot-2"],) * 2)
-        self.assertEqual((len(self.records()), self.table()["rows"][0]["wins"]), (16, 16))
+        self.assertEqual(lines[4], "Stage 4 of 4: 4 games, 4 at a time.")
+        # One room is for the look at the program before any game.
+        self.assertEqual((sorted(self.rooms.opened), sorted(self.rooms.closed)),
+                         (["room-1", "room-2", "room-3", "room-4", "room-5"],) * 2)
+        self.assertEqual((sorted(self.others.made), sorted(self.others.gone)), (["bot-1", "bot-2", "bot-3", "bot-4"],) * 2)
+        self.assertEqual((len(self.records()), self.table()["rows"][0]["wins"]), (18, 18))
 
     def test_a_claude_models_rated_games(self):
         player = "claude-opus-5-5-high-cc-hand"

@@ -843,10 +843,10 @@ def add_arguments(p):
     p.add_argument("--list", action="store_true", help="list the games played so far")
     p.add_argument("--rated", action="store_true",
                    help="play the model's rated games, which every player plays the same way: those it hasn't "
-                        "played yet against the reference bots and then the season's best LLM entry, weakest first, "
-                        "from both sides, several at once. Takes --model, --effort, and --max-cost; or, with "
-                        "--account, --max-plan. A model on the account is a player of its own, apart from the same "
-                        "model on a key")
+                        "played yet against the reference bots and then the season's best LLM entry and guest, "
+                        "weakest first, from both sides, several at once. Takes --model, --effort, and --max-cost; "
+                        "or, with --account, --max-plan. A model on the account is a player of its own, apart from "
+                        "the same model on a key")
     p.add_argument("--max-plan", type=float, metavar="PERCENT",
                    help="with --rated and --account, how much of the plan may be used before the run begins no more "
                         "games. It is looked at as each game begins, by the most-used of the plan's limits, and what "

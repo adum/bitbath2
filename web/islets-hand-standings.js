@@ -24,7 +24,8 @@ const ISLETS_HAND_STANDINGS = {
       "trident"
     ],
     [
-      "gemini-4-neon-high-8h"
+      "gemini-4-neon-high-8h",
+      "bitbath-mcts-v1"
     ]
   ],
   "rows": [
@@ -36,24 +37,24 @@ const ISLETS_HAND_STANDINGS = {
       "codex": [
         "0.177.4"
       ],
-      "rating": 2028,
-      "deviation": 158,
+      "rating": 2091,
+      "deviation": 153,
       "interval": [
-        1790,
-        2305
+        1860,
+        2360
       ],
       "provisional": true,
-      "wins": 16,
+      "wins": 18,
       "draws": 0,
       "losses": 0,
       "stage": 4,
       "bots": [
         "gpt-6-3-astra-4h"
       ],
-      "turns": 382,
+      "turns": 442,
       "short": 0,
-      "tokens": 2248,
-      "seconds": 75.5,
+      "tokens": 2243,
+      "seconds": 76.1,
       "dollars": null
     },
     {
