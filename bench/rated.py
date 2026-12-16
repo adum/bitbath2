@@ -11,7 +11,8 @@ can be set side by side:
 
 - by the track's own rules and with the budget for a turn that player.py
   gives (LIMITS), against the track's reference bots, which run on this
-  machine;
+  machine, and last the season's best bot that a model built, which runs in
+  a container as it does in the arena (entrant.py);
 - in stages, the weakest bots first (STAGES): each bot on the tournament's
   first maps, once from each side. A player goes on to the next stage if it
   took at least half the points of the one before, so a weak player isn't
@@ -53,17 +54,20 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import play as games
+from . import play as games, tracks
+from .entrant import Entrant
 from .kit import seeds_of
 from .models import cost
 from .player import LIMITS
 from .run import bot_name
 from .sandbox import ROOT, BenchmarkError, archive_of
 from .through import PROGRAMS
-from .tracks import reference
 
-# A track's reference bots in the order a player meets them, a stage at a time.
-STAGES = {"islets": (("supply", "forager", "naval"), ("brigantine", "armada"), ("breakwater", "trident"))}
+# The bots that a track's players meet, in order, a stage at a time: the reference bots, then the one of the season's
+# LLM entries that is rated above them all. It is named here, and stays when a better entry joins the season, so that
+# every player meets the same bots. A season without it needs another in its place.
+STAGES = {"islets": (("supply", "forager", "naval"), ("brigantine", "armada"), ("breakwater", "trident"),
+                     ("gemini-4-neon-high-8h",))}
 # For each track, the bots' table on the site and the players'.
 BOTS = {"islets": "islets-standings.js"}
 TABLE = {"islets": "islets-hand-standings.js"}
@@ -182,12 +186,15 @@ def as_rated(root, against):
 
 
 def same_bot(track, against, name):
-    """Raises unless a reference bot is the one the season of bots rated,
-    where the arena's record of the season says which that was. Returns its
-    sha256, or None without the record."""
+    """Raises unless a bot is the one the season of bots rated. Returns its
+    sha256. Where the arena's record of the season isn't here to say which
+    that was, it is None for a reference bot, and an LLM entry, whose files
+    aren't in the repository, can't be played at all."""
+    if name not in track["references"]:
+        return Entrant(track, name).bot["sha256"]
     sha256, commit = as_rated(ROOT, against).get(name) or (None, None)
     if sha256 and here(track, name) != sha256:
-        source = reference(track["references"][name])[0][0]
+        source = tracks.reference(track["references"][name])[0][0]
         raise BenchmarkError(f"{name} isn't the bot that {against} rated: {source}, or a file it runs with, isn't as it "
                              f"is in {'commit ' + commit[:12] if commit else 'the commit'} the season's bots are from. "
                              "A rated game against it wouldn't be against the bot its rating is of: put those files "
@@ -488,8 +495,8 @@ def together(setup, specs, begin, at_once, most=None, before=0.0, say=print, pla
                     failed.append(e)
                 return
             finally:
-                if game is not None and game.room is not None:
-                    game.room.close()
+                if game is not None:
+                    game.close()
             with lock:
                 del going[spec]
                 done[spec] = record
@@ -596,7 +603,10 @@ def play_rated(args):
     if unrated:
         raise BenchmarkError(f"web/{BOTS[track]} has no rating for {', '.join(unrated)} in {season}, and a player's "
                              "rated games are rated by the bots' ratings there")
-    setup = games.ready(args, bots, LIMITS)
+    # An LLM entry is readied as its stage comes, for each game its own, so that a run can get as far as that without
+    # the arena's record of the season.
+    references = tracks.load(track)["references"]
+    setup = games.ready(args, [bot for bot in bots if bot in references], LIMITS)
     seeds = maps(setup.track, args.maps)
     player = player_name(args.model, setup.effort, setup.provider)
     mine, theirs = (args.model, setup.effort, setup.provider), whose(season + "-hand", player)
@@ -618,7 +628,7 @@ def stages(args, setup, against, player, seeds):
           f"{limits['replies']} replies, {limits['tokens']:,} tokens, {limits['seconds']} seconds.")
     if not as_rated(ROOT, against):
         print(f"This machine hasn't the arena's record of {against}, so the bots can't be checked against the ones "
-              "it rated.")
+              "it rated, and the last stage, against an LLM entry, can't be played here.")
     tries, before, most = collections.Counter(), 0.0, args.max_cost
     over = 0    # how many games the run has played, whether or not they count
     # On the account: how much of the plan may be used before no more games begin, whether the games going are
@@ -677,21 +687,24 @@ def stages(args, setup, against, player, seeds):
                 bot, side, seed = spec
                 # Looked at again as each game begins: a stage's last games may begin hours after its first.
                 sha256 = same_bot(setup.track, against, bot)
-                room = games.room_for(args, setup)
+                room, other = games.room_for(args, setup), None
                 try:
                     # And so is the plan, by the room's own word.
                     full = reached(plan_at(room), plan) if on_account else None
                     if full:
                         heard["last"] = room.limits     # unless a game that is going has a later word
                         raise Enough(full)
+                    if bot not in setup.track["references"]:
+                        other = Entrant(setup.track, bot).open()
                     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
                     return games.begin(setup, bot, seed, side, max_cost=most, name=player,
                                        play_id=f"{stamp}-{player}-vs-{bot}-p{side}-s{seed}",
                                        rated={"player": player, "season": season, "stage": number,
-                                              "opponent_sha256": sha256}, room=room)
+                                              "opponent_sha256": sha256}, room=room, other=other)
                 except BaseException:
-                    if room is not None:
-                        room.close()
+                    for container in (room, other):
+                        if container is not None:
+                            container.close()
                     raise
 
             done, stopped = together(setup, specs, begin, args.at_once, most, before,
@@ -741,15 +754,15 @@ def site():
     return uploads.Site(url, token)
 
 
-def public(replay):
-    """A replay as it's published: without the commands that started its
-    two players, which are paths on this machine, and without what the two
-    wrote to stderr."""
+def public(replay, names):
+    """A replay as it's published: with its two players under the names the
+    site has them by, and without the commands that started them, which are
+    paths on this machine, or what the two wrote to stderr."""
     lines = replay.split(b"\n")
     last = max(i for i, line in enumerate(lines) if line.strip())
     head, end = json.loads(lines[0]), json.loads(lines[last])
-    for player in head["players"]:
-        player["command"] = ""
+    for player, name in zip(head["players"], names):
+        player.update(command="", name=name)
     end["stderr"] = ["" for _ in end.get("stderr") or ()]
     for at, record in ((0, head), (last, end)):
         lines[at] = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
@@ -777,16 +790,16 @@ def publish(root, track, to=None):
         player = record["rated"]["player"]
         if record["track"] != track or player not in listed or record["id"] in have:
             continue
-        replay = public((games.PLAYS / record["id"] / "replay.bbr").read_bytes())
+        result, sides = record["result"], [player, record["opponent"]]
+        if record["side"] == 2:
+            sides.reverse()
+        replay = public((games.PLAYS / record["id"] / "replay.bbr").read_bytes(), sides)
         replay = base64.b64encode(gzip.compress(replay, 6, mtime=0)).decode()
         if len(replay) > uploads.MAX_REPLAY:
             print(f"{record['id']}: its replay is too big to publish")
             continue
         if len(batch) >= uploads.PUBLISH_GAMES or size + len(replay) > uploads.PUBLISH_BYTES:
             send()
-        result, sides = record["result"], [player, record["opponent"]]
-        if record["side"] == 2:
-            sides.reverse()
         batch.append({"name": record["id"], "p1": sides[0], "p2": sides[1], "seed": record["seed"],
                       "winner": result["winner"], "round": result["round"], "reason": result["reason"],
                       "replay": replay})

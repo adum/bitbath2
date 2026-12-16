@@ -211,14 +211,22 @@ class Setup:
 
 @dataclasses.dataclass
 class Game:
-    """One game, with its record begun and its runner's command ready. A
-    game on an account has the room its Codex or Claude Code is in, which is
-    its own."""
+    """One game, with its record begun and its runner's command ready, and
+    with the containers that are its own: the room that Codex or Claude Code
+    is in, for a game on an account, and the opened `Entrant` it is against,
+    where that isn't a reference bot."""
     directory: Path
     record: dict
     command: list
     env: dict
     room: object = None
+    other: object = None
+
+    def close(self):
+        """Removes its containers, once it is over."""
+        for container in (self.room, self.other):
+            if container is not None:
+                container.close()
 
 
 def provider_of(args):
@@ -280,13 +288,16 @@ def ready(args, opponents, limits=None):
     return Setup(track, args.model, provider, effort, limits, prices, binary, others, key)
 
 
-def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, play_id=None, rated=None, room=None):
+def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, play_id=None, rated=None, room=None,
+          other=None):
     """Begins a game's record in a new directory of PLAYS, and returns the
     game ready for the runner. `name` is what the model's side is called in
     the replay, and `rated` what makes the game one of a player's rated ones.
-    `room` is the container that a game on an account has its program in."""
-    track, limits, other = setup.track, setup.limits, setup.opponents[against]
-    other, entrant = (other.command, other.about) if isinstance(other, Entrant) else (other, None)
+    `room` is the container that a game on an account has its program in, and
+    `other` the opened `Entrant` that the game is against, if it isn't among
+    the command's opponents."""
+    track, limits, other = setup.track, setup.limits, other or setup.opponents[against]
+    opponent_command, entrant = (other, None) if isinstance(other, str) else (other.command, other.about)
     play_id = play_id or (dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S-")
                           + f"{bot_name(setup.model)}-vs-{against}")
     directory, again = PLAYS / play_id, 1
@@ -309,7 +320,7 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
     write_json(directory / "settings.json", settings)
     record = {"id": play_id, "track": track["name"], "config": track["check_config"], "seed": seed,
               "side": side, "round_limit": rounds, "model": setup.model, "provider": setup.provider,
-              "effort": setup.effort, "limits": limits, "opponent": against, "opponent_command": other,
+              "effort": setup.effort, "limits": limits, "opponent": against, "opponent_command": opponent_command,
               "commit": commit(), "started": now()}
     if rated:
         record["rated"] = rated
@@ -320,7 +331,7 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
     write_json(directory / "play.json", record)
 
     mine = player_command(directory / "settings.json")
-    players = [(mine, name or bot_name(setup.model)[:24] + "-by-hand"), (other, against)]
+    players = [(mine, name or bot_name(setup.model)[:24] + "-by-hand"), (opponent_command, against)]
     if side == 2:
         players.reverse()
     # The seat's time is a backstop, longer than a turn can take: the
@@ -338,7 +349,7 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
                f"--time{side}", str(seat_seconds), "--replay", str(directory / "replay.bbr")]
     if rounds:
         command += ["--set", f"round_limit={rounds}"]
-    return Game(directory, record, command, environment("OPENAI_API_KEY", setup.key), room)
+    return Game(directory, record, command, environment("OPENAI_API_KEY", setup.key), room, other if entrant else None)
 
 
 def finish(setup, game, void_as=None):
@@ -832,9 +843,10 @@ def add_arguments(p):
     p.add_argument("--list", action="store_true", help="list the games played so far")
     p.add_argument("--rated", action="store_true",
                    help="play the model's rated games, which every player plays the same way: those it hasn't "
-                        "played yet of the reference bots, weakest first, from both sides, several at once. Takes "
-                        "--model, --effort, and --max-cost; or, with --account, --max-plan. A model on the account "
-                        "is a player of its own, apart from the same model on a key")
+                        "played yet against the reference bots and then the season's best LLM entry, weakest first, "
+                        "from both sides, several at once. Takes --model, --effort, and --max-cost; or, with "
+                        "--account, --max-plan. A model on the account is a player of its own, apart from the same "
+                        "model on a key")
     p.add_argument("--max-plan", type=float, metavar="PERCENT",
                    help="with --rated and --account, how much of the plan may be used before the run begins no more "
                         "games. It is looked at as each game begins, by the most-used of the plan's limits, and what "

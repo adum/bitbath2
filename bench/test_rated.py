@@ -30,20 +30,22 @@ from unittest import mock
 from bench import arena, cli, play, rated, uploads
 from bench.player import LIMITS
 from bench.sandbox import ROOT, BenchmarkError, archive_of
-from bench.test_play import (arguments, entered, held, no_containers, pauser, runner_built, standings_line,
-                             unstamped)
+from bench.test_play import (Box, a_season, arguments, entered, held, no_containers, pauser, runner_built,
+                             standings_line, unstamped)
 
 # The reference bots' ratings as the bots' table has them, and as a rated game takes them.
 RATINGS = {"supply": 138.2, "forager": 604.5, "naval": 1000.0, "brigantine": 1276.6, "armada": 1582.49,
            "breakwater": 1668.0, "trident": 1735.4}
+# The bot of the last stage, which a model built, is in a container for each of its games.
+TOP = "gemini-4-neon-high-8h"
 ELO = {"supply": 138, "forager": 605, "naval": 1000, "brigantine": 1277, "armada": 1582, "breakwater": 1668,
-       "trident": 1735}
+       "trident": 1735, TOP: 1838}
 PRICES = {"input": 0.10, "cached": 0.01, "written": 0.125, "output": 0.50}
 # What a whole game uses here, which costs $1.10 at those prices.
 USAGE = {"input": 1_000_000, "cached": 0, "written": 0, "output": 2_000_000, "reasoning": 1_800_000}
 TOTALS = {"turns": 300, "replies": 900, "orders": 600, "refused": 30, "ended": {"player": 297, "tokens": 2, "replies": 1},
           "seconds": 9000.0, "sent": 570, "usage": USAGE}
-STAGES = [["supply", "forager", "naval"], ["brigantine", "armada"], ["breakwater", "trident"]]
+STAGES = [["supply", "forager", "naval"], ["brigantine", "armada"], ["breakwater", "trident"], [TOP]]
 GUARD = no_containers()
 
 
@@ -61,13 +63,14 @@ def as_rated(track, name, root=None):
 
 
 def site_files(root, season="islets-9", without=(), sha256=as_rated):
-    """A repository as far as the tables go: the bots' table of a season, two
+    """A repository as far as the tables go: the bots' table of a season, three
     of its bots built by models, and the arena's and the entries' records
     that say which model built each and what each reference bot was."""
     rows = [{"bot": bot, "rating": rating, "interval": [rating - 40, rating + 40], "wins": 3, "draws": 0, "losses": 3,
              "kind": "reference"} for bot, rating in RATINGS.items() if bot not in without]
     built = {"gpt-6-luna-1h": ("20261201-000000-gpt-6-luna", "gpt-6-luna", 902.4),
-             "gpt-6-sol-gpu": ("20261205-074601-gpt-6-sol-gpu", "gpt-6-sol", 1631.0)}
+             "gpt-6-sol-gpu": ("20261205-074601-gpt-6-sol-gpu", "gpt-6-sol", 1631.0),
+             TOP: ("20261203-000000-" + TOP, "gemini-4-neon-high", 1838.1)}
     rows += [{"bot": bot, "rating": rating, "interval": [rating - 40, rating + 40], "wins": 3, "draws": 0, "losses": 3,
               "kind": "entry"} for bot, (_, _, rating) in built.items()]
     table = {"season": season, "date": "2026-12-14", "games": 6840, "anchor": {"bot": "naval", "rating": 1000.0},
@@ -253,6 +256,36 @@ class ClaudeRoom(Room):
     name, version, sign_in = "Claude Code", "2.1.325", "CLAUDE_CODE_OAUTH_TOKEN"
 
 
+class Other:
+    """In place of the last stage's bot (entrant.py), whose container nothing
+    here makes: it says when it was made and removed. `fails` names the
+    containers, by the order they are asked for, in which it doesn't build."""
+    lock, asked, made, gone, fails = threading.Lock(), 0, [], [], ()
+
+    def __init__(self, track, name):
+        self.name, self.bot, self.container = name, {"kind": "entry", "sha256": as_rated(track, name)}, None
+
+    def open(self):
+        with Other.lock:
+            Other.asked += 1
+            if Other.asked in Other.fails:
+                raise BenchmarkError("docker exec failed: error: it doesn't compile")
+            self.container = f"bot-{Other.asked}"
+            Other.made.append(self.container)
+        self.command = f"docker exec -i {self.container} sh bot.sh"
+        self.about = {"season": "islets-9", **self.bot, "source": "its entry", "image": "sha256:an-image"}
+        return self
+
+    def close(self):
+        with Other.lock:
+            Other.gone.append(self.container)
+
+    @classmethod
+    def fresh(cls, fails=()):
+        cls.asked, cls.made, cls.gone, cls.fails = 0, [], [], fails
+        return cls
+
+
 class Heard(io.StringIO):
     """What a run prints, with something done once it has said a certain thing."""
 
@@ -319,9 +352,13 @@ class TheSchedule(unittest.TestCase):
         self.assertEqual(rated.schedule("islets", done, [1001])[:2],
                          (3, [("breakwater", 1, 1001), ("breakwater", 2, 1001), ("trident", 1, 1001),
                               ("trident", 2, 1001)]))
+        self.assertEqual(rated.schedule("islets", {**done, **self.stage(STAGES[2], 1, 0, 0, 0.5)}, [1001]),
+                         (3, [], "it took 1.5 of 4 points in stage 3, under the half that goes on to stage 4"))
+        done.update(self.stage(STAGES[2], 1, 0, 0, 1))
+        self.assertEqual(rated.schedule("islets", done, [1001]), (4, [(TOP, 1, 1001), (TOP, 2, 1001)], None))
         # The last stage goes on to nothing, however it went.
-        done.update(self.stage(STAGES[2], 0, 0, 0, 0))
-        self.assertEqual(rated.schedule("islets", done, [1001]), (3, [], "it has played every stage"))
+        done.update(self.stage(STAGES[3], 0, 0))
+        self.assertEqual(rated.schedule("islets", done, [1001]), (4, [], "it has played every stage"))
 
     def test_more_maps_are_more_games_of_each_stage(self):
         done = self.stage(STAGES[0], 1, 1, 1, 1, 1, 1)
@@ -469,6 +506,20 @@ class TheSameBots(unittest.TestCase):
             # Without the arena's record of the season there is nothing to hold a bot to.
             self.assertEqual((rated.as_rated(self.root, "islets-8"), rated.same_bot(track, "islets-8", "naval")), ({}, None))
 
+    def test_a_bot_that_a_model_built_is_the_file_the_arena_played(self):
+        tmp = a_season(self)
+        path = tmp / "entries/2026-model-x/submission.tar"
+        self.assertEqual(rated.same_bot(self.track, "nines", "model-x-4h"), hashlib.sha256(path.read_bytes()).hexdigest())
+        path.write_bytes(path.read_bytes() + b"more")
+        with self.assertRaisesRegex(BenchmarkError, "submission.tar isn't the file that nines played as model-x-4h"):
+            rated.same_bot(self.track, "nines", "model-x-4h")
+        # Its files are only where the arena is.
+        with mock.patch.object(uploads, "SEASONS", tmp / "elsewhere"), \
+                self.assertRaisesRegex(BenchmarkError, "^there's no bot named 'model-x-4h' to play. .* This machine hasn't "
+                                                       "the arena's records of nines"):
+            rated.same_bot(self.track, "nines", "model-x-4h")
+        self.assertEqual(Box.made, [])
+
 
 class TheTable(unittest.TestCase):
     def setUp(self):
@@ -526,7 +577,7 @@ class TheTable(unittest.TestCase):
 
     def test_a_player_is_set_beside_the_bots_its_model_built(self):
         self.assertEqual(dict(rated.built_by(self.root, "islets-9")),
-                         {"gpt-6-luna": ["gpt-6-luna-1h"], "gpt-6-sol": ["gpt-6-sol-gpu"]})
+                         {"gpt-6-luna": ["gpt-6-luna-1h"], "gpt-6-sol": ["gpt-6-sol-gpu"], "gemini-4-neon-high": [TOP]})
         self.assertEqual(dict(rated.built_by(self.root, "islets-8")), {})
         kept(finished("gpt-6-sol-low-hand", "naval", 1, model="gpt-6-sol", effort="low", stage=3))
         kept(finished("gpt-unlisted-low-hand", "naval", 0, model="gpt-unlisted", effort="low"))
@@ -912,8 +963,9 @@ class Rating:
             play, "ready", side_effect=lambda args, opponents, limits=None: setup(
                 args.model, args.effort, play.prices_for(args), account=args.account)))
         self.here = dict.fromkeys(RATINGS)      # a bot's sha256 where it isn't the one the season has
+        self.others = Other.fresh()
         for module, name, value in ((play, "PLAYS", self.tmp / "plays"), (rated, "ROOT", self.root),
-                                    (rated, "run", self.runner), (rated, "LOOK", 0.02),
+                                    (rated, "run", self.runner), (rated, "LOOK", 0.02), (rated, "Entrant", self.others),
                                     (rated, "here", lambda track, name: self.here[name] or as_rated(track, name))):
             entered(self, mock.patch.object(module, name, value))
 
@@ -939,7 +991,7 @@ class TheRun(Rating, unittest.TestCase):
         self.runner.results = {("supply", 1, 1001): 1, ("supply", 2, 1001): 1, ("forager", 1, 1001): 1}
         lines = self.rate("--model", "gpt-6-luna", "--max-cost", "20")
         self.assertEqual(lines[:2], [f"{player}: gpt-6-luna at medium effort, by hand, in islets-9-hand. A turn: "
-                                     "8 replies, 32,000 tokens, 600 seconds.", "Stage 1 of 3: 6 games, 6 at a time."])
+                                     "8 replies, 32,000 tokens, 600 seconds.", "Stage 1 of 4: 6 games, 6 at a time."])
         self.assertEqual(sorted(lines[2:8]), [
             "  [..] forager, moving first, map 1001: won by cities in round 300; $1.10",
             "  [..] forager, moving second, map 1001: lost by cities in round 300; $1.10",
@@ -947,7 +999,7 @@ class TheRun(Rating, unittest.TestCase):
             "  [..] naval, moving second, map 1001: lost by cities in round 300; $1.10",
             "  [..] supply, moving first, map 1001: won by cities in round 300; $1.10",
             "  [..] supply, moving second, map 1001: won by cities in round 300; $1.10"])
-        self.assertEqual(lines[8], "Stage 2 of 3: 4 games, 4 at a time.")
+        self.assertEqual(lines[8], "Stage 2 of 4: 4 games, 4 at a time.")
         self.assertEqual(sorted(lines[9:13]), [
             "  [..] armada, moving first, map 1001: lost by cities in round 300; $1.10",
             "  [..] armada, moving second, map 1001: lost by cities in round 300; $1.10",
@@ -961,9 +1013,11 @@ class TheRun(Rating, unittest.TestCase):
         self.assertEqual(lines[17].split()[:7], ["1", player, "671?", "395..940", "3", "0", "7"])
         self.assertEqual(lines[18:], ["The table is in web/islets-hand-standings.js. `play --publish` sends the games to "
                                       "the site; the table gets there when that file is committed and pushed."])
-        # It was readied for every bot of the stages, with the standing budget for a turn.
+        # It was readied for every reference bot of the stages, with the standing budget for a turn. The last stage's
+        # bot, which it never met, had no container.
         args, bots, limits = self.ready.call_args.args
-        self.assertEqual((bots, limits, args.model), ([bot for stage in STAGES for bot in stage], LIMITS, "gpt-6-luna"))
+        self.assertEqual((bots, limits, args.model), ([bot for stage in STAGES[:3] for bot in stage], LIMITS, "gpt-6-luna"))
+        self.assertEqual(self.others.made, [])
         # Each game's record says what it is, and the runner was told the player's name and nothing about its length.
         records = self.records()
         self.assertEqual(len(records), 10)
@@ -998,7 +1052,7 @@ class TheRun(Rating, unittest.TestCase):
         self.runner.most, self.runner.takes = 0, 0.05
         lines = self.rate("--model", "gpt-6-luna", "--max-cost", "20", "--maps", "2", "--at-once", "4")
         self.assertEqual((lines[1], lines[8]), (
-            "Stage 1 of 3: 6 games, 4 at a time.",
+            "Stage 1 of 4: 6 games, 4 at a time.",
             f"{player} has no more games to play: it took 3 of 12 points in stage 1, under the half that goes on to "
             "stage 2."))
         self.assertEqual(sorted(self.runner.played[10:]), [(bot, side, 1002) for bot in sorted(STAGES[0]) for side in (1, 2)])
@@ -1016,13 +1070,77 @@ class TheRun(Rating, unittest.TestCase):
                          [(player, rated.rating(results + [(ELO[bot], 0) for bot in STAGES[0] for _ in (1, 2)])["rating"]),
                           ("gpt-6-luna-high-hand", 139)])
 
+    def wins(self, *lost):
+        """Has the player win every game of the stages but these."""
+        self.runner.results = {(bot, side, 1001): int((bot, side) not in lost)
+                               for stage in STAGES for bot in stage for side in (1, 2)}
+
+    def test_the_last_stage_is_against_a_bot_that_a_model_built(self):
+        player, there = "gpt-6-luna-medium-hand", []
+        self.wins()
+
+        def runner(game, stop):
+            # A game's opponent has its container for as long as the game is played.
+            if game.record["opponent"] == TOP:
+                there.append((game.other.container, game.other.container in self.others.gone))
+            return self.runner(game, stop)
+
+        with mock.patch.object(rated, "run", runner):
+            lines = self.rate("--model", "gpt-6-luna", "--max-cost", "90")
+        at = lines.index("Stage 4 of 4: 2 games, 2 at a time.")
+        self.assertEqual((sorted(lines[at + 1:at + 3]), lines[at + 3]), (
+            [f"  [..] {TOP}, moving first, map 1001: won by cities in round 300; $1.10",
+             f"  [..] {TOP}, moving second, map 1001: won by cities in round 300; $1.10"],
+            f"{player} has no more games to play: it has played every stage."))
+        # Each of the two had a container of its own, which is gone.
+        self.assertEqual(sorted(there), [("bot-1", False), ("bot-2", False)])
+        self.assertEqual((sorted(self.others.made), sorted(self.others.gone)), (["bot-1", "bot-2"],) * 2)
+        last = [record for record in self.records() if record["opponent"] == TOP]
+        self.assertEqual(sorted(record["opponent_command"] for record in last),
+                         ["docker exec -i bot-1 sh bot.sh", "docker exec -i bot-2 sh bot.sh"])
+        for record in last:
+            command = self.runner.commands[TOP, record["side"], 1001]
+            self.assertEqual(command[command.index(f"--p{3 - record['side']}") + 1], record["opponent_command"])
+            self.assertEqual((record["rated"], record["entrant"]["kind"], record["entrant"]["sha256"]),
+                             ({"player": player, "season": "islets-9-hand", "stage": 4,
+                               "opponent_sha256": "as-rated-" + TOP}, "entry", "as-rated-" + TOP))
+        self.assertEqual([record["opponent"] for record in self.records() if "entrant" in record], [TOP] * 2)
+        row, = self.table()["rows"]
+        self.assertEqual({k: row[k] for k in ("wins", "losses", "stage", "rating", "interval", "provisional")},
+                         {"wins": 16, "losses": 0, "stage": 4, "rating": 2028, "interval": [1790, 2305],
+                          "provisional": True})
+
+    def test_a_last_stage_that_cant_be_played_leaves_the_games_before_it(self):
+        # One of its two games has a bot that doesn't build. The other is played to its end.
+        self.others.fresh(fails=(1,))
+        self.wins()
+        with self.assertRaisesRegex(BenchmarkError, "^docker exec failed: error: it doesn't compile$"):
+            self.rate("--model", "gpt-6-luna", "--max-cost", "90")
+        self.assertEqual((self.others.made, self.others.gone), (["bot-2"],) * 2)
+        self.assertEqual((len(self.records()), self.table()["rows"][0]["wins"]), (15, 15))
+        # The next run plays that game alone.
+        lines = self.rate("--model", "gpt-6-luna", "--max-cost", "90")
+        self.assertEqual(lines[1], "Stage 4 of 4: 1 game, 1 at a time.")
+        self.assertEqual(self.table()["rows"][0]["wins"], 16)
+
+    def test_the_last_stage_is_played_only_where_the_arena_is(self):
+        site_files(self.root, sha256=None)
+        self.wins()
+        with mock.patch.object(rated, "Entrant", play.Entrant), mock.patch.object(uploads, "SEASONS", self.tmp / "none"), \
+                mock.patch.object(uploads, "current_season", return_value="islets-9"), \
+                self.assertRaisesRegex(BenchmarkError, f"^there's no bot named '{TOP}' to play. .* This machine hasn't the "
+                                                       "arena's records of islets-9, which say what other bots it has.$"):
+            self.rate("--model", "gpt-6-luna", "--max-cost", "90")
+        # Every game before it was played, and counts.
+        self.assertEqual((len(self.records()), self.table()["rows"][0]["wins"]), (14, 14))
+
     def test_a_game_that_doesnt_count_is_played_again(self):
         self.runner.results = {("supply", 1, 1001): ["void", 1]}
         lines = self.rate("--model", "gpt-6-luna", "--max-cost", "20")
         self.assertIn("  [..] supply, moving first, map 1001: doesn't count: the player gave the game up: the model's "
                       "API has been failing (a test); $1.10", lines[2:8])
         self.assertEqual(lines[8:12], [
-            "Stage 1 of 3: 1 game, 1 at a time.",
+            "Stage 1 of 4: 1 game, 1 at a time.",
             "  [..] supply, moving first, map 1001: won by cities in round 300; $1.10",
             "gpt-6-luna-medium-hand has no more games to play: it took 1 of 6 points in stage 1, under the half that "
             "goes on to stage 2.",
@@ -1042,7 +1160,7 @@ class TheRun(Rating, unittest.TestCase):
         # The next run tries it again, and goes on once it counts.
         self.runner.results = {("forager", 2, 1001): 1}
         lines = self.rate("--model", "gpt-6-luna", "--effort", "high", "--max-cost", "20")
-        self.assertEqual(lines[1:3], ["Stage 1 of 3: 1 game, 1 at a time.",
+        self.assertEqual(lines[1:3], ["Stage 1 of 4: 1 game, 1 at a time.",
                                       "  [..] forager, moving second, map 1001: won by cities in round 300; $1.10"])
 
     def test_a_run_ends_at_what_it_may_cost(self):
@@ -1053,7 +1171,7 @@ class TheRun(Rating, unittest.TestCase):
             self.rate("--model", "gpt-6-luna", "--max-cost", "5")
         self.assertEqual((len(self.records()), self.table()["rows"][0]["wins"]), (6, 3))
         lines = self.rate("--model", "gpt-6-luna", "--max-cost", "5")
-        self.assertEqual((lines[1], lines[7]), ("Stage 2 of 3: 4 games, 4 at a time.", "This run cost $4.40."))
+        self.assertEqual((lines[1], lines[7]), ("Stage 2 of 4: 4 games, 4 at a time.", "This run cost $4.40."))
 
         # In the middle of a stage: the games still going are stopped, and don't count.
         self.runner.results = {("naval", 1, 1001): "slow", ("naval", 2, 1001): "slow"}
@@ -1073,7 +1191,7 @@ class TheRun(Rating, unittest.TestCase):
         # The weakest bot's first, from both sides. A game that doesn't count is one of them, so it waits for the next
         # run to be played again.
         lines = self.rate(*luna, "3")
-        self.assertEqual(lines[1], "Stage 1 of 3: 3 of the 6 games still to play, 3 at a time.")
+        self.assertEqual(lines[1], "Stage 1 of 4: 3 of the 6 games still to play, 3 at a time.")
         self.assertEqual(sorted(self.runner.played), [("forager", 1, 1001), ("supply", 1, 1001), ("supply", 2, 1001)])
         self.assertEqual(lines[5:7], [
             "The run ends with 4 games of stage 1 still to play: it has played the 3 games that --max-games allows. Run "
@@ -1082,8 +1200,8 @@ class TheRun(Rating, unittest.TestCase):
 
         # The next run goes on from there. The games of both stages are counted.
         lines = self.rate(*luna, "5")
-        self.assertEqual((lines[1], lines[6:9]), ("Stage 1 of 3: 4 games, 4 at a time.", [
-            "Stage 2 of 3: 1 of the 4 games still to play, 1 at a time.",
+        self.assertEqual((lines[1], lines[6:9]), ("Stage 1 of 4: 4 games, 4 at a time.", [
+            "Stage 2 of 4: 1 of the 4 games still to play, 1 at a time.",
             "  [..] brigantine, moving first, map 1001: lost by cities in round 300; $1.10",
             "The run ends with 3 games of stage 2 still to play: it has played the 5 games that --max-games allows. Run "
             "this again to go on."]))
@@ -1091,7 +1209,7 @@ class TheRun(Rating, unittest.TestCase):
         # One that has played as many as it may, and the last that there were, says that no more are left.
         lines = self.rate(*luna, "3")
         self.assertEqual((lines[1], lines[5]), (
-            "Stage 2 of 3: 3 games, 3 at a time.",
+            "Stage 2 of 4: 3 games, 3 at a time.",
             f"{player} has no more games to play: it took 0 of 4 points in stage 2, under the half that goes on to "
             "stage 3."))
         self.assertEqual((len(self.records()), len(self.runner.played)), (11, 11))
@@ -1100,10 +1218,10 @@ class TheRun(Rating, unittest.TestCase):
         self.runner.results = {("supply", 1, 1001): ["void", "void", "void", 1]}
         self.runner.played.clear()
         lines = self.rate(*luna, "7", "--effort", "high")
-        self.assertEqual((lines[8], len(self.runner.played)), ("Stage 1 of 3: 1 game, 1 at a time.", 7))
+        self.assertEqual((lines[8], len(self.runner.played)), ("Stage 1 of 4: 1 game, 1 at a time.", 7))
         lines = self.rate(*luna, "1", "--effort", "low", "--at-once", "1")
         self.assertEqual((lines[1], lines[3], len(self.runner.played)), (
-            "Stage 1 of 3: 1 of the 6 games still to play, 1 at a time.",
+            "Stage 1 of 4: 1 of the 6 games still to play, 1 at a time.",
             "The run ends with 6 games of stage 1 still to play: it has played the 1 game that --max-games allows. Run "
             "this again to go on.", 8))
 
@@ -1181,7 +1299,7 @@ class TheRun(Rating, unittest.TestCase):
         # With the bot as it was, the run goes on with the games that weren't played.
         self.here["naval"] = None
         lines = self.rate("--model", "gpt-6-luna", "--max-cost", "20")
-        self.assertEqual(lines[1], f"Stage 1 of 3: {6 - len(records)} games, {6 - len(records)} at a time.")
+        self.assertEqual(lines[1], f"Stage 1 of 4: {6 - len(records)} games, {6 - len(records)} at a time.")
         self.assertEqual(len(self.records()), 6)
         # Where it has changed, a run that isn't to get as far as that bot is played.
         self.here["naval"] = "another"
@@ -1194,7 +1312,8 @@ class TheRun(Rating, unittest.TestCase):
         self.here["naval"] = "another"
         lines = self.rate("--model", "gpt-6-luna", "--max-cost", "20")
         self.assertEqual(lines[1:3], ["This machine hasn't the arena's record of islets-9, so the bots can't be checked "
-                                      "against the ones it rated.", "Stage 1 of 3: 6 games, 6 at a time."])
+                                      "against the ones it rated, and the last stage, against an LLM entry, can't be "
+                                      "played here.", "Stage 1 of 4: 6 games, 6 at a time."])
         self.assertEqual({r["rated"]["opponent_sha256"] for r in self.records()}, {None})
 
     def test_two_runs_dont_play_one_players_games(self):
@@ -1205,10 +1324,10 @@ class TheRun(Rating, unittest.TestCase):
             self.assertEqual(self.runner.played, [])
             # Another player's games aren't held up.
             self.assertEqual(self.rate("--model", "gpt-6-luna", "--effort", "low", "--max-cost", "9")[1],
-                             "Stage 1 of 3: 6 games, 6 at a time.")
+                             "Stage 1 of 4: 6 games, 6 at a time.")
         finally:
             held.close()
-        self.assertEqual(self.rate("--model", "gpt-6-luna", "--max-cost", "9")[1], "Stage 1 of 3: 6 games, 6 at a time.")
+        self.assertEqual(self.rate("--model", "gpt-6-luna", "--max-cost", "9")[1], "Stage 1 of 4: 6 games, 6 at a time.")
         self.assertEqual(sorted(p.name for p in play.PLAYS.iterdir() if not p.name[0].isdigit()), [".locks"])
 
     def test_it_is_one_of_the_benchmarks_commands(self):
@@ -1216,7 +1335,7 @@ class TheRun(Rating, unittest.TestCase):
         with mock.patch.object(sys, "argv", ["benchmark.py", "play", "--rated", "--model", "scripted", "--at-once", "2"]), \
                 contextlib.redirect_stdout(out):
             cli.main()
-        self.assertEqual((out.getvalue().splitlines()[1], self.runner.most), ("Stage 1 of 3: 6 games, 2 at a time.", 2))
+        self.assertEqual((out.getvalue().splitlines()[1], self.runner.most), ("Stage 1 of 4: 6 games, 2 at a time.", 2))
 
 
 class OnAnAccount(Rating, unittest.TestCase):
@@ -1242,7 +1361,7 @@ class OnAnAccount(Rating, unittest.TestCase):
             "on a stand-in for the model, it offers the game's tools and none to run code with.",
             "The plan's weekly limit is at 20% used. At 60%, no new game begins, and the games in progress play to "
             "their ends.",
-            "Stage 1 of 3: 6 games, 6 at a time."])
+            "Stage 1 of 4: 6 games, 6 at a time."])
         # Nothing is paid by the token, so a game has no price.
         self.assertEqual(sorted(lines[5:11]), [
             "  [..] forager, moving first, map 1001: won by cities in round 300",
@@ -1251,7 +1370,7 @@ class OnAnAccount(Rating, unittest.TestCase):
             "  [..] naval, moving second, map 1001: lost by cities in round 300",
             "  [..] supply, moving first, map 1001: won by cities in round 300",
             "  [..] supply, moving second, map 1001: won by cities in round 300"])
-        self.assertEqual(lines[11], "Stage 2 of 3: 4 games, 4 at a time.")
+        self.assertEqual(lines[11], "Stage 2 of 4: 4 games, 4 at a time.")
         self.assertEqual(lines[16:19], [
             f"{player} has no more games to play: it took 0 of 4 points in stage 2, under the half that goes on to "
             "stage 3.",
@@ -1294,10 +1413,27 @@ class OnAnAccount(Rating, unittest.TestCase):
         lines = self.rate("--model", "gpt-6-luna", "--effort", "high", "--max-cost", "20")
         self.assertEqual((lines[0], lines[1]), (
             "gpt-6-luna-high-hand: gpt-6-luna at high effort, by hand, in islets-9-hand. A turn: 8 replies, 32,000 "
-            "tokens, 600 seconds.", "Stage 1 of 3: 6 games, 6 at a time."))
+            "tokens, 600 seconds.", "Stage 1 of 4: 6 games, 6 at a time."))
         self.assertEqual((len(self.records()), len(self.rooms.opened)), (20, 11))
         self.assertEqual([(r["player"], r["provider"], r["rating"], r["dollars"]) for r in self.table()["rows"]],
                          [(player, "codex", 671, None), ("gpt-6-luna-high-hand", "openai", 671, 1.1)])
+
+    def test_a_game_of_the_last_stage_has_two_containers(self):
+        self.runner.results = {(bot, side, 1001): 1 for stage in STAGES for bot in stage for side in (1, 2)}
+        given = ("--model", "gpt-6-luna", "--effort", "high", "--account", "--max-plan", "60")
+        # The plan is looked at before the opponent is built: here something else has used it by then.
+        self.rooms.fresh(used={16: 70, 17: 70})
+        lines = self.rate(*given)
+        self.assertIn("The run ends with 2 games of stage 4 still to play: the plan's weekly limit is at 70% used, and "
+                      "--max-plan is 60. Run this again with a higher --max-plan, or once the limit has reset, to go on.",
+                      lines)
+        self.assertEqual((len(self.records()), self.others.made), (14, []))
+        self.rooms.fresh()
+        lines = self.rate(*given)
+        self.assertEqual(lines[4], "Stage 4 of 4: 2 games, 2 at a time.")
+        self.assertEqual((sorted(self.rooms.opened), sorted(self.rooms.closed)), (["room-1", "room-2", "room-3"],) * 2)
+        self.assertEqual((sorted(self.others.made), sorted(self.others.gone)), (["bot-1", "bot-2"],) * 2)
+        self.assertEqual((len(self.records()), self.table()["rows"][0]["wins"]), (16, 16))
 
     def test_a_claude_models_rated_games(self):
         player = "claude-opus-5-5-high-cc-hand"
@@ -1311,7 +1447,7 @@ class OnAnAccount(Rating, unittest.TestCase):
             "Tried on a stand-in for the model, it offers the game's tools and none to run code with.",
             "The plan's weekly limit is at 20% used. At 60%, no new game begins, and the games in progress play to "
             "their ends.",
-            "Stage 1 of 3: 2 of the 6 games still to play, 2 at a time."])
+            "Stage 1 of 4: 2 of the 6 games still to play, 2 at a time."])
         self.assertEqual([(r["provider"], r["claude-code"]["version"], "codex" in r, r["rated"]["player"])
                           for r in self.records()], [("claude-code", "2.1.325", False, player)] * 2)
         row, = self.table()["rows"]
@@ -1353,7 +1489,7 @@ class OnAnAccount(Rating, unittest.TestCase):
         with mock.patch.object(rated, "run", run):
             lines = self.rate(*self.ONE, "--at-once", "2", out=Heard("no new game begins: ", inner.release.set))
         self.assertEqual(lines[3:5], ["The plan's weekly limit is at 20% used. At 40%, no new game begins, and the games "
-                                      "in progress play to their ends.", "Stage 1 of 3: 6 games, 2 at a time."])
+                                      "in progress play to their ends.", "Stage 1 of 4: 6 games, 2 at a time."])
         self.assertEqual(lines[6], "  [..] no new game begins: " + self.SAID)
         self.assertEqual(lines[8:10], [
             f"The run ends with 4 games of stage 1 still to play: {self.SAID}. Run this again with a higher --max-plan, "
@@ -1369,7 +1505,7 @@ class OnAnAccount(Rating, unittest.TestCase):
         # Given more of the plan, the run goes on with the games that are missing.
         self.rooms.fresh(used={number: 45 for number in range(1, 20)})
         lines = self.rate(*self.ONE[:-1], "48")
-        self.assertEqual(lines[4], "Stage 1 of 3: 4 games, 4 at a time.")
+        self.assertEqual(lines[4], "Stage 1 of 4: 4 games, 4 at a time.")
         self.assertEqual((len(self.records()), {r["void"] for r in self.records()}), (6, {None}))
 
     def test_a_run_that_begins_with_the_plan_used_that_far_plays_nothing(self):
@@ -1389,7 +1525,7 @@ class OnAnAccount(Rating, unittest.TestCase):
         self.rooms.fresh(used={number: 45 for number in range(2, 20)})
         lines = self.rate(*self.ONE)
         self.assertEqual(lines[4:8], [
-            "Stage 1 of 3: 6 games, 6 at a time.", "  [..] no new game begins: " + self.SAID,
+            "Stage 1 of 4: 6 games, 6 at a time.", "  [..] no new game begins: " + self.SAID,
             f"The run ends with 6 games of stage 1 still to play: {self.SAID}. Run this again with a higher --max-plan, "
             "or once the limit has reset, to go on.",
             "Over this run, the plan's weekly limit went from 20% used to 45%."])
@@ -1436,7 +1572,7 @@ class OnAnAccount(Rating, unittest.TestCase):
 
     def test_a_run_of_so_many_games_at_most(self):
         lines = self.rate(*self.ONE, "--max-games", "2")
-        self.assertEqual((lines[4], lines[7:9]), ("Stage 1 of 3: 2 of the 6 games still to play, 2 at a time.", [
+        self.assertEqual((lines[4], lines[7:9]), ("Stage 1 of 4: 2 of the 6 games still to play, 2 at a time.", [
             "The run ends with 4 games of stage 1 still to play: it has played the 2 games that --max-games allows. Run "
             "this again to go on.", "Over this run, the plan's weekly limit went from 20% used to 23%."]))
         self.assertEqual((sorted(self.runner.played), len(self.rooms.opened)),
@@ -1444,7 +1580,7 @@ class OnAnAccount(Rating, unittest.TestCase):
         # The plan ends a run that has games left to play by its number: the second of these two isn't begun.
         self.rooms.fresh(used={3: 45})
         lines = self.rate(*self.ONE, "--max-games", "2", "--at-once", "1")
-        self.assertEqual((lines[4], lines[6:8]), ("Stage 1 of 3: 2 of the 4 games still to play, 1 at a time.", [
+        self.assertEqual((lines[4], lines[6:8]), ("Stage 1 of 4: 2 of the 4 games still to play, 1 at a time.", [
             "  [..] no new game begins: " + self.SAID,
             f"The run ends with 3 games of stage 1 still to play: {self.SAID}. Run this again with a higher --max-plan, "
             "or once the limit has reset, to go on."]))
@@ -1482,7 +1618,7 @@ class OnAnAccount(Rating, unittest.TestCase):
         self.runner.used, self.runner.results = 30, {}
         lines = self.rate(*self.ONE, "--at-max-plan", "stop")
         self.assertEqual(lines[3:5], ["The plan's weekly limit is at 20% used. At 40%, no new game begins, and the games "
-                                      "in progress are stopped and don't count.", "Stage 1 of 3: 2 games, 2 at a time."])
+                                      "in progress are stopped and don't count.", "Stage 1 of 4: 2 games, 2 at a time."])
         self.assertEqual([(r["player"], r["losses"]) for r in self.table()["rows"]], [("gpt-6-luna-high-codex-hand", 6)])
 
     def test_what_it_refuses(self):
@@ -1529,7 +1665,7 @@ class OnAnAccount(Rating, unittest.TestCase):
         # Run again, the game that wasn't begun is played.
         self.rooms.fresh()
         self.assertEqual(self.rate("--model", "gpt-6-luna", "--effort", "high", "--account", "--max-plan", "40")[4],
-                         "Stage 1 of 3: 1 game, 1 at a time.")
+                         "Stage 1 of 4: 1 game, 1 at a time.")
         self.assertEqual(len(self.records()), 6)
 
     def test_a_game_that_cant_be_begun_leaves_no_room(self):
@@ -1575,7 +1711,7 @@ class Publishing(unittest.TestCase):
         replay = replay_of(["a-player", "naval"], 2, commands,
                            ('Traceback: File "C:\\Users\\someone\\bitbath\\bench\\player.py"', "a warning"))
         self.assertIn(b"someone", replay)
-        public = rated.public(replay)
+        public = rated.public(replay, ["a-player", "naval"])
         self.assertNotIn(b"someone", public)
         before, after = replay.split(b"\n"), public.split(b"\n")
         self.assertEqual((len(after), after[1:3], after[-1]), (len(before), before[1:3], b""))
@@ -1585,6 +1721,8 @@ class Publishing(unittest.TestCase):
         self.assertEqual((result["stderr"], {**json.loads(before[3]), "stderr": ["", ""]}), (["", ""], result))
         # The lines are written as the runner writes them: compact, with their keys in order.
         self.assertEqual(after[0], json.dumps(header, sort_keys=True, separators=(",", ":")).encode())
+        # Its players have the names that the site knows them by, whatever the game was played under.
+        self.assertEqual(rated.public(replay_of(["a-model-by-hand", "naval"], 2, commands), ["a-player", "naval"]), public)
 
     def games(self):
         player = "gpt-6-luna-medium-hand"
@@ -1614,7 +1752,9 @@ class Publishing(unittest.TestCase):
             {"name": third["id"], "p1": "naval", "p2": "gpt-6-luna-medium-hand", "seed": 1001, "winner": 1,
              "round": 300, "reason": "cities"}])
         for record, replay in zip((second, third), replays):
-            self.assertEqual(replay, rated.public((play.PLAYS / record["id"] / "replay.bbr").read_bytes()))
+            names = [record["opponent"], record["rated"]["player"]]     # both moved second
+            self.assertEqual(replay, rated.public((play.PLAYS / record["id"] / "replay.bbr").read_bytes(), names))
+            self.assertEqual([p["name"] for p in json.loads(replay.split(b"\n")[0])["players"]], names)
             self.assertNotIn(b"someone", replay)
         # Sent again, nothing goes: the site has them.
         with contextlib.redirect_stdout(out):
@@ -1732,7 +1872,7 @@ class ThroughTheRunner(unittest.TestCase):
                              ("scripted-hand", record["opponent"], True, False))
             self.assertIn("settings.json", mine["command"])
             # What is published of it has no path of this machine, and is the same game.
-            public = rated.public(replay)
+            public = rated.public(replay, [p["name"] for p in players])
             self.assertNotIn(b"settings.json", public)
             self.assertNotIn(str(self.tmp).encode(), public)
             self.assertEqual(public.split(b"\n")[1:-2], replay.split(b"\n")[1:-2])

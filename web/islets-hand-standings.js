@@ -22,6 +22,9 @@ const ISLETS_HAND_STANDINGS = {
     [
       "breakwater",
       "trident"
+    ],
+    [
+      "gemini-4-neon-high-8h"
     ]
   ],
   "rows": [
@@ -33,24 +36,24 @@ const ISLETS_HAND_STANDINGS = {
       "codex": [
         "0.177.4"
       ],
-      "rating": 1939,
-      "deviation": 166,
+      "rating": 2028,
+      "deviation": 158,
       "interval": [
-        1685,
-        2230
+        1790,
+        2305
       ],
       "provisional": true,
-      "wins": 14,
+      "wins": 16,
       "draws": 0,
       "losses": 0,
-      "stage": 3,
+      "stage": 4,
       "bots": [
         "gpt-6-3-astra-4h"
       ],
-      "turns": 336,
+      "turns": 382,
       "short": 0,
-      "tokens": 2303,
-      "seconds": 76.9,
+      "tokens": 2248,
+      "seconds": 75.5,
       "dollars": null
     },
     {

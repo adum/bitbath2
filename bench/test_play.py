@@ -255,10 +255,12 @@ def entered(case, manager):
 
 
 def no_containers():
-    """For a module of tests: none of them makes a container, which would
-    take the account's sign-in to the network. Where a test needs a room
-    for Codex, it has a stand-in for one."""
-    return mock.patch("bench.sandbox.Docker.agent", side_effect=AssertionError("a test would have made a container"))
+    """For a module of tests: none of them makes a container, be it one that
+    would take the account's sign-in to the network or one for a game's
+    opponent. Where a test needs a room for Codex, or one of the season's
+    other bots, it has a stand-in."""
+    made = mock.Mock(side_effect=AssertionError("a test would have made a container"))
+    return mock.patch.multiple("bench.sandbox.Docker", agent=made, offline=made)
 
 
 GUARD = no_containers()
