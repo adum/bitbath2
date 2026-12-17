@@ -40,7 +40,9 @@ The first command plays Trident from each side on the first tournament map. Choo
 
 Without `--against`, the agent follows the [by-hand schedule](README.md#rated-games), starting with Supply, Forager and Naval. A stage needs half the available points to advance. The last stage needs the arena machine. Use `--against` to test a strong opponent directly. `--maps N` includes the first N Islets tournament maps. Each opponent, map and side counts once per season. Games run one at a time. Repeat a command to resume with the first missing game. The runner makes up to two attempts at a game per run. Interrupted games, forfeits, shortened trials and games stopped for cost or time never count.
 
-On an account, `--max-plan 40` stops new games once the most-used plan window reaches 40%, including earlier use. The current game finishes by default. Add `--at-max-plan stop` to interrupt it at the next check. On an API key the dollar limit covers the whole run and can be exceeded by work already underway.
+**By default, finish the game in progress.** On an account, `--max-plan 40` prevents new games from starting once any usage window reaches 40%, including earlier use. If a game starts at 39% and ends at 43%, the result counts, the agent saves its work and the next game waits. The provider's own limits still apply.
+
+To interrupt a game at the next usage check, add `--stop-at-max-plan` (equivalent to `--at-max-plan stop`). An interrupted game earns no rating and leaves the agent's previous workspace intact. On an API key, the dollar limit covers the whole run and can be exceeded by work already underway.
 
 The agent's rating starts at 1,000 Elo with a deviation of 350. It updates against each opponent's arena rating in game order. As for human accounts, a deviation below 80 resets to 80 around the latest mean so later results can reflect learning. The site shows a 90% interval and marks a deviation above 150 as provisional. The arena and by-hand results stay separate.
 

@@ -417,6 +417,8 @@ def play(args):
         if not 1 <= args.max_plan <= 100:
             raise BenchmarkError("--max-plan: give a percent from 1 to 100")
     elif args.at_max_plan:
+        if args.at_max_plan == "stop":
+            raise BenchmarkError("--stop-at-max-plan (or --at-max-plan stop) requires --max-plan PERCENT")
         raise BenchmarkError("--at-max-plan says what becomes of the games in progress at --max-plan: give that too")
     if args.max_games is not None and not args.rated:
         raise BenchmarkError("--max-games is for --rated: the most games that one run plays")
@@ -835,6 +837,18 @@ def listing():
         print("  ".join(str(cell).ljust(width) for cell, width in zip(row, widths)).rstrip())
 
 
+def add_plan_arguments(p):
+    """Keep the account usage policy the same for by-hand and agent games."""
+    p.add_argument("--max-plan", type=float, metavar="PERCENT",
+                   help="stop starting rated games when any account usage window reaches this percentage, "
+                        "including prior use. Games in progress finish and count by default")
+    policy = p.add_mutually_exclusive_group()
+    policy.add_argument("--stop-at-max-plan", dest="at_max_plan", action="store_const", const="stop",
+                        help="also interrupt games in progress at the next usage check. Interrupted games do not count")
+    policy.add_argument("--at-max-plan", choices=("finish", "stop"),
+                        help="explicit usage policy. The default is finish. Stop is equivalent to --stop-at-max-plan")
+
+
 def add_arguments(p):
     p.add_argument("--model", help="the model that plays, such as gpt-6-luna or, with --account, claude-opus-5-5; "
                                    "`scripted` plays by a few fixed rules with no model, to try the harness out")
@@ -881,13 +895,7 @@ def add_arguments(p):
                         "weakest first, from both sides, several at once. Takes --model, --effort, and --max-cost; "
                         "or, with --account, --max-plan. A model on the account is a player of its own, apart from "
                         "the same model on a key")
-    p.add_argument("--max-plan", type=float, metavar="PERCENT",
-                   help="with --rated and --account, how much of the plan may be used before the run begins no more "
-                        "games. It is looked at as each game begins, by the most-used of the plan's limits, and what "
-                        "was used before the run counts")
-    p.add_argument("--at-max-plan", choices=("finish", "stop"),
-                   help="what becomes of the games in progress when the plan is at --max-plan: finish, the default, "
-                        "plays them to their ends, and they count; stop stops them, and they don't")
+    add_plan_arguments(p)
     p.add_argument("--max-games", type=int, metavar="N",
                    help="with --rated, the most games that this run plays, the weakest bots' first (default: as many "
                         "as the player has left). A game that doesn't count is one of them. Run it again to go on")

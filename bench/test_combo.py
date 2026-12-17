@@ -18,7 +18,7 @@ from bench.models import Call, Reply, Usage
 from bench.player import Player
 from bench.sandbox import BenchmarkError, ROOT
 from bench.test_play import INIT, TURN_1, TURN_7, Referee, entered, runner_built
-from bench.test_rated import FakeSite, Runner, SITES_RATING, as_rated, finished, kept, site_files
+from bench.test_rated import FakeSite, Room, Runner, SITES_RATING, as_rated, finished, kept, site_files, through
 
 
 class Workspace(unittest.TestCase):
@@ -180,6 +180,8 @@ class Schedule(unittest.TestCase):
                 self.command("create", name)
         with self.assertRaisesRegex(BenchmarkError, "max-plan"):
             self.command("play", "star", "--rated")
+        with self.assertRaisesRegex(BenchmarkError, "requires --max-plan"):
+            self.command("play", "star", "--rated", "--stop-at-max-plan")
         with self.assertRaisesRegex(BenchmarkError, "turn-seconds"):
             self.command("play", "star", "--rated", "--turn-seconds", "30", "--max-plan", "40")
         with self.assertRaisesRegex(BenchmarkError, "no rating"):
@@ -187,6 +189,43 @@ class Schedule(unittest.TestCase):
         self.command("create", "other")
         with self.assertRaisesRegex(BenchmarkError, "max-cost"):
             self.command("play", "other", "--rated")
+
+    def crossing_limit(self, *options):
+        self.command("create", "star", "--account")
+        runner = Runner({("trident", 1, 1001): 1}, used=43)
+
+        def game_in_progress(game, stop):
+            # Both initial checks report 39%. The game then goes past 40%
+            # while the runner is still waiting for the player's next turn.
+            (game.directory / "summary.json").write_text(json.dumps({"through": through(43, first=39)}))
+            (game.directory / "workspace.json").write_text('{"strategy.md":"new plan"}')
+            if stop.wait(0.4):
+                return False
+            return runner(game, stop)
+
+        with mock.patch("bench.codex.Room", Room.fresh(used={1: 39, 2: 39})), \
+                mock.patch("bench.sandbox.Docker") as docker, mock.patch.object(play, "runner", return_value="runner"), \
+                mock.patch.object(rated, "LOOK", 0.01), mock.patch.object(rated, "run", game_in_progress):
+            docker.return_value.preflight.return_value = {"id": "kit"}
+            docker.return_value.offline.return_value = "offline"
+            return self.command("play", "star", "--rated", "--against", "trident", "--max-plan", "40", *options)
+
+    def test_usage_limit_by_default_finishes_counts_and_saves_the_current_game_only(self):
+        output = self.crossing_limit()
+        self.assertIn("43% used", output)
+        game, = rated.records("islets-9-agent")
+        self.assertEqual((game["side"], game["void"]), (1, None))
+        row, = rated.standings(self.root, "islets", agents=True)["rows"]
+        self.assertEqual(row["wins"], 1)
+        self.assertEqual(play.read_json(self.plays / "agents/star/workspace.json"), {"strategy.md": "new plan"})
+
+    def test_interrupting_a_game_at_the_usage_limit_is_opt_in(self):
+        with self.assertRaisesRegex(BenchmarkError, "games that were going don't count"):
+            self.crossing_limit("--stop-at-max-plan")
+        game, = rated.records("islets-9-agent")
+        self.assertIn("43% used", game["void"])
+        self.assertEqual(rated.counted("islets-9-agent"), [])
+        self.assertFalse((self.plays / "agents/star/workspace.json").exists())
 
     def test_rated_pair_resumes_and_is_published_separately(self):
         self.command("create", "star")
