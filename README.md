@@ -77,7 +77,7 @@ You see the game through your own fog of war:
 - **Rest the pointer** on a hex for a card beside it: the ground, the city or site, and each unit there with its hit points and what it carries. Replays show it too.
 - **The opponent's turn** plays out only as far as a bot would learn of it ([SPEC §6.3](SPEC.md)): an enemy unit that left your sight fades out where you saw it, one that came into sight fades in where it stopped, and one that only passed through doesn't show. Only a unit you could see all the way slides along its path, and attacks on your units show where the attacker stood. Replays seen from one side play out the same way.
 
-Click the **Settings** gear at the top right to switch between unit symbols and letters or adjust the volume of sound effects. The browser remembers both choices.
+Click the **Settings** gear at the top right to switch between unit symbols and letters or adjust the volume of sound effects. Sound starts at a quiet 50%. Raise the slider for louder effects or set it to 0 to mute. Release the slider to hear a sample. The browser remembers both choices.
 
 **Autopilot** can suggest orders, finish the current turn or play until paused.
 
@@ -514,3 +514,5 @@ node --test tests/autopilot.test.cjs
 The last plays the Play page's autopilot through whole games, and needs the web engine built (`python scripts/build_web.py`). Node 16 needs `--experimental-wasm-reftypes` as well.
 
 To test city build shortcuts in a browser, open [the build shortcut test](http://localhost:8000/tests/build-shortcuts.html) with `python scripts/serve.py` running. It plays two local Micro openings and checks the orders and gold balance with confirmation on and off.
+
+The [sound test](http://localhost:8000/tests/sound-volume.html) renders every effect at 50% and 100% in the browser. It checks mute and overlapping sounds without playing through your speakers or changing your saved volume.

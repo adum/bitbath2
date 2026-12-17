@@ -1,0 +1,101 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Bitbath sound levels</title>
+<p id="result">Rendering sound effects…</p>
+<label>Volume <input type="range" id="volume" min="0" max="100" step="5" disabled></label>
+<span id="volume-value"></span>
+<pre id="levels"></pre>
+<script>
+"use strict";
+
+// Keep the player's preferences and speakers out of the test.
+const preferences = new Map();
+Object.defineProperty(window, "localStorage", { value: {
+  getItem: key => preferences.get(key) ?? null,
+  setItem: (key, value) => preferences.set(key, value),
+} });
+let output;
+window.AudioContext = function () {
+  const rate = 48000;
+  output = new OfflineAudioContext(1, (mutedAt + 1) * rate, rate);
+  return output;
+};
+</script>
+<script src="../web/sounds.js"></script>
+<script>
+// One second per sound. Start with the slider preview, then each effect at
+// both levels, simultaneous orders, and a sound queued before muting.
+const names = BitbathSounds.names;
+const loudAt = 1 + names.length;
+const mixAt = loudAt + names.length;
+const mutedAt = mixAt + 1;
+
+async function test() {
+  function check(ok, message) {
+    if (!ok) throw new Error(message);
+  }
+  const slider = document.getElementById("volume");
+  const label = document.getElementById("volume-value");
+  function setVolume(n) {
+    slider.value = String(n);
+    slider.dispatchEvent(new Event("input"));
+    check(BitbathSounds.volume() === n && preferences.get("bitbath.volume") === String(n), "Volume didn't save");
+    const expected = n ? n + "%" : "Off";
+    check(label.textContent === expected && slider.getAttribute("aria-valuetext") === expected, "Wrong slider label");
+  }
+  check(slider.value === "50" && label.textContent === "50%", "Expected a 50% default");
+  setVolume(0);
+  slider.dispatchEvent(new Event("change"));
+  check(!output, "Mute started audio");
+  setVolume(50);
+  slider.dispatchEvent(new Event("change"));
+  names.forEach((name, i) => {
+    BitbathSounds.play(name, 1 + i);
+    BitbathSounds.play(name, loudAt + i);
+  });
+  for (let i = 0; i < 6; i++) BitbathSounds.play("move", mixAt);
+  BitbathSounds.play("capture", mutedAt);
+  async function changeAt(second, n) {
+    await output.suspend(second);
+    setVolume(n);
+    await output.resume();
+  }
+  const changes = [changeAt(loudAt, 100), changeAt(mutedAt, 0)];
+  const [buffer] = await Promise.all([output.startRendering(), ...changes]);
+  const samples = buffer.getChannelData(0);
+  function measure(second) {
+    let peak = 0, energy = 0;
+    for (const s of samples.subarray(second * buffer.sampleRate, (second + 1) * buffer.sampleRate)) {
+      peak = Math.max(peak, Math.abs(s));
+      energy += s * s;
+    }
+    return { peak, energy };
+  }
+  const levels = document.getElementById("levels");
+  levels.textContent = "Effect       50% peak   100% peak   Increase\n";
+  const rows = names.map((name, i) => {
+    const quiet = measure(1 + i), loud = measure(loudAt + i);
+    const db = 10 * Math.log10(loud.energy / quiet.energy);
+    levels.textContent += name.padEnd(13) + quiet.peak.toFixed(3) + "      " + loud.peak.toFixed(3) + "       " + db.toFixed(1) + " dB\n";
+    return { name, quiet, loud, db };
+  });
+  const mix = measure(mixAt);
+  levels.textContent += "Six simultaneous moves at 100% peaked at " + mix.peak.toFixed(3);
+  const preview = measure(0);
+  check(preview.peak > 0.03 && preview.peak < 0.04, "Expected the original quiet preview at 50%");
+  for (const { name, quiet, loud, db } of rows) {
+    check(quiet.peak > 0 && quiet.peak < 0.1, name + " should be quiet at 50%");
+    check(loud.peak > 0.35 && loud.peak < 1 && db > 21, name + " has the wrong range");
+  }
+  check(mix.peak > 0.85 && mix.peak < 1, "Overlapping sounds exceeded the output range");
+  check(measure(mutedAt).peak === 0, "Mute didn't silence queued audio");
+}
+
+const result = document.getElementById("result");
+test().then(() => {
+  result.textContent = "PASS — Sound levels, mute, and overlapping effects";
+}).catch(error => {
+  result.textContent = "FAIL — " + error.message;
+  throw error;
+});
+</script>

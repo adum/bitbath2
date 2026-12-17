@@ -1,5 +1,5 @@
 // @ts-check
-// Sound effects for the play page: a short, quiet sound for each thing that
+// Sound effects for the play page: a short sound for each thing that
 // happens in a game. They are made on the spot with Web Audio, as a few
 // tones and a puff of noise, so there are no files to load. The volume is
 // set in the settings dialog and kept in the browser; at 0 nothing plays,
@@ -10,8 +10,8 @@ const BitbathSounds = (() => {
   const KEY = "bitbath.volume";
   /** The slider's value for a new visitor, out of 100. */
   const DEFAULT = 50;
-  /** The loudest the page gets, as a gain. The effects are meant to sit under whatever else is playing. */
-  const LOUDEST = 0.5;
+  /** Individual voices peak around 0.5, so full volume needs twice their level. */
+  const MAX_GAIN = 2;
 
   function stored() {
     try {
@@ -37,9 +37,24 @@ const BitbathSounds = (() => {
     return current;
   }
 
-  /** The master gain for a volume. It follows the square, as loudness is heard. @param {number} n */
+  /** Keep the old quiet curve through 50%, then smoothly add gain up to 100%. @param {number} n */
   function gainFor(n) {
-    return (n / 100) ** 2 * LOUDEST;
+    const level = n / 100;
+    const upper = Math.max(0, 2 * level - 1);
+    // The output stage applies MAX_GAIN, so feed it a level from 0 to 1.
+    return (0.5 * level ** 2 + (MAX_GAIN - 0.5) * upper ** 2) / MAX_GAIN;
+  }
+
+  // A WaveShaper takes inputs from -1 to 1. Amplify the mix linearly up to
+  // 0.8, then ease peaks toward 0.95 when several effects play at once.
+  function outputCurve() {
+    const curve = new Float32Array(2049);
+    for (let i = 0; i < curve.length; i++) {
+      const x = MAX_GAIN * (2 * i / (curve.length - 1) - 1);
+      const peak = Math.abs(x);
+      curve[i] = peak <= 0.8 ? x : Math.sign(x) * (0.8 + 0.15 * Math.tanh((peak - 0.8) / 0.15));
+    }
+    return curve;
   }
 
   /** @param {number} n from 0 to 100 */
@@ -61,7 +76,9 @@ const BitbathSounds = (() => {
       ctx = /** @type {AudioContext} */ (new AC());
       master = ctx.createGain();
       master.gain.value = gainFor(current);
-      master.connect(ctx.destination);
+      const output = ctx.createWaveShaper();
+      output.curve = outputCurve();
+      master.connect(output).connect(ctx.destination);
     }
     if (ctx.state === "suspended") ctx.resume().catch(() => {});
     return ctx;
@@ -185,7 +202,9 @@ const BitbathSounds = (() => {
     if (slider) {
       const show = () => {
         slider.value = String(current);
-        if (shown) shown.textContent = current ? current + "%" : "Off";
+        const label = current ? current + "%" : "Off";
+        slider.setAttribute("aria-valuetext", label);
+        if (shown) shown.textContent = label;
       };
       slider.oninput = () => {
         setVolume(Number(slider.value));
