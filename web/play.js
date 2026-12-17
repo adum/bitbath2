@@ -2771,8 +2771,8 @@
         const [x, y, radius] = at;
         const type = this.kit.unitType(this.kit.view.units.get(id));
         const stack = radius < s * .4;
-        const width = Math.max(2, radius * (stack ? .19 : .24));
-        const fit = type.naval || type.carry ? 1.5 : stack ? 1.2 : 1.3;
+        const width = Math.max(2.4, radius * (stack ? .23 : .3));
+        const fit = type.naval || type.carry ? 1.53 : stack ? 1.22 : 1.33;
         const size = radius * (fit + (stack ? .19 : .34) * (1 - this.lift));
         ring.style.left = x + "px";
         ring.style.top = y + radius * .12 * this.lift + "px";

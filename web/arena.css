@@ -405,7 +405,7 @@ body { margin: 0; }
     mask: repeating-conic-gradient(transparent 0deg, #000 1deg 48deg, transparent 49deg 60deg);
   }
   @media (prefers-reduced-motion: no-preference) {
-    #unit-ring-layer > div::before { animation: unit-spin 8s linear infinite; }
+    #unit-ring-layer > div::before { animation: unit-spin 10s linear infinite; }
     @keyframes unit-spin { to { transform: rotate(1turn); } }
   }
   #selection-box {
