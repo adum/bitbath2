@@ -16,6 +16,7 @@ body { margin: 0; }
     --muted: #656d76;
     --border: #d8d6cf;
     --accent: #2f6fde;
+    --partial-reach: #096c70;
     --highlight: #fff3c4;
     --p1: #d64541;
     --p2: #2f6fde;
@@ -32,6 +33,7 @@ body { margin: 0; }
       --muted: #9aa1a9;
       --border: #33373d;
       --accent: #6aa0ff;
+      --partial-reach: #70e0d7;
       --highlight: #3a3420;
       --p1: #e8625c;
       --p2: #5590f5;
@@ -451,6 +453,10 @@ body { margin: 0; }
   .sel-sec:not(:first-child) { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 8px; }
   .sel-hint { color: var(--muted); margin-top: 4px; font-size: 12.5px; overflow-wrap: anywhere; }
   .sel-hint.sel-warn { color: var(--p1); }
+  .range-key { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .range-key span { display: inline-flex; align-items: center; gap: 5px; color: var(--text); }
+  .range-key span::before { content: ""; width: 22px; border-top: 2px solid currentColor; }
+  .range-key .partial::before { border-top: 2px dashed var(--partial-reach); }
   .sel-metrics { margin: 10px 0 6px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
   .sel-metrics b { display: block; font-size: 17px; }
   .sel-metrics span, .sel-title small { color: var(--muted); font-size: 12px; }

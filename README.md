@@ -67,7 +67,8 @@ You see the game through your own fog of war:
 
 - **Left-click** a unit to select it directly, even in a stack. Keep clicking the same spot to cycle through units, passengers and the city. **Drag** a box around friendly units to select a group. Shift-click toggles one unit and Shift-drag adds to the group. Use Alt-drag or middle-drag to pan while playing.
 - **Right-click** to move, including onto your own units, or right-click a ringed enemy to attack with the units that can reach it this turn. A fainter ring means moving into range first. Hover to preview the order. On Mac, **⌘-click** also gives orders.
-- The outline shows where at least one selected unit can move this turn. Choose a hex beyond it to start a longer trip. Each unit takes the quickest route over known terrain, preferring lower movement cost on a tie. If the group won't fit, the preview includes nearby stops. Units without a route stay put.
+- The **solid outline** shows which hexes are in range of every selected unit this turn. **Dashed teal outlines** separate areas that fewer units can reach. Hover over a destination for the count and arrival times. If the group won't fit, the preview includes nearby stops.
+- Choose a hex beyond the outlines to start a longer trip. Each unit takes the quickest route over known terrain, preferring lower movement cost on a tie. Units without a route stay put.
 - **Purple arrows** show queued moves. A **+1** marks next turn's stop. Each later turn, review the route and choose **Move now** or let it continue when you end the turn. The route updates as the board changes. A blocked destination or an ambush interrupts the order for review.
 - **Backspace** or **Cancel route** clears the selected units' pending moves. Give a new destination to redirect them. The roster lets you cancel all routes. **Esc** stops a drag or a group order in progress. Moves already made stand. Routes for saved games stay in this browser, like Autopilot tasks.
 - **On a touchscreen**, tap a unit, then tap an open destination or a ringed enemy. Tapping a friendly unit selects it.
@@ -515,6 +516,6 @@ The last plays the Play page's autopilot through whole games, and needs the web 
 
 To test city build shortcuts in a browser, open [the build shortcut test](http://localhost:8000/tests/build-shortcuts.html) with `python scripts/serve.py` running. It plays two local Micro openings and checks the orders and gold balance with confirmation on and off.
 
-The [board selection test](http://localhost:8000/tests/board-selection.html) checks clicks, taps, cycling, city access, zoom and group selection on Micro and Islets.
+The [board selection test](http://localhost:8000/tests/board-selection.html) checks clicks, taps, cycling, city access, zoom and group selection on Micro and Islets. It compares movement ranges with the route planner and checks passengers before and after their ship moves.
 
 The [sound test](http://localhost:8000/tests/sound-volume.html) renders every effect at 50% and 100% in the browser. It checks mute and overlapping sounds without playing through your speakers or changing your saved volume.

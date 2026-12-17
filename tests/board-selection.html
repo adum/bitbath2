@@ -39,6 +39,30 @@ async function test() {
   function expect(id, where) {
     check(game.sel?.unit === id && !game.sel.group, where + " picked " + game.sel?.unit + " instead of " + id);
   }
+  // In these openings the selected units share a start and fit at every
+  // destination. Compare the shaded ranges with the actual route planner.
+  function checkRanges(ids, levels) {
+    game.selectGroup(ids);
+    const start = game.world.index(game.unit().hex);
+    check(game.inRange.get(start)?.size === ids.length, "Hole at the group's starting hex");
+    const seen = new Set();
+    for (const i of game.reach.keys()) {
+      const hex = game.world.hex(i);
+      const { moves } = game.moveOptions(hex);
+      const now = moves.filter(m => m.path.turns === 1);
+      const n = now.length;
+      const inRange = game.inRange.get(i);
+      check(inRange?.size === n && now.every(m => inRange.has(m.id)), "Range differs from the planned arrivals at " + hex);
+      if (!seen.has(n)) {
+        const lines = game.hoverLines(...hex);
+        check(lines.includes(n + " of " + ids.length + " in range this turn."), "Incorrect hover count at " + hex);
+        if (n === 1) check(lines.includes(game.unitName(now[0].id)), "Missing name of the fastest unit");
+        seen.add(n);
+      }
+    }
+    check([...seen].sort().join() === levels.join(), "Unexpected movement ranges " + [...seen]);
+    check(!!doc.querySelector(".range-key") === (levels.length > 1), "Unexpected movement legend");
+  }
 
   for (const id of [scout, b, a, scout]) {
     click(token(id));
@@ -73,7 +97,33 @@ async function test() {
   check(game.selectedIds().join() === [scout, a].join(), "Shift-click didn't add the exact unit");
   click(token(scout), "mouse", true);
   expect(a, "Shift-click to remove");
+  checkRanges([a, b], [2]);
+  checkRanges([scout, b, a], [1, 3]);
+  click(token(a));
+  expect(a, "Single pick after group");
+  check(!doc.querySelector(".range-key"), "Group legend stayed on a single selection");
   check(!game.turn.orders.length, "Selection issued an order");
+
+  // Spend one infantry's three MP, then send the other to join it. A unit at
+  // the destination counts as present, but contributes no other hexes.
+  canvas.dispatchEvent(new page.WheelEvent("wheel", { ...point(token(a)), deltaY: 700 }));
+  const [stop, dirs] = [...game.reach].find(([i, path]) => path.length === 3 && !game.kit.view.cityAt(game.world.hex(i)));
+  const move = id => {
+    game.send("M " + id + " " + dirs);
+    viewer.setPos(state.steps);
+    check(!game.turn.rejected, "Referee rejected a test move");
+  };
+  move(a);
+  game.selectGroup([a, b]);
+  check(game.inRange.get(stop)?.size === 2, "Didn't count the unit already at the destination");
+  check(game.inRange.get(game.world.index(city.hex))?.size === 1, "Spent infantry could still move");
+  check(game.hoverLines(...game.world.hex(stop)).includes("1 already here."), "Incorrect rendezvous preview");
+  move(b);
+  check(!game.reach.size && !doc.querySelector(".range-key"), "Spent group still has a movement preview");
+  click(token(b));
+  expect(b, "Pick away from a city");
+  click(token(b));
+  expect(a, "Cycle away from a city");
 
   game = await page.bitbathPlay.start({ map: "islets", bot: "naval", human: 1, seed: 42, rated: false });
   const home = game.kit.view.myCities()[0];
@@ -85,14 +135,53 @@ async function test() {
   }
   click(viewer.center(...home.hex));
   expect(null, "Gap between four units");
+  checkRanges(units.map(u => u.id), [1, 2, 4]);
   check(!game.turn.orders.length, "Selection issued an order");
+
+  // Capture the port, supply it and board both infantry. The opponent passes.
+  for (const orders of [
+    ["L 4 200", "M 1 05", "M 2 05"],
+    ["M 1 00", "M 2 00", "M 4 050"],
+    ["M 1 01", "M 2 01", "M 4 001"],
+    [],
+    ["U 4", "B 2 T", "M 1 0", "M 2 0"],
+  ]) {
+    for (const order of orders) game.send(order);
+    check(!game.turn.rejected, "Failed to prepare the transport");
+    game.end();
+    game.begin(2);
+    game.end();
+    game.begin(1);
+  }
+  viewer.setPos(state.steps);
+  click(token(9));
+  expect(9, "Transport before passengers");
+  click(token(9));
+  expect(1, "Cycle to a passenger");
+  function selectShip() {
+    const [x, y] = token(9);
+    game.selectGroup(game.unitsInBox(x - 2, y - 2, x + 2, y + 2));
+    check(game.selectedIds().length === 3, "Missing a passenger");
+  }
+  selectShip();
+  check(game.inRange.get(game.world.index([8, 3]))?.size === 3, "Passengers should ride along at sea");
+  game.send("M 9 55554");
+  viewer.setPos(state.steps);
+  game.selectGroup([3, 9]);
+  check(doc.querySelector(".range-key")?.textContent.includes("No shared destination"), "Disjoint ranges need a clear key");
+  selectShip();
+  check(game.kit.view.units.get(9).mp === 0, "Expected the ship to have spent its movement");
+  const shore = [8, 7];
+  const landing = game.inRange.get(game.world.index(shore));
+  check(landing?.size === 2 && landing.has(1) && landing.has(2), "Only passengers can land");
+  check(game.moveOptions(shore).moves.length === 2, "Landing preview differs from the order");
 }
 
 window.addEventListener("load", async () => {
   const result = document.getElementById("result");
   try {
     await test();
-    result.textContent = "PASS — Board selection";
+    result.textContent = "PASS — Board selection and movement ranges";
   } catch (error) {
     result.textContent = "FAIL — " + error.message;
     throw error;

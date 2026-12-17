@@ -325,6 +325,8 @@
       /** A group order is in progress. */ this.marching = false;
       this.stopOrders = false;
       /** Where the picked unit can move, by hex index: see Kit.reachable. @type {Map<number, string>} */ this.reach = new Map();
+      /** Selected units that can reach each hex this turn, including units already there.
+       * @type {Map<number, Set<number>>} */ this.inRange = new Map();
       /** The enemy units the picked unit can attack. @type {any[]} */ this.targets = [];
       /** The enemy units it can attack this turn after a move, each with the hex to attack from. @type {{t: any, from: number[]}[]} */ this.chase = [];
       /** The light on where the picked unit can go: which unit and hex it is for, and when it began to open. See drawReach(). */ this.spot = { key: "", t0: 0 };
@@ -2134,14 +2136,27 @@
           hex: kit.view.units.get(ids[0]).hex, unit: ids[0], group: ids.length > 1 ? ids : undefined,
         } : null;
         const unit = this.unit();
-        // The outline is the union. Actual moves, ranges and costs are per unit.
+        // Keep the paths for orders separate from the ranges for the map.
         this.reach = new Map();
+        this.inRange = new Map();
         this.targets = [];
         this.chase = [];
+        const include = (/** @type {number} */ i, /** @type {number} */ id) => {
+          if (!this.inRange.has(i)) this.inRange.set(i, new Set());
+          this.inRange.get(i)?.add(id);
+        };
+        const selected = new Set(ids);
         if (mine) for (const id of ids) {
           const u = kit.view.units.get(id);
           const reach = kit.reachable(u, this.zoc);
-          for (const [i, dirs] of reach) this.reach.set(i, dirs);
+          include(this.world.index(u.hex), id);
+          // Passengers can land on their own or sail with their selected ship.
+          const riders = kit.unitType(u).transport ? kit.view.passengers(u).filter(p => selected.has(p.id)) : [];
+          for (const [i, dirs] of reach) {
+            this.reach.set(i, dirs);
+            include(i, id);
+            for (const p of riders) include(i, p.id);
+          }
           if (!kit.canAttack(u)) continue;
           const targets = kit.targetsInRange(u);
           this.targets.push(...targets);
@@ -2168,9 +2183,8 @@
     outOfReach(q, r) {
       const unit = this.unit();
       if (!unit || this.over || !this.myTurn()) return false;
-      if (unit.hex[0] === q && unit.hex[1] === r) return false;
       const on = (/** @type {any} */ t) => t.q === q && t.r === r;
-      return !this.reach.has(this.world.index([q, r])) && !this.targets.some(on) && !this.chase.some((p) => on(p.t));
+      return !this.inRange.has(this.world.index([q, r])) && !this.targets.some(on) && !this.chase.some((p) => on(p.t));
     }
 
     /** Movement hint and cost for the hex under the pointer. @param {number} q @param {number} r @returns {string[]} */
@@ -2190,19 +2204,32 @@
       }
       if (group || dirs === undefined) {
         const { movers, moves } = this.moveOptions([q, r]);
-        if (!moves.length) return [];
+        const here = this.inRange.get(i);
+        const range = group ? (here?.size || 0) + " of " + group.length + " in range this turn." : "";
+        if (!moves.length) return group && here ? [range] : [];
         const rounds = moves.map(m => v.state.round + m.path.turns - 1);
         const first = Math.min(...rounds), last = Math.max(...rounds);
         const when = first !== last ? "Arrivals in rounds " + first + "–" + last :
           last > v.state.round ? "Arrival in round " + last : "This turn";
-        const count = movers.length > 1 ? moves.length + " of " + movers.length + " units" : moves[0].path.cost + " MP";
-        const spread = moves.some(m => this.world.index(m.to) !== i);
+        const nearby = moves.filter(m => this.world.index(m.to) !== i).length;
         const board = moves.every(m => !this.kit.unitType(this.kit.view.units.get(m.id)).naval && !this.world.passable(m.to));
         const landing = movers.every(u => u.carrier && Kit.distance(u.hex, [q, r]) === 1);
         const action = board ? "Right-click to board the transport." :
-          spread ? "Right-click to move here and nearby." :
+          nearby ? "Right-click to move here and nearby." :
           landing ? "Right-click to land here." : "Right-click to move here.";
-        const lines = [action, count + " · " + when];
+        const lines = [action];
+        if (group) {
+          lines.push(range);
+          if (here && here.size < group.length && here.size <= 3) lines.push([...here].map(id => this.unitName(id)).join(" · "));
+          if (nearby) lines.push((moves.length - nearby) + " here · " + nearby + " nearby");
+          if (moves.length < movers.length) {
+            const present = movers.filter(u => this.world.index(u.hex) === i).length;
+            const skipped = movers.length - moves.length - present;
+            if (present) lines.push(present + " already here.");
+            if (skipped) lines.push(skipped + (skipped === 1 ? " unit will stay put." : " units will stay put."));
+          }
+          if (last > v.state.round) lines.push(when + ".");
+        } else lines.push(moves[0].path.cost + " MP · " + when);
         if (last > v.state.round) {
           const now = moves.some(m => m.path.legs[0].turn === 0);
           lines.push((now ? "Purple" : "Starts next turn. Purple") + " shows future moves.");
@@ -2367,8 +2394,8 @@
     }
 
     /**
-     * Where the picked unit can go: the rest of the board is dimmed a little,
-     * and one line in the text's color runs around the hexes it can reach.
+     * A solid outline encloses the hexes all selected units can reach.
+     * Dashed outlines separate areas reachable by fewer units.
      * The enemies it can attack keep their light too. Light and line open
      * out from the unit over `SPOT_MS` when it is picked, and again from
      * where it has moved to.
@@ -2377,11 +2404,9 @@
     drawReach(ctx, unit) {
       const s = v.geo.size;
       const world = this.world;
-      /** The hexes inside the line. */
-      const area = new Set(this.reach.keys());
-      for (const id of this.selectedIds()) area.add(world.index(this.kit.view.units.get(id).hex));
+      const total = this.sel?.group?.length || 1;
       /** The hexes left in the light. */
-      const lit = new Set(area);
+      const lit = new Set(this.inRange.keys());
       for (const t of this.targets) lit.add(world.index(t.hex));
       for (const p of this.chase) lit.add(world.index(p.t.hex));
       const [ux, uy] = V.center(unit.hex[0], unit.hex[1]);
@@ -2435,29 +2460,50 @@
         ctx.arc(ux, uy, open, 0, 2 * Math.PI);
         ctx.clip();
       }
-      // The line: each side of a hex of the area that has no hex of the area beyond it.
-      ctx.beginPath();
-      for (const i of area) {
+      if (total > 1) {
+        // Partly dim the ground between the solid and dashed outlines.
+        ctx.save();
+        ctx.globalAlpha = 0.42;
+        ctx.beginPath();
+        for (const [i, units] of this.inRange) if (units.size < total && seen(i)) add(i, s * 1.01);
+        ctx.fill();
+        ctx.restore();
+      }
+      // Draw shared edges just once, from the side more units can reach.
+      // Units with identical ranges naturally share a single outline.
+      const all = new Path2D(), some = new Path2D();
+      for (const [i, units] of this.inRange) {
         const h = world.hex(i);
         const [x, y] = V.center(h[0], h[1]);
+        const path = units.size === total ? all : some;
         for (let d = 0; d < 6; d++) {
-          if (area.has(world.index(Kit.step(h, d)))) continue;
+          if ((this.inRange.get(world.index(Kit.step(h, d)))?.size || 0) >= units.size) continue;
           // Direction d of Kit.DIRS runs counterclockwise from east, and the corners clockwise from the upper right.
           const [ax, ay] = corner(x, y, (6 - d) % 6, s);
           const [bx, by] = corner(x, y, (7 - d) % 6, s);
-          ctx.moveTo(ax, ay);
-          ctx.lineTo(bx, by);
+          path.moveTo(ax, ay);
+          path.lineTo(bx, by);
         }
       }
       ctx.lineCap = ctx.lineJoin = "round";
-      // On a halo, so it shows on any terrain.
-      ctx.strokeStyle = v.dark ? "rgba(0,0,0,.7)" : "rgba(255,255,255,.9)";
-      ctx.lineWidth = Math.max(3.5, s * 0.2);
-      ctx.stroke();
-      // In the text's color, as the ring on the picked unit is: the player's color is for what has been done.
-      ctx.strokeStyle = V.cssVar("--text");
-      ctx.lineWidth = Math.max(1.75, s * 0.1);
-      ctx.stroke();
+      // A contrasting halo keeps both lines visible on any terrain.
+      const outline = (/** @type {Path2D} */ path, /** @type {string} */ color, /** @type {number} */ width) => {
+        ctx.strokeStyle = v.dark ? "rgba(0,0,0,.7)" : "rgba(255,255,255,.9)";
+        ctx.lineWidth = 2 * width;
+        ctx.stroke(path);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.stroke(path);
+      };
+      if (total > 1) {
+        // Fit whole dashes to each hex edge, even when zoomed out.
+        const step = s / (s < 15 ? 1 : s < 26 ? 2 : 3);
+        ctx.setLineDash([step / 2, step / 2]);
+        ctx.lineDashOffset = -step / 4;
+        outline(some, V.cssVar("--partial-reach"), Math.max(1.75, s * 0.08));
+        ctx.setLineDash([]);
+      }
+      outline(all, V.cssVar("--text"), Math.max(1.75, s * 0.1));
       ctx.restore();
     }
 
@@ -2911,6 +2957,14 @@
       clear.onclick = () => this.select(null);
       title.append(el("strong", ids.length + " units selected"), clear);
       box.append(title, el("div", "Right-click to move or attack. Shift-click to change the group.", "sel-hint"));
+      const ranges = [...this.inRange.values()];
+      if (this.reach.size && ranges.some(units => units.size < ids.length)) {
+        const shared = ranges.some(units => units.size === ids.length);
+        const key = el("div", shared ? "In range this turn" : "", "range-key");
+        if (shared) key.append(el("span", "All"));
+        key.append(el("span", shared ? "Some" : "No shared destination this turn", "partial"));
+        box.append(key);
+      }
       this.fillRoutes(box, ids);
       const list = el("div", "", "sel-list");
       for (const id of ids) {
