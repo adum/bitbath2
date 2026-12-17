@@ -673,12 +673,20 @@
      */
     canDo(u) {
       const kit = this.kit;
-      if (!kit.canAct(u)) return false;
-      const capture = !this.world.autoCapture && kit.canCapture(u);
-      if (kit.reachable(u, this.zoc).size > 0 || capture || (kit.canAttack(u) && kit.targetsInRange(u).length > 0)) return true;
+      return kit.canAct(u) && (kit.reachable(u, this.zoc).size > 0 || this.otherActions(u).length > 0);
+    }
+
+    /** Orders that make a unit worth revisiting even when it can't move. @param {any} u */
+    otherActions(u) {
+      const kit = this.kit;
+      const actions = [];
+      if (!this.world.autoCapture && kit.canCapture(u)) actions.push("capture");
+      if (kit.canAttack(u) && kit.targetsInRange(u).length > 0) actions.push("attack");
       // A wagon that has stopped still has wheat to turn into bread, or a
       // site's wheat to take on. A city's bread is no reason: it can stay.
-      return (u.wheat > 0 && kit.unloadable(u) > 0) || (!!kit.view.siteAt(u.hex) && kit.loadable(u) > 0);
+      if (u.wheat > 0 && kit.unloadable(u) > 0) actions.push("unload wheat");
+      if (kit.view.siteAt(u.hex) && kit.loadable(u) > 0) actions.push("load wheat");
+      return actions;
     }
 
     /** Gives one of the human's orders, and shows what it did. @param {string} line */
@@ -1556,6 +1564,15 @@
       else taskMenu.focus();
     }
 
+    /** @param {number} id */
+    taskRoute(id) {
+      const job = this.tasks.assignments[id];
+      const info = Pilot.MANIFEST.tasks[job.task];
+      if (!info) return "";
+      return Object.entries(info.slots).map(([name, slot]) =>
+        job.slots?.[name] ? this.refName(job.slots[name]) : V.capitalize(slot.any)).join(" → ");
+    }
+
     /** @param {HTMLElement} box @param {any} unit */
     fillTask(box, unit) {
       const type = this.kit.unitType(unit);
@@ -1571,9 +1588,8 @@
       title.append(el("b", info?.label || "Autopilot"), edit);
       section.append(title);
       if (info) {
-        const ends = Object.entries(info.slots).map(([name, slot]) => job.slots?.[name] ? this.refName(job.slots[name]) : V.capitalize(slot.any));
         const route = el("div", "", "sel-title route");
-        route.append(el("span", ends.join(" → ")));
+        route.append(el("span", this.taskRoute(unit.id)));
         if (!Object.keys(job.slots || {}).length) route.append(el("small", "Auto"));
         section.append(route, el("div", this.taskWords(unit.id), "sel-hint" + (this.handedBack.has(unit.id) ? " sel-warn" : "")));
       }
@@ -3274,13 +3290,111 @@
       this.select(null);
     }
 
-    /** @param {string} title @param {string} message @param {string} detail
+    /** The referee resolves captures in unit id order, then fortifies units
+     * that stayed put. Track progress locally so a stack only takes a city once.
+     * @param {any} u @param {Map<number, number>} progress */
+    endEffect(u, progress) {
+      const { kit, world } = this;
+      if (world.autoCapture && kit.canCapture(u)) {
+        const city = kit.prize(u);
+        const before = progress.get(city.id) ?? (city.capturer === this.human ? city.progress : 0);
+        const goal = world.c.capture_points;
+        if (before < goal) {
+          const after = before + u.hp;
+          progress.set(city.id, after);
+          return after >= goal ? "Takes City " + city.id + " automatically" :
+            "Auto-capture City " + city.id + " · " + after + " / " + goal;
+        }
+      }
+      if (kit.canAct(u) && !u.moved && !u.carrier && kit.unitType(u).fortify && u.fort < world.c.fortify_max) {
+        return "Digs in to level " + (u.fort + 1);
+      }
+      return "";
+    }
+
+    /** Preview only the orders due this turn. Inspecting a row returns to the
+     * board with that unit or city picked, without giving an order. */
+    endSummary() {
+      const box = el("div", "", "end-summary");
+      const { view } = this.kit;
+      const ready = new Set(this.ready);
+      const due = new Set(this.dueTasks());
+      const progress = new Map();
+      const unmoved = [], moved = [], routes = [], tasks = [], automatic = [], builds = [];
+      /** @param {any} subject @param {string} status @param {string} [detail] */
+      const row = (subject, status, detail = "") => {
+        const city = !subject.type;
+        const button = el("button", "", "sel-unit");
+        const text = el("span", "", "unit-text");
+        text.append(el("span", city ? "City " + subject.id : this.unitName(subject.id)));
+        if (detail) text.append(el("small", detail));
+        button.append(city ? this.cityIcon(this.human) : this.token(subject), text, el("span", status, "muted"));
+        button.onclick = () => {
+          $("action-dialog").close();
+          if (this.myTurn()) this.inspect(subject.hex, city ? null : subject.id);
+        };
+        return button;
+      };
+      const units = /** @type {any[]} */ (view.myUnits());
+      for (const u of units.sort((a, b) => a.id - b.id)) {
+        const route = this.routes.get(u.id);
+        if (route && route.after < v.state.round) {
+          const path = this.routePath(u.id);
+          const destination = " (" + route.to.join(", ") + ")";
+          if (!path) {
+            routes.push(row(u, "Blocked" + destination, "If still blocked, the route is cancelled and your turn stays open."));
+            continue;
+          }
+          const leg = path.legs[0];
+          const moves = leg.turn === 0;
+          const stop = moves ? { ...u, hex: leg.hexes.at(-1), moved: true, carrier: 0 } : u;
+          const status = !moves ? "Waiting to reach" : path.turns === 1 ? "To" : "Toward";
+          routes.push(row(u, status + destination, this.endEffect(stop, progress)));
+        } else if (due.has(u.id)) {
+          const job = this.tasks.assignments[u.id];
+          tasks.push(row(u, Pilot.MANIFEST.tasks[job.task]?.label || job.task, this.taskRoute(u.id)));
+        } else {
+          const effect = this.endEffect(u, progress);
+          if (ready.has(u.id)) {
+            const actions = this.otherActions(u);
+            const detail = [actions.length ? "Can " + actions.join(" or ") : "", effect].filter(Boolean).join(" · ");
+            const status = (u.moved ? "Moved" : "Unmoved") + (u.mp ? " · " + u.mp + " MP" : "");
+            (u.moved ? moved : unmoved).push(row(u, status, detail));
+          } else if (effect) automatic.push(row(u, effect));
+        }
+      }
+      const types = Object.values(this.world.unitTypes);
+      for (const city of view.myCities()) {
+        if (types.some(t => !this.cantBuild(city, t))) {
+          builds.push(row(city, this.world.supply ? city.bread + " bread" : view.gold + " gold"));
+        }
+      }
+      /** @param {string} title @param {HTMLElement[]} rows */
+      const section = (title, rows) => {
+        if (!rows.length) return;
+        const group = el("section", "");
+        group.append(el("h3", title), ...rows);
+        box.append(group);
+      };
+      if (this.plan) box.append(el("div", "Unaccepted suggestions won’t run.", "muted"));
+      section(ready.size + (ready.size === 1 ? " unit can still act" : " units can still act"), unmoved.concat(moved));
+      section("Queued moves at turn end", routes);
+      section("Autopilot tasks at turn end", tasks);
+      section("Automatic actions", automatic);
+      section("Optional builds", builds);
+      return box;
+    }
+
+    /** @param {string} title @param {string | HTMLElement} message @param {string} detail
      * @param {string} label @param {() => void} run @param {boolean} [endTurn] */
     confirmAction(title, message, detail, label, run, endTurn = false) {
       if (!this.myTurn()) return;
       const dialog = $("action-dialog");
       $("action-title").textContent = title;
-      $("action-info").replaceChildren(el("div", message), el("small", detail, "muted"));
+      const info = $("action-info");
+      info.replaceChildren(typeof message === "string" ? el("div", message) : message);
+      if (detail) info.append(el("small", detail, "muted"));
+      info.scrollTop = 0;
       const button = $("action-confirm");
       button.textContent = label;
       button.ariaKeyShortcuts = endTurn ? "E" : null;
@@ -3300,23 +3414,13 @@
         e.stopPropagation();
         button.click();
       } : null;
-      $("action-cancel").textContent = endTurn ? "Review units" : "Cancel";
-      $("action-cancel").onclick = () => {
-        dialog.close();
-        if (endTurn) this.showRoster();
-      };
+      $("action-cancel").onclick = () => dialog.close();
       dialog.showModal();
     }
 
     requestEnd() {
-      const n = this.ready.length;
-      if (!n) return this.finishTurn();
-      const pending = [];
-      if ([...this.routes.values()].some(r => r.after < v.state.round)) pending.push("Queued moves");
-      if (this.dueTasks().length) pending.push("assigned tasks");
-      const detail = pending.length ? V.capitalize(pending.join(" and ")) + " will run before the turn ends." : "";
-      this.confirmAction("End turn?", n + (n === 1 ? " unit can still act." : " units can still act."),
-        detail, "End turn", () => this.finishTurn(), true);
+      if (!this.ready.length) return this.finishTurn();
+      this.confirmAction("End turn?", this.endSummary(), "", "End turn", () => this.finishTurn(), true);
     }
   }
 

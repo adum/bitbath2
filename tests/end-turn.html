@@ -1,0 +1,149 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Bitbath end-turn summary</title>
+<p id="result">Testing the end-turn summary…</p>
+<iframe src="../web/play.html?map=micro" title="Test game" width="1024" height="720"></iframe>
+<script>
+"use strict";
+
+async function test() {
+  function check(ok, message) {
+    if (!ok) throw new Error(message);
+  }
+  check(location.protocol === "http:" && (await fetch("/api/account/me")).status === 404,
+    "Run this test on the local server without an account service.");
+  const frame = document.querySelector("iframe");
+  const page = frame.contentWindow;
+  const doc = page.document;
+  const $ = id => doc.getElementById(id);
+  const viewer = page.bitbathViewer;
+  const state = viewer.state;
+  const dialog = $("action-dialog");
+  const info = $("action-info");
+  const cancel = $("action-cancel");
+  const press = (key, options) => (dialog.open ? dialog : doc.body).dispatchEvent(
+    new page.KeyboardEvent("keydown", { key, bubbles: true, ...options }));
+  const row = name => [...info.querySelectorAll("button")].find(b => b.querySelector(".unit-text span").textContent === name);
+  const nextRound = () => {
+    game.end();
+    game.begin(2);
+    game.end();
+    game.begin(1);
+    viewer.setPos(state.steps);
+  };
+  $("new-game-close").click();
+  let game = await page.bitbathPlay.start({ map: "micro", bot: "greedy", human: 1, seed: 42, rated: false });
+  game.selectGroup([1, 3]);
+  press("e");
+  check(dialog.open && info.textContent.includes("3 units can still act"), "Missing ready count");
+  check(row("Infantry 1").textContent.includes("Unmoved · 3 MP") && row("Scout 3").textContent.includes("6 MP"),
+    "Missing unmoved units or movement points");
+  check(cancel.textContent === "Cancel", "Expected Cancel");
+  cancel.click();
+  check(!dialog.open && game.selectedIds().join() === "1,3", "Cancel changed the group");
+  $("end-turn").click();
+  row("City 0").click();
+  check(!dialog.open && game.sel.unit === null && doc.querySelector(".sel-build"), "City row didn't open building");
+  press("a");
+  check(dialog.open && !info.querySelector(".end-summary") && !$("action-confirm").ariaKeyShortcuts, "Build inherited end-turn controls");
+  cancel.click();
+  press("e");
+  row("Infantry 1").click();
+  check(!dialog.open && game.sel.unit === 1 && !game.turn.orders.length, "Unit row didn't just select");
+  const step = [...game.reach.values()].find(dirs => dirs.length === 1);
+  game.send("M 1 " + step);
+  viewer.setPos(state.steps);
+  press("e");
+  check(row("Infantry 1").textContent.includes("Moved · ") && row("Infantry 2").textContent.includes("Unmoved"),
+    "A partial move wasn't distinguished from an idle unit");
+  cancel.click();
+  press("h");
+  const plan = game.plan;
+  press("e");
+  check(plan && info.textContent.includes("Unaccepted suggestions"), "Suggested orders mistaken for automatic orders");
+  cancel.click();
+  check(game.plan === plan, "Cancel cleared the plan");
+  let finishes = 0;
+  game.finishTurn = () => finishes++;
+  press("e");
+  for (const flag of ["repeat", "isComposing", "ctrlKey", "metaKey", "altKey"]) press("e", { [flag]: true });
+  check(dialog.open && !finishes, "A repeated or modified E confirmed");
+  press("e");
+  check(!dialog.open && finishes === 1, "A second E should confirm exactly once");
+  for (const id of game.ready) game.routes.set(id, { to: [0, 0], after: state.state.round });
+  game.update();
+  press("e");
+  check(!dialog.open && finishes === 2, "An optional build alone shouldn't prompt");
+  game.routes.clear();
+  game.send("B 0 P");
+  viewer.setPos(state.steps);
+  press("e");
+  check(!game.turn.rejected && !row("City 0") && !info.textContent.includes("Pikeman"), "Spent city or new unit listed");
+  cancel.click();
+  nextRound();
+  press("e");
+  check(info.textContent.includes("Digs in to level 1"), "Missing fortification");
+  cancel.click();
+
+  game = await page.bitbathPlay.start({ map: "islets", bot: "naval", human: 1, seed: 42, rated: false });
+  // March to the neutral port. The opponent passes between turns.
+  for (const dirs of ["05", "00", "01"]) {
+    game.send("M 1 " + dirs);
+    check(!game.turn.rejected, "Failed to reach the port");
+    nextRound();
+  }
+  check(game.kit.view.cities[2].progress === 100, "Expected initial capture progress at the port");
+  game.tasks.assignments[4] = { task: "gather", slots: { from: { site: 0 }, to: { city: 0 } } };
+  game.routes.set(2, { to: [7, 2], after: state.state.round - 1 });
+  game.update();
+  press("e");
+  check(info.textContent.includes("2 units can still act") && info.textContent.match(/Infantry 1/g)?.length === 1 &&
+    row("Infantry 1").textContent.includes("Auto-capture City 2 · 200 / 250"), "Pending capture with movement left counted incorrectly");
+  check(row("Infantry 2").textContent.includes("Toward (7, 2)"), "Missing queued destination");
+  check(row("Wagon 4").textContent.includes("Gather wheat") && row("Wagon 4").textContent.includes("Site 0 → City 0"),
+    "Missing Autopilot assignment");
+  check(!game.turn.orders.length && !game.tasksDone.size && game.routes.has(2), "Preview executed pending orders");
+  frame.width = 320;
+  frame.height = 350;
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  check(info.scrollHeight > info.clientHeight && info.scrollWidth <= info.clientWidth &&
+    $("action-confirm").getBoundingClientRect().bottom <= page.innerHeight, "Small screen clipped the summary or controls");
+  frame.width = 1024;
+  frame.height = 720;
+  cancel.click();
+  game.tasksDone.add(4);
+  game.routes.get(2).after = state.state.round;
+  game.update();
+  press("e");
+  check(!row("Wagon 4") && !row("Infantry 2"), "Already run task or deferred route still listed");
+  cancel.click();
+  // The transport boarding hex is impassable without a ship.
+  game.routes.set(2, { to: [8, 2], after: state.state.round - 1 });
+  game.handled.add(4);
+  game.tasksDone.clear();
+  game.update();
+  press("e");
+  check(!row("Wagon 4").textContent.includes("Gather wheat") && row("Infantry 2").textContent.includes("Blocked"),
+    "Manual override or blocked route reported as automatic");
+  cancel.click();
+  game.routes.clear();
+  nextRound();
+  check(game.kit.view.cities[2].progress === 200, "Forecast didn't match the referee");
+  press("e");
+  check(row("Infantry 1").textContent.includes("Takes City 2 automatically"), "Missing final capture");
+  cancel.click();
+  nextRound();
+  check(game.kit.view.cities[2].owner === 1, "The port wasn't captured as forecast");
+}
+
+window.addEventListener("load", async () => {
+  const result = document.getElementById("result");
+  try {
+    await test();
+    result.textContent = "PASS — end-turn summary, selection, Cancel and keyboard confirmation";
+  } catch (error) {
+    result.textContent = "FAIL — " + error.message;
+    throw error;
+  }
+});
+</script>
