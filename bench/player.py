@@ -153,6 +153,9 @@ class Player:
     def turn(self):
         hand, limits = self.hand, self.limits
         started = time.monotonic()
+        quick = getattr(hand, "quick", False)
+        if self.settings.get("quick_effort") == "low":
+            self.model.quick = quick
         report = hand.report(self.notes, self.cut_short, self.last_orders, limits["replies"], limits["tokens"])
         self.model.turn(report)
         replies, spent, used = 0, 0, Usage()
@@ -179,6 +182,8 @@ class Player:
                         elif call.arguments is None:
                             text = f"{call.name}: its arguments couldn't be read, so nothing was done"
                         elif call.name == "end_turn":
+                            if self.settings.get("quick_finish"):
+                                hand.finish_next(call.arguments)
                             notes = str(call.arguments.get("notes") or "")[:limits["notes"]]
                             ended, text = "player", "Your turn is over."
                         else:
@@ -206,6 +211,7 @@ class Player:
             seconds = time.monotonic() - started
             self.journal.append("turns.jsonl", {
                 "round": hand.state.round, "at": round(time.time(), 3), "ended": how, "replies": replies,
+                **({"quick_finish": quick} if self.settings.get("quick_finish") else {}),
                 "orders": hand.given, "refused": hand.refused - refused, "usage": asdict(used),
                 "seconds": round(seconds, 1), "notes": notes, "report": report})
             totals = self.totals

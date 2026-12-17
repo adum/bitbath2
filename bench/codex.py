@@ -158,4 +158,5 @@ class Room(AnyRoom):
                    input_bytes=settings(self.model, self.effort).encode())
         offered = self.checked(docker.run(container, "python3", f"{SEAT}/seat.py", "check", SEAT, timeout=240))
         self.container = container
-        self.about = {"version": version, "image": image["id"], "sign_in": str(self.auth_file), "offered": offered}
+        self.about = {"version": version, "image": image["id"], "sign_in": str(self.auth_file), "offered": offered,
+                      "efforts": efforts}

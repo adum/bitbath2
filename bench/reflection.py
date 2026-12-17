@@ -82,13 +82,18 @@ class Review(agent.Workspace):
         orders = replay(binary, path, "--orders")
         self.rounds = re.split(r"(?m)(?=^Round \d+$)", orders)
         self.notes = {}
+        pace = {}
         turns = game / "turns.jsonl"
         if turns.exists():
             for turn in map(json.loads, turns.read_text(encoding="utf-8").splitlines()):
                 if turn.get("notes"):
                     self.notes[turn["round"]] = turn["notes"]
+                if "quick_finish" in turn:
+                    pace[turn["round"]] = {k: turn[k] for k in ("quick_finish", "seconds", "replies")}
         self.inputs = {"_states.json": json.dumps(self.states), "_replay.txt": orders,
                        "_notes.json": json.dumps(self.notes), "_rules.txt": rules}
+        if pace:
+            self.inputs["_pace.json"] = json.dumps(pace)
         overview = replay(binary, path, "--text")
         if len(overview) > agent.MAX_OUTPUT:
             half = agent.MAX_OUTPUT // 2
@@ -97,6 +102,10 @@ class Review(agent.Workspace):
         self.report = (f"You played P{record['side']} against {record['opponent']}.{trial}\n"
                        f"Saved files: {', '.join(sorted(self.files)) or '(none)'}\n"
                        f"Current strategy:\n{self.strategy()}\n\n{overview}")
+        if pace:
+            fast = [n for n, entry in pace.items() if entry["quick_finish"]]
+            self.report += (f"\nQuick finish rounds: {fast}. The review-only file _pace.json lists mode, "
+                            "seconds and replies per round. Check where more time would or wouldn't have mattered.")
 
     def tools(self):
         text, number = {"type": "string"}, {"type": "integer", "minimum": 1}
@@ -163,7 +172,14 @@ def session(review, model, container, journal, summary, setup, args, before):
     budget = LIMITS["tokens"]
     used = models.Usage()
     deadline = time.monotonic() + LIMITS["seconds"]
-    model.begin(BRIEFING, review.tools())
+    briefing = BRIEFING
+    if setup.quick_finish:
+        briefing += ("\nImprove quick finish. Find the earliest round when a decisive advantage was clear "
+                     "from your own view. Save concrete triggers, a short reliable closing plan and warning "
+                     "signs for returning to full analysis in strategy.md. Consider testing a simple reusable "
+                     "order script. In live play end_turn(quick_finish=true) requests a faster next turn. "
+                     "Favor less thinking over a perfect finish once the win is secure.\n")
+    model.begin(briefing, review.tools())
     model.turn(review.report + "\n" + remaining(summary, deadline))
     for index in range(1, LIMITS["replies"] + 1):
         if time.monotonic() >= deadline:

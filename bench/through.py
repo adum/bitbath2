@@ -90,6 +90,7 @@ class Through:
 
     provider = name = None      # the program, as in PROGRAMS
     own = frozenset()           # tools of the program's own that the model may have, since they reach nothing
+    quick = False               # request low effort for this agent turn only
     windows = None              # the plan's limits, by the program's names for them, where the seat tells more
     permanent = ()              # words for the trouble that only the account's owner can end
 
@@ -159,7 +160,7 @@ class Through:
         self.prompt, self.answered, self.cut = report, False, False
 
     def start(self, tokens):
-        self.say({"do": "turn", "prompt": self.prompt, "tokens": tokens})
+        self.say({"do": "turn", "prompt": self.prompt, "tokens": tokens, **({"quick": True} if self.quick else {})})
         self.running, self.total, self.others = True, Usage(), 0
         self.sessions += 1
 

@@ -9,6 +9,7 @@ import json
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -89,6 +90,39 @@ class Workspace(unittest.TestCase):
         self.assertIn(f"read_file with offset {len(notes)}", report)
         self.assertNotIn("Next page", report)
         self.assertEqual(hand.tool("read_file", {"name": "strategy.md", "offset": len(notes)}), "Next page")
+
+    def test_agent_can_choose_a_single_quick_turn_and_return_to_normal(self):
+        ref = Referee(INIT, TURN_1).then(TURN_1.replace("TURN 1", "TURN 2")).then(
+            TURN_1.replace("TURN 1", "TURN 3")).then("GAMEOVER 1 army")
+        model = mock.Mock(spec=["begin", "turn", "ask", "tell", "quick"])
+        modes = []
+
+        def respond(tokens):
+            modes.append(model.quick)
+            return Reply([Call("end", "end_turn", {"notes": "Assault", "quick_finish": len(modes) == 1})])
+
+        model.ask.side_effect = respond
+        player = Player(dict(self.settings, quick_finish=True, quick_effort="low"), ref.read, ref.write, model)
+        player.play()
+        self.assertIsNone(player.stopped)
+        self.assertEqual(modes, [False, True, False])
+        end = next(t for t in model.begin.call_args.args[1] if t["name"] == "end_turn")
+        self.assertIn("quick_finish", end["parameters"]["required"])
+        turns = list(map(json.loads, (self.game / "turns.jsonl").read_bytes().splitlines()))
+        self.assertEqual([t["quick_finish"] for t in turns], modes)
+        self.assertIn("QUICK FINISH", turns[1]["report"])
+        self.assertIn("Assault", turns[1]["report"])
+        self.assertNotIn("QUICK FINISH", turns[2]["report"])
+
+    def test_quick_finish_is_optional_and_losing_a_city_cancels_it(self):
+        hand, _ = self.hand()
+        self.assertNotIn("quick_finish", json.dumps(hand.tools(2000)))
+        self.settings["quick_finish"] = True
+        hand, ref = self.hand()
+        hand.finish_next({"quick_finish": True})
+        ref.lines.extend(TURN_1.replace("CITY 0 1", "CITY 0 2").splitlines())
+        hand.begin_turn(ref.read())
+        self.assertFalse(hand.quick)
 
     def test_program_pauses_when_the_board_changes(self):
         hand, ref = self.hand(TURN_7)
@@ -203,6 +237,11 @@ class Schedule(Commands):
         self.command("create", "other")
         with self.assertRaisesRegex(BenchmarkError, "max-cost"):
             self.command("play", "other", "--rated")
+        for value in ("nan", "inf", "-1", "0"):
+            with self.assertRaisesRegex(BenchmarkError, "hours"):
+                self.command("play", "other", "--rated", "--hours", value)
+        with self.assertRaisesRegex(BenchmarkError, "hours"):
+            self.command("play", "other", "--hours", "1")
 
     def crossing_limit(self, *options):
         self.command("create", "star", "--account")
@@ -391,7 +430,8 @@ class Reflection(Commands):
             raw = replay_of(("trident", "agent-star"), 2, stderr=("private output", "trace"))
             (directory / "replay.bbr").write_bytes(raw)
             (directory / "summary.json").write_text('{"round":300}')
-            (directory / "turns.jsonl").write_text('{"round":1,"notes":"Watch the coast."}')
+            (directory / "turns.jsonl").write_text(json.dumps(
+                dict(round=1, notes="Watch the coast.", quick_finish=True, replies=2, seconds=9)))
 
         self.model.ask.side_effect = [
             Reply([Call("q", "replay", {"round": 1}), Call("o", "orders", {}), self.test]), Reply([self.finish])]
@@ -399,6 +439,8 @@ class Reflection(Commands):
             output = self.command("play", "star", "--against", "trident", "--side", "2", "--rounds", "300")
         self.assertIn("Reflection complete", output)
         self.assertIn("Shortened trial", self.model.turn.call_args.args[0])
+        self.assertIn("Quick finish rounds: [1]", self.model.turn.call_args.args[0])
+        self.assertEqual(json.loads(self.run.call_args.args[2]["_pace.json"])["1"]["seconds"], 9)
         self.assertIn(f"read_file with offset {agent.STRATEGY_CHARS}", self.model.turn.call_args.args[0])
         self.assertEqual(self.replay.call_args_list[0].args[2:], ("--views", "2"))
         results = dict(self.model.tell.call_args.args[0])
@@ -438,6 +480,26 @@ class Reflection(Commands):
         self.assertIsNone(state["sites"][1]["wheat"])
         self.assertNotIn("a command", (game / "reflection/replay.bbr").read_text())
         self.assertNotIn("scouts", (self.root / "web/islets-agent-standings.js").read_text())
+
+    def test_deadline_during_play_still_finishes_rates_and_reviews_once(self):
+        self.create()
+        clock = mock.Mock(wraps=time)
+        clock.monotonic.return_value = 10
+        self.model.ask.side_effect = [Reply([self.notes, self.finish])]
+
+        def cross_deadline(game, stop):
+            self.assertTrue(play.read_json(game.directory / "settings.json")["quick_finish"])
+            clock.monotonic.return_value += 3601
+            return self.runner(game, stop)
+
+        with mock.patch.object(combo, "time", clock), mock.patch.object(rated, "time", clock), \
+                mock.patch.object(rated, "run", cross_deadline):
+            output = self.command(*self.args, "--max-cost", "10", "--hours", "1", "--quick-finish")
+        self.assertIn("--hours window has ended", output)
+        self.assertEqual(len(rated.counted("islets-9-agent")), 1)
+        self.model.begin.assert_called_once()
+        self.assertIn("Improve quick finish", self.model.begin.call_args.args[0])
+        self.assertIn("strategy.md", play.read_json(self.saved))
 
     def test_model_failure_and_manual_retry_leave_game_immutable(self):
         self.create()

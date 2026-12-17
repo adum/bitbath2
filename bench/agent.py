@@ -23,6 +23,18 @@ FILE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}")
 MAX_FILES, MAX_CHARS, MAX_OUTPUT = 100, 1_000_000, 32768
 STRATEGY_CHARS = 8000
 
+FINISHING = """\
+== Quick finish ==
+When the advantage is overwhelming, finish efficiently. A reliable win is worth more than finding the
+perfect finish. Use only what you actually know. A safe home port, control of the sea, and a clear route
+to capture the enemy's last city can justify switching. Fog alone is no evidence of a lead.
+Once sure, stop deep planning now. Use simple batched orders. Secure home, feed the attackers, escort the
+landing, clear defenders and capture. Prefer useful moves over waiting. Skip replay searches, long notes,
+new code and speculative optimization. Aim for 1-3 short replies per turn. Set quick_finish=true in
+end_turn whenever the next turn should use this approach. Leave the next assault orders in your notes.
+Reassess every turn and set it false for normal play if the enemy could still turn the game around.
+"""
+
 
 def player_id(name):
     return "agent-" + name
@@ -201,11 +213,35 @@ order strings to execute with play=true. Inspect each result and adapt.
         self.opponent = settings["opponent"]
         self.container = settings.get("code_container")
         self.seconds = settings["limits"]["seconds"]
+        self.allow_quick = settings.get("quick_finish", False)
+        self.quick = False
+        self.quick_cities = None
+        if self.allow_quick:
+            self.memory += FINISHING
+
+    def begin_turn(self, first):
+        super().begin_turn(first)
+        # The player must renew the decision. Losing a city cancels it immediately.
+        self.quick = self.quick_cities is not None and self.quick_cities <= self.owned_cities()
+        self.quick_cities = None
+
+    def owned_cities(self):
+        return {city.id for city in self.state.cities if city.owner == self.player}
+
+    def finish_next(self, arguments):
+        if self.allow_quick and arguments.get("quick_finish") is True:
+            self.quick_cities = self.owned_cities()
 
     def tools(self, notes):
         text = {"type": "string"}
         index = {"type": "integer", "minimum": 0}
-        return super().tools(notes) + self.file_tools() + [
+        orders = super().tools(notes)
+        if self.allow_quick:
+            end = next(t["parameters"] for t in orders if t["name"] == "end_turn")
+            end["properties"]["quick_finish"] = {
+                "type": "boolean", "description": "Use quick finish next turn if the lead is overwhelming and safe."}
+            end["required"].append("quick_finish")
+        return orders + self.file_tools() + [
             tool("run", "Run a shell command in the offline kit for up to 60 seconds. With play=false return stdout. "
                  "With play=true execute a JSON list of order strings on stdout until a refusal, partial move or "
                  "new sighting. Wait for the result before issuing further orders or ending the turn.",
@@ -219,6 +255,10 @@ order strings to execute with play=true. Inspect each result and adapt.
 
     def report(self, *args, **kwargs):
         report = super().report(*args, **kwargs)
+        if self.quick:
+            return ("QUICK FINISH. Check for danger, then batch the simple winning moves. "
+                    "Aim for 1-3 short replies. Return to normal play if the advantage is in doubt.\n"
+                    + report + "\nSaved files: " + ", ".join(sorted(self.files)))
         if self.state.round == 1:
             recent = self.history(self.opponent, 0, 3)
             if recent:

@@ -681,8 +681,16 @@ def stages(args, setup, against, player, seeds):
     # On the account: how much of the plan may be used before no more games begin, whether the games going are
     # stopped there, why no more are to begin, and how much was used as the run began and as its last game ended.
     plan, halts, enough, heard = args.max_plan if on_account else None, args.at_max_plan == "stop", None, {}
+    deadline = getattr(args, "start_before", None)
+
+    def expired():
+        return deadline is not None and time.monotonic() >= deadline
+
     try:
         while True:
+            if expired():
+                print("The --hours window has ended. No more games will start.")
+                break
             number, due, through = schedule(track, played(season, player), seeds, args.against)
             if not due:
                 print(f"{player} has no more games to play: {through}.")
@@ -746,6 +754,9 @@ def stages(args, setup, against, player, seeds):
                         raise Enough(full)
                     if bot not in setup.track["references"]:
                         other = Entrant(setup.track, bot).open()
+                    # The account check and opponent build can take minutes.
+                    if expired():
+                        raise Enough("the --hours window has ended")
                     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
                     return games.begin(setup, bot, seed, side, max_cost=most, name=player,
                                        play_id=f"{stamp}-{player}-vs-{bot}-p{side}-s{seed}",
@@ -769,6 +780,8 @@ def stages(args, setup, against, player, seeds):
                 review = reflect(args, setup, next(iter(done.values())), before, heard.get("last"))
                 before += review.get("cost", {}).get("dollars", 0)
                 hear(heard, [review])
+            if stopped and not done and expired():
+                break
             if stopped and not on_account:
                 raise BenchmarkError(f"{stopped}, after ${before:.2f}. The games that were going don't count: run "
                                      "this again with a higher --max-cost to play them")

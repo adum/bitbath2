@@ -208,6 +208,7 @@ class Setup:
     opponents: dict     # each bot the command plays, with the command that runs it or its Entrant
     key: str
     agent: str = None
+    quick_finish: bool = False
 
 
 @dataclasses.dataclass
@@ -287,7 +288,8 @@ def ready(args, opponents, limits=None):
             except ModelError as e:
                 raise BenchmarkError(f"{args.model} can't be played: {e}") from None
             print(f"{args.model} answers: the check used {used.input:,} tokens in and {used.output:,} out.")
-    return Setup(track, args.model, provider, effort, limits, prices, binary, others, key, getattr(args, "agent", None))
+    return Setup(track, args.model, provider, effort, limits, prices, binary, others, key, getattr(args, "agent", None),
+                 getattr(args, "quick_finish", False))
 
 
 def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, play_id=None, rated=None, room=None,
@@ -337,6 +339,10 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
         if setup.agent:
             from .sandbox import Docker
             settings.update(agent=setup.agent, opponent=against)
+            if setup.quick_finish and setup.provider != "scripted":
+                settings["quick_finish"] = record["quick_finish"] = True
+                if setup.provider == "codex" and "low" in room.about.get("efforts", ()):
+                    settings["quick_effort"] = record["quick_effort"] = "low"
             season = rated["season"].removesuffix("-agent") if rated else uploads.current_season()
             record.update(agent=setup.agent, workspace_before=agent.prepare(PLAYS, directory, setup.agent, season))
             if setup.provider != "scripted":

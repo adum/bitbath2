@@ -46,9 +46,19 @@ To interrupt a game at the next usage check, add `--stop-at-max-plan` (equivalen
 
 The agent's rating starts at 1,000 Elo with a deviation of 350. It updates against each opponent's arena rating in game order. As for human accounts, a deviation below 80 resets to 80 around the latest mean so later results can reflect learning. The site shows a 90% interval and marks a deviation above 150 as provisional. The arena and by-hand results stay separate.
 
+## Timed runs and quick finishes
+
+```bash
+python benchmark.py combo play astra --rated --against trident --maps 20 --hours 10 --max-plan 50 --quick-finish
+```
+
+`--hours` limits when a rated run can start another game. Setup, play and reflection all use that time. A game in progress at the deadline and its postgame review can finish. The normal schedule, usage and cost limits still apply. Each completed pairing is skipped on the next run.
+
+`--quick-finish` invites the agent to choose a simpler plan once it judges its lead decisive from its own observations. It can request one faster turn with `quick_finish=true` in `end_turn`. The next report emphasizes immediate orders and omits the strategy preview. The model aims for one to three short replies. On Codex, when the model offers low effort, the runner also requests that effort for the turn. The agent keeps its regular tools and can respond to surprises. It must renew the choice each turn, and losing a city cancels it. The decision is recorded in `turns.jsonl`. The review runs at the profile's usual effort and asks the agent to improve its closing strategy.
+
 ## What the agent can use
 
-The agent sees the normal player messages through fog of war. Its model gets the same movement, combat and order tools as a [by-hand player](bench/hand.py). The first turn includes up to three previous results involving this opponent. Each turn and review includes the first 8,000 characters of `strategy.md` with instructions for reading any remaining text. Each new turn also includes the agent's last orders, notes and file list.
+The agent sees the normal player messages through fog of war. Its model gets the same movement, combat and order tools as a [by-hand player](bench/hand.py). The first turn includes up to three previous results involving this opponent. Each normal turn and review includes the first 8,000 characters of `strategy.md` with instructions for reading any remaining text. Each new turn also includes the agent's last orders, notes and file list.
 
 - `write_file` and `read_file` manage up to 100 named files with a million characters in total. Save reusable programs and notes here. An empty write deletes a file.
 - `run` uses an isolated Linux container for this game, without network, credentials, host directories or the opponent's workspace. Each command starts in a fresh directory with those files and `state.json`, the player's current position. The Islets starter kit lives under `/workspace`. A command has up to 60 seconds and 32 KiB of output. With `play=false`, stdout returns to the model. With `play=true`, a JSON list of orders such as `["move 2 to 3,5", "build 0 I"]` goes through the regular order tools. A new sighting, partial move or refusal pauses the batch for the agent. Orders already played stand.
