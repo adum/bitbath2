@@ -2,7 +2,7 @@
 const ISLETS_AGENT_STANDINGS = {
   "season": "islets-3-agent",
   "against": "islets-3",
-  "date": null,
+  "date": "2026-12-17",
   "limits": {
     "replies": 30,
     "tokens": 96000,
@@ -28,6 +28,34 @@ const ISLETS_AGENT_STANDINGS = {
       "bitbath-mcts-v1"
     ]
   ],
-  "rows": []
+  "rows": [
+    {
+      "player": "agent-astra",
+      "model": "gpt-6.3-astra",
+      "effort": "xhigh",
+      "provider": "codex",
+      "codex": [
+        "0.177.4"
+      ],
+      "agent": "astra",
+      "rating": 1503,
+      "deviation": 280,
+      "interval": [
+        1030,
+        1945
+      ],
+      "provisional": true,
+      "wins": 1,
+      "draws": 0,
+      "losses": 0,
+      "stage": 1,
+      "bots": [],
+      "turns": 18,
+      "short": 0,
+      "tokens": 3372,
+      "seconds": 99.6,
+      "dollars": null
+    }
+  ]
 };
 if (typeof module !== "undefined") module.exports = ISLETS_AGENT_STANDINGS;
