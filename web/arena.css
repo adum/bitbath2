@@ -16,6 +16,7 @@ body { margin: 0; }
     --muted: #656d76;
     --border: #d8d6cf;
     --accent: #2f6fde;
+    --selection: #ff840e;
     --partial-reach: #096c70;
     --highlight: #fff3c4;
     --p1: #d64541;
@@ -396,15 +397,16 @@ body { margin: 0; }
   #unit-ring-layer { position: absolute; inset: 0; overflow: clip; pointer-events: none; }
   #unit-ring-layer > div {
     position: absolute; translate: -50% -50%; aspect-ratio: 1;
-    border: solid var(--text); border-radius: 50%;
-    box-shadow: 0 0 0 1px var(--panel);
+    filter: drop-shadow(0 0 1px #743000) drop-shadow(0 0 2px #ff840e80);
   }
-  #unit-ring-layer > .naval { border-radius: 24%; }
+  #unit-ring-layer > div::before {
+    content: ""; position: absolute; inset: 0; border-radius: 50%;
+    border: var(--band) solid var(--selection);
+    mask: repeating-conic-gradient(transparent 0deg, #000 1deg 48deg, transparent 49deg 60deg);
+  }
   @media (prefers-reduced-motion: no-preference) {
-    #unit-ring-layer > div { animation: unit-pulse 2.6s ease-in-out infinite; }
-    @keyframes unit-pulse {
-      50% { scale: 1.12; opacity: .58; }
-    }
+    #unit-ring-layer > div::before { animation: unit-spin 8s linear infinite; }
+    @keyframes unit-spin { to { transform: rotate(1turn); } }
   }
   #selection-box {
     position: absolute; pointer-events: none; border: 1.5px solid var(--accent);
@@ -455,7 +457,7 @@ body { margin: 0; }
   .sel-hint.sel-warn { color: var(--p1); }
   .range-key { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; font-size: 12px; color: var(--muted); }
   .range-key span { display: inline-flex; align-items: center; gap: 5px; color: var(--text); }
-  .range-key span::before { content: ""; width: 22px; border-top: 2px solid currentColor; }
+  .range-key span::before { content: ""; width: 22px; border-top: 2px solid var(--selection); }
   .range-key .partial::before { border-top: 2px dashed var(--partial-reach); }
   .sel-metrics { margin: 10px 0 6px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
   .sel-metrics b { display: block; font-size: 17px; }

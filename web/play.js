@@ -213,8 +213,9 @@
    */
   const HUNGRY_TURNS = 4;
 
-  /** How long the light on where a picked unit can go takes to open out from it, in ms. */
-  const SPOT_MS = 200;
+  /** The brief lift and highlight on selection. CSS turns the rings after the board settles. */
+  const SELECT_MS = 210;
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
   /* global BitbathAutopilot, BitbathRoutes */
   /** The autopilot, which can play the human's side (autopilot.js). */
@@ -329,8 +330,14 @@
        * @type {Map<number, Set<number>>} */ this.inRange = new Map();
       /** The enemy units the picked unit can attack. @type {any[]} */ this.targets = [];
       /** The enemy units it can attack this turn after a move, each with the hex to attack from. @type {{t: any, from: number[]}[]} */ this.chase = [];
-      /** The light on where the picked unit can go: which unit and hex it is for, and when it began to open. See drawReach(). */ this.spot = { key: "", t0: 0 };
-      /** Whether the frames of that light opening are running. */ this.spotting = false;
+      /** Selected tokens on the board. Passengers share their transport's ring. @type {Set<number>} */
+      this.ringIds = new Set();
+      this.selectionKey = "";
+      this.selectionStart = 0;
+      this.animatingSelection = false;
+      this.lift = 0;
+      /** Cached while the selection and view stay put. @type {ReturnType<Game["buildReachPaths"]> | null} */
+      this.reachPaths = null;
       /** @type {Set<number>} */ this.zoc = new Set();
       /** The ids of the human's units with something left to do. @type {number[]} */ this.ready = [];
       /** Why the last order didn't do what was asked, if it didn't. */ this.problem = "";
@@ -2155,6 +2162,7 @@
         // Keep the paths for orders separate from the ranges for the map.
         this.reach = new Map();
         this.inRange = new Map();
+        this.reachPaths = null;
         this.targets = [];
         this.chase = [];
         const include = (/** @type {number} */ i, /** @type {number} */ id) => {
@@ -2184,11 +2192,11 @@
             if (plan.when === "move" && plan.from) this.chase.push({ t, from: plan.from });
           }
         }
-        // The light opens afresh for another unit, and from where this one has moved to.
-        const key = unit && this.reach.size ? unit.id + "@" + unit.hex : "";
-        if (key !== this.spot.key) {
-          this.spot = { key, t0: performance.now() };
-          if (key) this.openSpot();
+        const key = unit ? ids.join(",") + "@" + unit.hex : "";
+        if (key !== this.selectionKey) {
+          this.selectionKey = key;
+          this.selectionStart = performance.now();
+          if (key && !reducedMotion.matches) this.animateSelection();
         }
         this.ready = mine ? kit.view.myUnits().filter((/** @type {any} */ u) => !this.routes.has(u.id) && !this.onTask(u.id) && this.canDo(u)).map((/** @type {any} */ u) => u.id).sort((/** @type {number} */ a, /** @type {number} */ b) => a - b) : [];
       }
@@ -2397,138 +2405,167 @@
       card.style.top = /** @type {any} */ (best).y + "px";
     }
 
-    /** Keeps the board redrawn while the light on where the picked unit can go opens. */
-    openSpot() {
-      if (this.spotting) return;
-      this.spotting = true;
+    /** Only the entrance needs canvas frames. A new pick restarts the same animation. */
+    animateSelection() {
+      if (this.animatingSelection) return;
+      this.animatingSelection = true;
       const frame = (/** @type {number} */ now) => {
-        this.spotting = !!this.spot.key && now - this.spot.t0 < SPOT_MS;
+        if (this.closed) return;
+        this.animatingSelection = !!this.selectionKey && !reducedMotion.matches && now - this.selectionStart < SELECT_MS;
         V.draw();
-        if (this.spotting) requestAnimationFrame(frame);
+        if (this.animatingSelection) requestAnimationFrame(frame);
       };
       requestAnimationFrame(frame);
     }
 
-    /**
-     * A solid outline encloses the hexes all selected units can reach.
-     * Dashed outlines separate areas reachable by fewer units.
-     * The enemies it can attack keep their light too. Light and line open
-     * out from the unit over `SPOT_MS` when it is picked, and again from
-     * where it has moved to.
-     * @param {CanvasRenderingContext2D} ctx @param {any} unit
-     */
-    drawReach(ctx, unit) {
-      const s = v.geo.size;
+    /** Build the movement borders and shading once, in board coordinates. */
+    buildReachPaths() {
+      const { size: s, w, h } = v.geo;
       const world = this.world;
-      const total = this.sel?.group?.length || 1;
-      /** The hexes left in the light. */
+      const total = this.selectedIds().length;
+      const dim = new Path2D(), partial = new Path2D();
+      const all = new Path2D(), some = new Path2D();
       const lit = new Set(this.inRange.keys());
       for (const t of this.targets) lit.add(world.index(t.hex));
       for (const p of this.chase) lit.add(world.index(p.t.hex));
-      const [ux, uy] = V.center(unit.hex[0], unit.hex[1]);
-      const corner = (/** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ c, /** @type {number} */ k) => {
-        const a = (Math.PI / 180) * (60 * c - 30);
-        return [x + k * Math.cos(a), y + k * Math.sin(a)];
+
+      const corner = (/** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ c, k = s) => {
+        const angle = Math.PI / 180 * (60 * c - 30);
+        return [x + k * Math.cos(angle), y + k * Math.sin(angle)];
       };
-      /** Adds a hex to the path being made, unless it is off the canvas. */
-      const add = (/** @type {number} */ i, /** @type {number} */ k) => {
-        const [x, y] = V.center(...world.hex(i));
-        if (x < -s || y < -s || x > v.geo.w + s || y > v.geo.h + s) return;
+      // Keep targets lit, leave fog alone and overlap the shaded hexes slightly to avoid seams.
+      for (let i = 0; i < world.width * world.height; i++) {
+        const count = this.inRange.get(i)?.size || 0;
+        if (count === total || (!count && lit.has(i))) continue;
+        const hex = world.hex(i);
+        const [x, y] = V.center(...hex);
+        if (x < -s || y < -s || x > w + s || y > h + s || !V.visibleTo(...hex, this.human)) continue;
+        const path = count ? partial : dim;
         for (let c = 0; c < 6; c++) {
-          const [px, py] = corner(x, y, c, k);
-          if (c) ctx.lineTo(px, py);
-          else ctx.moveTo(px, py);
+          const [px, py] = corner(x, y, c, s * 1.01);
+          if (c) path.lineTo(px, py);
+          else path.moveTo(px, py);
         }
-        ctx.closePath();
-      };
-      // How far the light has opened, as a circle around the unit: none once it is fully open.
-      const t = (performance.now() - this.spot.t0) / SPOT_MS;
-      let open = -1;
-      if (t < 1) {
-        let far = 0;
-        for (const i of lit) {
-          const [x, y] = V.center(...world.hex(i));
-          far = Math.max(far, Math.hypot(x - ux, y - uy));
-        }
-        open = (far + s) * (1 - (1 - Math.max(0, t)) ** 3);
+        path.closePath();
       }
-      ctx.save();
-      // One path for all of them, each a little large: no seams, and nothing
-      // dimmed twice. Hexes out of sight are dim as it is, and are left alone.
-      ctx.fillStyle = v.dark ? "rgba(0,0,0,.3)" : "rgba(20,20,30,.17)";
-      const seen = (/** @type {number} */ i) => V.visibleTo(...world.hex(i), this.human);
-      ctx.beginPath();
-      for (let i = 0; i < world.width * world.height; i++) if (!lit.has(i) && seen(i)) add(i, s * 1.01);
-      ctx.fill();
-      if (open >= 0) {
-        // What the light hasn't got to yet is dim too.
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(0, 0, v.geo.w, v.geo.h);
-        ctx.arc(ux, uy, open, 0, 2 * Math.PI);
-        ctx.clip("evenodd");
-        ctx.beginPath();
-        for (const i of lit) if (seen(i)) add(i, s);
-        ctx.fill();
-        ctx.restore();
-        // And the line is drawn only as far as the light.
-        ctx.beginPath();
-        ctx.arc(ux, uy, open, 0, 2 * Math.PI);
-        ctx.clip();
-      }
-      if (total > 1) {
-        // Partly dim the ground between the solid and dashed outlines.
-        ctx.save();
-        ctx.globalAlpha = 0.42;
-        ctx.beginPath();
-        for (const [i, units] of this.inRange) if (units.size < total && seen(i)) add(i, s * 1.01);
-        ctx.fill();
-        ctx.restore();
-      }
-      // Draw shared edges just once, from the side more units can reach.
-      // Units with identical ranges naturally share a single outline.
-      const all = new Path2D(), some = new Path2D();
+
+      // Keep the shared perimeter as directed edges (hex index, direction).
+      // Each partial boundary belongs to the side more units can reach.
+      const edges = new Set();
       for (const [i, units] of this.inRange) {
-        const h = world.hex(i);
-        const [x, y] = V.center(h[0], h[1]);
-        const path = units.size === total ? all : some;
+        const hex = world.hex(i);
+        const [x, y] = V.center(...hex);
         for (let d = 0; d < 6; d++) {
-          if ((this.inRange.get(world.index(Kit.step(h, d)))?.size || 0) >= units.size) continue;
-          // Direction d of Kit.DIRS runs counterclockwise from east, and the corners clockwise from the upper right.
-          const [ax, ay] = corner(x, y, (6 - d) % 6, s);
-          const [bx, by] = corner(x, y, (7 - d) % 6, s);
-          path.moveTo(ax, ay);
-          path.lineTo(bx, by);
+          const neighbor = world.index(Kit.step(hex, d));
+          if ((this.inRange.get(neighbor)?.size || 0) >= units.size) continue;
+          if (units.size === total) {
+            edges.add(6 * i + d);
+          } else {
+            const [ax, ay] = corner(x, y, (6 - d) % 6);
+            const [bx, by] = corner(x, y, (7 - d) % 6);
+            some.moveTo(ax, ay);
+            some.lineTo(bx, by);
+          }
         }
       }
+      // Walk each loop clockwise around the reachable ground, including islands
+      // and holes. At an inward turn the next edge belongs to the adjacent hex.
+      for (let edge of edges) {
+        const loop = [];
+        while (edges.delete(edge)) {
+          const i = Math.floor(edge / 6), d = edge % 6;
+          const hex = world.hex(i);
+          const [x, y] = V.center(...hex);
+          loop.push(corner(x, y, (6 - d) % 6));
+          const next = (d + 5) % 6;
+          const j = world.index(Kit.step(hex, next));
+          edge = this.inRange.get(j)?.size === total ? 6 * j + (d + 1) % 6 : 6 * i + next;
+        }
+        // Round just the first and last fifth of each side.
+        for (let j = 0; j < loop.length; j++) {
+          const [x, y] = loop[j];
+          const [ax, ay] = loop[(j + loop.length - 1) % loop.length];
+          const [bx, by] = loop[(j + 1) % loop.length];
+          const px = x + (ax - x) * .2, py = y + (ay - y) * .2;
+          if (j) all.lineTo(px, py);
+          else all.moveTo(px, py);
+          all.quadraticCurveTo(x, y, x + (bx - x) * .2, y + (by - y) * .2);
+        }
+        all.closePath();
+      }
+      const outside = new Path2D(all);
+      outside.rect(0, 0, w, h);
+      return { geo: v.geo, dim, partial, all, some, outside };
+    }
+
+    /** @param {CanvasRenderingContext2D} ctx @param {number} t */
+    drawReach(ctx, t) {
+      if (!this.reachPaths || this.reachPaths.geo !== v.geo) this.reachPaths = this.buildReachPaths();
+      const { dim, partial, all, some, outside } = this.reachPaths;
+      const s = v.geo.size;
+      const amber = V.cssVar("--selection");
+      const flash = Math.sin(Math.PI * Math.sqrt(t)) * (1 - t);
+      const show = .32 + .68 * Math.min(1, t * 4.5);
+      ctx.save();
       ctx.lineCap = ctx.lineJoin = "round";
-      // A contrasting halo keeps both lines visible on any terrain.
-      const outline = (/** @type {Path2D} */ path, /** @type {string} */ color, /** @type {number} */ width) => {
-        ctx.strokeStyle = v.dark ? "rgba(0,0,0,.7)" : "rgba(255,255,255,.9)";
-        ctx.lineWidth = 2 * width;
-        ctx.stroke(path);
-        ctx.strokeStyle = color;
-        ctx.lineWidth = width;
-        ctx.stroke(path);
-      };
-      if (total > 1) {
+      ctx.fillStyle = v.dark ? "rgba(0,0,0,.22)" : "rgba(49,32,16,.08)";
+      ctx.globalAlpha = show;
+      ctx.fill(dim);
+      if (this.sel?.group) {
+        ctx.globalAlpha = show * .42;
+        ctx.fill(partial);
+        ctx.globalAlpha = show;
         // Fit whole dashes to each hex edge, even when zoomed out.
         const step = s / (s < 15 ? 1 : s < 26 ? 2 : 3);
         ctx.setLineDash([step / 2, step / 2]);
         ctx.lineDashOffset = -step / 4;
-        outline(some, V.cssVar("--partial-reach"), Math.max(1.75, s * 0.08));
+        ctx.lineWidth = Math.max(1.75, s * .08) * 2;
+        ctx.strokeStyle = v.dark ? "rgba(0,0,0,.7)" : "rgba(255,255,255,.9)";
+        ctx.stroke(some);
+        ctx.strokeStyle = V.cssVar("--partial-reach");
+        ctx.lineWidth /= 2;
+        ctx.stroke(some);
         ctx.setLineDash([]);
       }
-      outline(all, V.cssVar("--text"), Math.max(1.75, s * 0.1));
+      // Confine the soft highlight to the outside so terrain stays clear.
+      ctx.save();
+      ctx.clip(outside, "evenodd");
+      ctx.strokeStyle = amber;
+      for (let j = 1; j <= 7; j++) {
+        ctx.globalAlpha = show * (8 - j) * (.028 + .03 * flash);
+        ctx.lineWidth = s * (.92 + .43 * flash) * j / 7;
+        ctx.stroke(all);
+      }
+      ctx.restore();
+      const width = Math.max(1.9, s * (.075 + .019 * flash));
+      ctx.strokeStyle = "rgba(115,44,5,.62)";
+      ctx.lineWidth = width + 1.6;
+      ctx.stroke(all);
+      ctx.strokeStyle = amber;
+      ctx.lineWidth = width;
+      ctx.stroke(all);
+      if (flash) {
+        ctx.globalAlpha = show * flash;
+        ctx.strokeStyle = "#ffdf8a";
+        ctx.lineWidth = width * .5;
+        ctx.stroke(all);
+      }
       ctx.restore();
     }
 
     /** Under the units: where the picked unit can go, and the way to the hex under the pointer. @param {CanvasRenderingContext2D} ctx */
     drawUnder(ctx) {
+      this.ringIds.clear();
+      if (!this.over) for (const id of this.selectedIds()) {
+        const u = this.kit.view.units.get(id);
+        if (u) this.ringIds.add(u.carrier || id);
+      }
+      const t = reducedMotion.matches ? 1 : Math.min(1, (performance.now() - this.selectionStart) / SELECT_MS);
+      this.lift = t === 1 ? 1 : 1 - Math.exp(-6 * t) * Math.cos(8 * t);
       const unit = this.unit();
       if (this.over || !this.myTurn() || !this.kit) return;
       const s = v.geo.size;
-      if (unit && this.reach.size) this.drawReach(ctx, unit);
+      if (unit && this.reach.size) this.drawReach(ctx, t);
       const hover = unit && !this.picking && !this.marking ? v.hover : null;
       const direct = hover && !this.sel?.group && this.reach.has(this.world.index(hover));
       const preview = hover && !direct && !this.kit.view.enemyAt(hover) ? this.moveOptions(hover).moves : [];
@@ -2704,17 +2741,23 @@
       this.drawSupply(ctx);
       this.drawTasks(ctx);
       this.drawPlan(ctx);
-      // A unit aboard isn't drawn: the ring goes on its transport.
       const layer = $("unit-ring-layer");
-      const shown = new Set();
-      if (!this.over) for (const id of this.selectedIds()) {
-        const u = this.kit.view.units.get(id);
-        if (u) shown.add(u.carrier || id);
-      }
+      const shown = this.ringIds;
       while (layer.children.length > Math.max(1, shown.size)) layer.lastElementChild.remove();
       $("unit-ring").hidden = !shown.size;
       if (this.over || !this.sel) return;
       const s = v.geo.size;
+      // Cut out the health bars, including those of neighbors in a stack.
+      // The mask stays fixed while the segments turn underneath.
+      if (shown.size) {
+        let clip = "M0 0H" + v.geo.w + "V" + v.geo.h + "H0Z";
+        for (const [id, at] of v.unitPos) {
+          if (!shown.has(id) && at[2] >= s * .4) continue;
+          const [x, y, w, h] = V.healthRect(at);
+          clip += "M" + x + " " + y + "h" + w + "v" + h + "h-" + w + "Z";
+        }
+        layer.style.clipPath = 'path(evenodd, "' + clip + '")';
+      }
       ctx.save();
       let index = 0;
       for (const id of shown) {
@@ -2723,15 +2766,18 @@
         const at = v.unitPos.get(id);
         ring.hidden = !at;
         if (!at) continue;
-        // Size the ring to the token, which is smaller in a stack. Leave
-        // half a stroke of space between the token and the border.
+        // Tuck each stack ring close to its token. Leave more space around
+        // the corners of a ship and the cargo gauge on a wagon.
         const [x, y, radius] = at;
-        const width = Math.max(2, radius * 0.2);
-        ring.classList.toggle("naval", this.kit.unitType(this.kit.view.units.get(id)).naval);
+        const type = this.kit.unitType(this.kit.view.units.get(id));
+        const stack = radius < s * .4;
+        const width = Math.max(2, radius * (stack ? .19 : .24));
+        const fit = type.naval || type.carry ? 1.5 : stack ? 1.2 : 1.3;
+        const size = radius * (fit + (stack ? .19 : .34) * (1 - this.lift));
         ring.style.left = x + "px";
-        ring.style.top = y + "px";
-        ring.style.width = 2 * radius + 3 * width + "px";
-        ring.style.borderWidth = width + "px";
+        ring.style.top = y + radius * .12 * this.lift + "px";
+        ring.style.width = 2 * size + width + "px";
+        ring.style.setProperty("--band", width + "px");
       }
       if (!shown.size) {
         const [x, y] = V.center(this.sel.hex[0], this.sel.hex[1]);

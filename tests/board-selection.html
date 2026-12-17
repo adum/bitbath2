@@ -39,10 +39,23 @@ async function test() {
   function expect(id, where) {
     check(game.sel?.unit === id && !game.sel.group, where + " picked " + game.sel?.unit + " instead of " + id);
   }
+  const rings = () => [...doc.querySelectorAll("#unit-ring-layer > div:not([hidden])")];
+  const testCanvas = doc.createElement("canvas").getContext("2d");
+  function checkOutline() {
+    const total = game.selectedIds().length;
+    const { all } = game.reachPaths;
+    for (let i = 0; i < game.world.width * game.world.height; i++) {
+      const hex = game.world.hex(i);
+      const inside = testCanvas.isPointInPath(all, ...viewer.center(...hex), "evenodd");
+      check(inside === (game.inRange.get(i)?.size === total), "Solid outline disagrees with reach at " + hex);
+    }
+  }
   // In these openings the selected units share a start and fit at every
   // destination. Compare the shaded ranges with the actual route planner.
   function checkRanges(ids, levels) {
     game.selectGroup(ids);
+    checkOutline();
+    check(rings().length === ids.length, "Expected a ring on each selected piece");
     const start = game.world.index(game.unit().hex);
     check(game.inRange.get(start)?.size === ids.length, "Hole at the group's starting hex");
     const seen = new Set();
@@ -68,6 +81,21 @@ async function test() {
     click(token(id));
     expect(id, "Direct click");
   }
+  checkOutline();
+  const [ring] = rings();
+  const style = page.getComputedStyle(ring, "::before");
+  check(style.maskImage.includes("conic-gradient"), "Missing selection segments");
+  if (page.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    check(style.animationName === "none", "Reduced motion should stop rotation");
+  } else {
+    check(style.animationIterationCount === "infinite", "Selection should keep turning");
+    const nextFrame = () => new Promise(resolve => page.requestAnimationFrame(resolve));
+    await nextFrame();
+    const start = style.transform;
+    await nextFrame();
+    await nextFrame();
+    check(style.transform !== start, "Selection ring did not rotate");
+  }
   const [x, y] = token(scout);
   click([x + 2, y - 1]);
   expect(null, "Slight drift after the last unit");
@@ -77,6 +105,7 @@ async function test() {
   }
   click(offset(0.62, -0.52));
   expect(null, "Build badge");
+  check(!rings().length, "City selection retained a unit ring");
   check(doc.querySelector(".sel-build button"), "City builds didn't open");
   click(token(b), "touch");
   expect(b, "Tap on a garrisoned unit");
@@ -115,6 +144,11 @@ async function test() {
   };
   move(a);
   game.selectGroup([a, b]);
+  checkOutline();
+  // The one common hex should retain straight sides with just its tips rounded.
+  const [cx, cy] = viewer.center(...game.world.hex(stop));
+  const insideTip = fraction => testCanvas.isPointInPath(game.reachPaths.all, cx, cy + state.geo.size * fraction);
+  check(insideTip(.91) && !insideTip(.98), "Expected a small curve at the top and bottom of each hex");
   check(game.inRange.get(stop)?.size === 2, "Didn't count the unit already at the destination");
   check(game.inRange.get(game.world.index(city.hex))?.size === 1, "Spent infantry could still move");
   check(game.hoverLines(...game.world.hex(stop)).includes("1 already here."), "Incorrect rendezvous preview");
@@ -162,12 +196,15 @@ async function test() {
     const [x, y] = token(9);
     game.selectGroup(game.unitsInBox(x - 2, y - 2, x + 2, y + 2));
     check(game.selectedIds().length === 3, "Missing a passenger");
+    check(rings().length === 1, "Passengers should share the ship's ring");
+    checkOutline();
   }
   selectShip();
   check(game.inRange.get(game.world.index([8, 3]))?.size === 3, "Passengers should ride along at sea");
   game.send("M 9 55554");
   viewer.setPos(state.steps);
   game.selectGroup([3, 9]);
+  checkOutline();
   check(doc.querySelector(".range-key")?.textContent.includes("No shared destination"), "Disjoint ranges need a clear key");
   selectShip();
   check(game.kit.view.units.get(9).mp === 0, "Expected the ship to have spent its movement");

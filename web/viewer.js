@@ -626,6 +626,9 @@
   /** @param {CanvasRenderingContext2D} ctx @param {any[]} u @param {number} x @param {number} y @param {number} rad @param {boolean} [bar] whether to draw its health bar too */
   function drawUnit(ctx, u, x, y, rad, bar = true) {
     const [, owner, code, , , , mp, flags] = u;
+    // Keep picking, health and cargo attached to the raised token.
+    const lift = v.play?.ringIds.has(u[0]) ? rad * .12 * v.play.lift : 0;
+    y -= lift;
     v.unitPos.set(u[0], [x, y, rad]);
     // The units of the player whose turn it is darken as they are used up.
     // With no movement left the disc goes dark but its outline, letter and
@@ -647,7 +650,14 @@
     }
     ctx.globalAlpha = fill * opacity;
     ctx.fillStyle = playerColor(owner);
+    if (lift) {
+      ctx.save();
+      ctx.shadowColor = "rgba(57,24,6,.48)";
+      ctx.shadowOffsetY = v.geo.dpr * (lift + 1);
+      ctx.shadowBlur = v.geo.dpr * (1.4 + lift);
+    }
     ctx.fill();
+    if (lift) ctx.restore();
     ctx.globalAlpha = ink * opacity;
     ctx.lineWidth = Math.max(1, rad * 0.14);
     ctx.strokeStyle = v.dark ? "rgba(255,255,255,.7)" : "rgba(0,0,0,.55)";
@@ -815,21 +825,24 @@
     ctx.globalAlpha = 1;
   }
 
+  /** Shared with the selection overlay so rings pass behind health bars. @param {number[]} at */
+  function healthRect([x, y, rad]) {
+    return [x - rad * 0.9, y + rad * 0.95, rad * 1.8, Math.max(2, rad * 0.26)];
+  }
+
   /** The health bar under a unit, where the unit was last drawn. @param {CanvasRenderingContext2D} ctx @param {any[]} u */
   function drawHealth(ctx, u) {
     const at = v.unitPos.get(u[0]);
     if (!at) return;
-    const [x, y, rad] = at;
+    const [x, y, w, h] = healthRect(at);
     const type = v.info.units[u[2]];
-    const w = rad * 1.8;
-    const h = Math.max(2, rad * 0.26);
     const frac = Math.max(0, Math.min(1, u[5] / (type ? type.max_hp : 100)));
     // Dimmed with the rest of a unit whose turn is over.
     ctx.globalAlpha = (u[1] === v.state.player && u[7] & 1 ? 0.55 : 1) * opacity;
     ctx.fillStyle = "rgba(0,0,0,.55)";
-    ctx.fillRect(x - w / 2, y + rad * 0.95, w, h);
+    ctx.fillRect(x, y, w, h);
     ctx.fillStyle = frac > 0.6 ? "#3fb950" : frac > 0.3 ? "#e3b341" : "#f85149";
-    ctx.fillRect(x - w / 2, y + rad * 0.95, w * frac, h);
+    ctx.fillRect(x, y, w * frac, h);
     ctx.globalAlpha = 1;
   }
 
@@ -2877,6 +2890,6 @@
   /** @type {any} */ (window).bitbathViewer = {
     refreshHover: updateHover, redrawAll,
     open: openText, syncMode, syncGameMenu, state: v, setPos, $, el, engine, openLive, append, finishLive, animateTo, draw, drawPreview, updateSide, STEP_MS,
-    center, hexPath, polyline, arrow, centers, playerColor, cssVar, visibleTo, shown, capitalize,
+    center, hexPath, healthRect, polyline, arrow, centers, playerColor, cssVar, visibleTo, shown, capitalize,
   };
 })();
