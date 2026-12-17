@@ -38,22 +38,22 @@ const ISLETS_AGENT_STANDINGS = {
         "0.177.4"
       ],
       "agent": "astra",
-      "rating": 1503,
-      "deviation": 280,
+      "rating": 1723,
+      "deviation": 220,
       "interval": [
-        1030,
-        1945
+        1360,
+        2085
       ],
       "provisional": true,
-      "wins": 1,
+      "wins": 2,
       "draws": 0,
       "losses": 0,
       "stage": 1,
       "bots": [],
-      "turns": 18,
+      "turns": 35,
       "short": 0,
-      "tokens": 3372,
-      "seconds": 99.6,
+      "tokens": 4419,
+      "seconds": 139.5,
       "dollars": null
     }
   ]
