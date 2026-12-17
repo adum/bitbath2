@@ -2,7 +2,7 @@
 const ISLETS_HAND_STANDINGS = {
   "season": "islets-3-hand",
   "against": "islets-3",
-  "date": "2026-12-16",
+  "date": "2026-12-17",
   "limits": {
     "replies": 8,
     "tokens": 32000,
@@ -81,6 +81,35 @@ const ISLETS_HAND_STANDINGS = {
       "short": 36,
       "tokens": 17975,
       "seconds": 82.6,
+      "dollars": null
+    },
+    {
+      "player": "claude-opus-5-5-xhigh-cc-hand",
+      "model": "claude-opus-5-5",
+      "effort": "xhigh",
+      "provider": "claude-code",
+      "claude-code": [
+        "2.1.325"
+      ],
+      "rating": 1145,
+      "deviation": 282,
+      "interval": [
+        710,
+        1635
+      ],
+      "provisional": true,
+      "wins": 4,
+      "draws": 0,
+      "losses": 0,
+      "stage": 1,
+      "bots": [
+        "claude-opus-5-5",
+        "claude-opus-5-5-4h"
+      ],
+      "turns": 98,
+      "short": 0,
+      "tokens": 6336,
+      "seconds": 61.1,
       "dollars": null
     },
     {
