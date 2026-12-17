@@ -48,7 +48,7 @@ The agent's rating starts at 1,000 Elo with a deviation of 350. It updates again
 
 ## What the agent can use
 
-The agent sees the normal player messages through fog of war. Its model gets the same movement, combat and order tools as a [by-hand player](bench/hand.py). The first turn includes up to three previous results involving this opponent. Each new turn includes the agent's last orders, notes, file list and the first 4,000 characters of `strategy.md`.
+The agent sees the normal player messages through fog of war. Its model gets the same movement, combat and order tools as a [by-hand player](bench/hand.py). The first turn includes up to three previous results involving this opponent. Each turn and review includes the first 8,000 characters of `strategy.md` with instructions for reading any remaining text. Each new turn also includes the agent's last orders, notes and file list.
 
 - `write_file` and `read_file` manage up to 100 named files with a million characters in total. Save reusable programs and notes here. An empty write deletes a file.
 - `run` uses an isolated Linux container for this game, without network, credentials, host directories or the opponent's workspace. Each command starts in a fresh directory with those files and `state.json`, the player's current position. The Islets starter kit lives under `/workspace`. A command has up to 60 seconds and 32 KiB of output. With `play=false`, stdout returns to the model. With `play=true`, a JSON list of orders such as `["move 2 to 3,5", "build 0 I"]` goes through the regular order tools. A new sighting, partial move or refusal pauses the batch for the agent. Orders already played stand.

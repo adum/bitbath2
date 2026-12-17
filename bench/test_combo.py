@@ -79,6 +79,17 @@ class Workspace(unittest.TestCase):
         self.assertIn("Protect the port.", next_game.report())
         self.assertEqual(next_game.tool("read_file", {"name": "plan.py", "offset": 0}), files["plan.py"])
 
+    def test_long_strategies_show_how_to_read_the_rest(self):
+        hand, _ = self.hand()
+        notes = "a" * agent.STRATEGY_CHARS
+        hand.tool("write_file", {"name": "strategy.md", "content": notes})
+        self.assertTrue(hand.report().endswith(notes))
+        hand.tool("write_file", {"name": "strategy.md", "content": notes + "Next page"})
+        report = hand.report()
+        self.assertIn(f"read_file with offset {len(notes)}", report)
+        self.assertNotIn("Next page", report)
+        self.assertEqual(hand.tool("read_file", {"name": "strategy.md", "offset": len(notes)}), "Next page")
+
     def test_program_pauses_when_the_board_changes(self):
         hand, ref = self.hand(TURN_7)
         ref.answer("SEE 12 2 K 0 4 80 0 0 0 0 33", "PART -1 4 ambush")
@@ -374,6 +385,7 @@ class Reflection(Commands):
 
     def test_short_trial_reviews_own_notes_without_order_tools_or_private_commands(self):
         self.create()
+        self.saved.write_text(json.dumps({"strategy.md": "a" * agent.STRATEGY_CHARS + "more"}))
 
         def trial(command, directory, *args):
             raw = replay_of(("trident", "agent-star"), 2, stderr=("private output", "trace"))
@@ -387,6 +399,7 @@ class Reflection(Commands):
             output = self.command("play", "star", "--against", "trident", "--side", "2", "--rounds", "300")
         self.assertIn("Reflection complete", output)
         self.assertIn("Shortened trial", self.model.turn.call_args.args[0])
+        self.assertIn(f"read_file with offset {agent.STRATEGY_CHARS}", self.model.turn.call_args.args[0])
         self.assertEqual(self.replay.call_args_list[0].args[2:], ("--views", "2"))
         results = dict(self.model.tell.call_args.args[0])
         self.assertIn("Watch the coast.", results["q"])

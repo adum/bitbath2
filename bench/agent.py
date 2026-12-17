@@ -21,6 +21,7 @@ from .sandbox import ROOT
 LIMITS = {"replies": 30, "tokens": 96000, "seconds": 1800, "notes": 8000}
 FILE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}")
 MAX_FILES, MAX_CHARS, MAX_OUTPUT = 100, 1_000_000, 32768
+STRATEGY_CHARS = 8000
 
 
 def player_id(name):
@@ -120,6 +121,13 @@ class Workspace:
         self.workspace = directory / "workspace.json"
         self.files = json.loads(self.workspace.read_text(encoding="utf-8"))
 
+    def strategy(self):
+        text = self.files.get("strategy.md", "")
+        if len(text) <= STRATEGY_CHARS:
+            return text
+        return (text[:STRATEGY_CHARS] + f"\n[To read the rest of strategy.md ({len(text):,} characters total), "
+                f"use read_file with offset {STRATEGY_CHARS}.]")
+
     @staticmethod
     def file_tools():
         text = {"type": "string"}
@@ -217,7 +225,7 @@ order strings to execute with play=true. Inspect each result and adapt.
                 report += "\nPrevious games against this opponent (winner is 1, 2 or 0 for a draw): " + json.dumps(recent)
         return (report + f"\nOpponent: {self.opponent}. Completed games in history: {len(self.games)}."
                 + "\nSaved files: " + (", ".join(sorted(self.files)) or "(none)")
-                + "\nStrategy:\n" + self.files.get("strategy.md", "")[:4000])
+                + "\nStrategy:\n" + self.strategy())
 
     def history(self, bot, start, count):
         matches = ((i, g) for i, g in enumerate(self.games) if not bot or bot in (g["p1"], g["p2"]))
