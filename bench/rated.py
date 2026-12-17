@@ -1,4 +1,4 @@
-"""The rated games of models that play by hand, and the table they make:
+"""Rated model players. The by-hand games and their table:
 `python benchmark.py play --rated`, `--standings`, and `--publish`.
 
 A player is a model at one reasoning effort, such as gpt-6-luna at high. A
@@ -39,6 +39,10 @@ The table goes to web/islets-hand-standings.js, which the homepage and the
 players' pages read and which is committed, like the bots' table. The games
 go to the site as a season of their own, <the bots' season>-hand, with the
 runner's token (uploads.py).
+
+Offline agents (combo.py) use their own budgets, player IDs, -agent season
+and table. They can also play a single opponent from both sides. Their
+games are serial because the workspace and the rating evolve with play.
 """
 
 import base64
@@ -55,7 +59,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import play as games, tracks
+from . import agent, play as games, tracks
 from .entrant import Entrant
 from .kit import seeds_of
 from .models import cost
@@ -72,6 +76,7 @@ STAGES = {"islets": (("supply", "forager", "naval"), ("brigantine", "armada"), (
 # For each track, the bots' table on the site and the players'.
 BOTS = {"islets": "islets-standings.js"}
 TABLE = {"islets": "islets-hand-standings.js"}
+AGENT_TABLE = {"islets": "islets-agent-standings.js"}
 # Seconds between looks at what a run has cost.
 LOOK = 5
 # How often one run starts a game that keeps not counting, before it gives up.
@@ -105,7 +110,7 @@ def said(model, effort, provider):
             + (f" through {PROGRAMS[provider]} on an account" if provider in PROGRAMS else ""))
 
 
-def leaderboard(root, track):
+def leaderboard(root, track, *, agents=False):
     """The bots' table that the site shows for a track: its season, and each
     bot's rating as the site rounds it for a rated game (web/ranked-maps.js).
     The table has no guests. A guest that the players meet has the rating
@@ -117,7 +122,9 @@ def leaderboard(root, track):
     table = json.loads(text[text.index("{"):text.rindex("}") + 1])
     guests = games.read_json(root / "arena" / table["season"] / "guests" / "ratings.json") or {"ratings": []}
     met = {bot for stage in STAGES[track] for bot in stage}
-    rows = [row for row in guests["ratings"] if row["bot"] in met] + table["rows"]
+    # Agents can challenge any guest directly. The bots' own ratings
+    # come last, overriding their estimates in the guests' table.
+    rows = [row for row in guests["ratings"] if agents or row["bot"] in met] + table["rows"]
     return table["season"], {row["bot"]: math.floor(row["rating"] + 0.5) for row in rows}
 
 
@@ -146,7 +153,12 @@ def uncounted(record):
         return "it has no result"
     if record.get("round_limit"):
         return "it was cut short"
-    if record.get("limits") != LIMITS:
+    is_agent = record["rated"]["season"].endswith("-agent")
+    if is_agent != bool(record.get("agent")):
+        return "the player belongs to another mode"
+    if is_agent and record["rated"]["player"] != agent.player_id(record["agent"]):
+        return "the game belongs to another agent"
+    if record.get("limits") != (agent.LIMITS if is_agent else LIMITS):
         return "it was played with another budget for a turn than the standing one"
     return None
 
@@ -211,11 +223,11 @@ def same_bot(track, against, name):
     return sha256
 
 
-def schedule(track, done, seeds):
+def schedule(track, done, seeds, opponent=None):
     """What a player plays next, from its games that count: the stage's
     number, the games of it still to play as (bot, side, seed), and, where
     there are none, why the player is through."""
-    stages = STAGES[track]
+    stages = ((opponent,),) if opponent else STAGES[track]
     for number, bots in enumerate(stages, 1):
         stage = [(bot, side, seed) for bot in bots for seed in seeds for side in (1, 2)]
         due = [game for game in stage if game not in done]
@@ -236,19 +248,28 @@ def total(numbers):
     return result
 
 
-def rating(results):
+def rating(results, adaptive=False):
     """A player's rating from its results, each (the bot's rating, the
     points taken): the mean of the site's distribution for a person, how
     wide it is, and the range that holds 90% of it."""
-    weights = [math.exp(-0.5 * ((r - START) / SPREAD) ** 2) for r in GRID]
-    whole = total(weights)
-    weights = [w / whole for w in weights]
+    def normal(center, deviation):
+        weights = [math.exp(-0.5 * ((r - center) / deviation) ** 2) for r in GRID]
+        whole = total(weights)
+        return [w / whole for w in weights]
+
+    weights = normal(START, SPREAD)
     for elo, took in results:
         for i, r in enumerate(GRID):
             odds = 10 ** ((r - elo) / 400)
             weights[i] *= (odds if took == 1 else 1 if took == 0 else math.sqrt(odds)) / (1 + odds)
         whole = total(weights)
         weights = [w / whole for w in weights]
+        # An agent keeps learning. Use the same deviation floor as accounts
+        # in site/rating-model.mjs, in the order it played the games.
+        if adaptive:
+            mean = total(w * r for w, r in zip(weights, GRID))
+            if total(w * (r - mean) ** 2 for w, r in zip(weights, GRID)) < 80 ** 2:
+                weights = normal(mean, 80)
     mean = total(w * r for w, r in zip(weights, GRID))
     deviation = math.floor(math.sqrt(total(w * (r - mean) ** 2 for w, r in zip(weights, GRID))) + 0.5)
 
@@ -278,14 +299,15 @@ def built_by(root, season):
     return found
 
 
-def standings(root, track, scripted=False):
+def standings(root, track, scripted=False, *, agents=False):
     """The players' table: what it was played under, and a row for each
     player with a game that counts, best first. The stand-in that plays by
     rule isn't a player unless `scripted` says so."""
-    season, elo = leaderboard(root, track)
+    season, elo = leaderboard(root, track, agents=agents)
     built = built_by(root, season)
     by_player = collections.defaultdict(list)
-    for record in counted(season + "-hand"):
+    group = season + ("-agent" if agents else "-hand")
+    for record in counted(group):
         if (record["track"] == track and record["opponent"] in elo
                 and (scripted or record["provider"] != "scripted")):
             by_player[record["rated"]["player"]].append(record)
@@ -303,7 +325,8 @@ def standings(root, track, scripted=False):
             # account, in which case the versions of it that its games were played through are there too,
             # under the same name.
             "provider": provider, **({provider: versions} if provider in PROGRAMS else {}),
-            **rating([(elo[r["opponent"]], p) for r, p in zip(theirs, took)]),
+            **({"agent": theirs[0]["agent"]} if agents else {}),
+            **rating([(elo[r["opponent"]], p) for r, p in zip(theirs, took)], adaptive=agents),
             "wins": took.count(1), "draws": took.count(0.5), "losses": took.count(0),
             # The last stage it has played a game of, and the season's bots that the same model built.
             "stage": max(r["rated"]["stage"] for r in theirs),
@@ -318,24 +341,31 @@ def standings(root, track, scripted=False):
         })
     rows.sort(key=lambda row: (-row["rating"], row["player"]))
     finished = [r["finished"] for theirs in by_player.values() for r in theirs]
-    return {"season": season + "-hand", "against": season, "date": max(finished)[:10] if finished else None,
-            "limits": dict(LIMITS), "stages": [list(stage) for stage in STAGES[track]], "rows": rows}
+    return {"season": group, "against": season, "date": max(finished)[:10] if finished else None,
+            "limits": dict(agent.LIMITS if agents else LIMITS), "stages": [list(stage) for stage in STAGES[track]],
+            "rows": rows}
 
 
-def refresh(root, track="islets"):
+def refresh_players(root):
+    refresh(root)
+    refresh(root, agents=True)
+
+
+def refresh(root, track="islets", *, agents=False):
     """Writes the players' table for the site from the rated games on this
     machine, and returns it. Where no game here counts, a table that is
     there is left as it is: a fresh clone has the table and not the games."""
-    table = standings(root, track)
-    dest = root / "web" / TABLE[track]
+    table = standings(root, track, agents=agents)
+    dest = root / "web" / (AGENT_TABLE if agents else TABLE)[track]
     if table["rows"] or not dest.is_file():
-        write(dest, track, table)
+        write(dest, track, table, agents=agents)
     return table
 
 
-def write(dest, track, table):
-    variable = f"{track.upper()}_HAND_STANDINGS"
-    data = "// Generated from the games that models played by hand by bench/rated.py.\n"
+def write(dest, track, table, *, agents=False):
+    variable = f"{track.upper()}_{'AGENT' if agents else 'HAND'}_STANDINGS"
+    data = ("// Generated from offline agent games by bench/rated.py.\n" if agents else
+            "// Generated from the games that models played by hand by bench/rated.py.\n")
     data += f"const {variable} = " + json.dumps(table, indent=2, allow_nan=False) + ";\n"
     data += f'if (typeof module !== "undefined") module.exports = {variable};\n'
     with tempfile.NamedTemporaryFile("w", dir=dest.parent, delete=False, encoding="utf-8", newline="\n") as tmp:
@@ -354,7 +384,8 @@ def shown(table):
                      f"{row['tokens']:,}", f"{row['short']} of {row['turns']:,}",
                      "-" if row["dollars"] is None else f"${row['dollars']:.2f}"))
     widths = [max(len(str(row[i])) for row in rows) for i in range(len(rows[0]))]
-    lines = [f"Played by hand against the bots of {table['against']}; a rating with a ? is provisional:"]
+    heading = "Agents" if table["season"].endswith("-agent") else "Played by hand"
+    lines = [f"{heading} against the bots of {table['against']}; a rating with a ? is provisional:"]
     lines += ["  " + "  ".join(str(cell).ljust(width) for cell, width in zip(row, widths)).rstrip() for row in rows]
     return "\n".join(lines)
 
@@ -580,10 +611,13 @@ def play_rated(args):
     """Plays the rated games a player hasn't played yet, a stage at a time."""
     if not args.model:
         raise BenchmarkError("play --rated needs --model, and --effort unless it is medium")
-    defaults = (("--against", args.against, None), ("--seed", args.seed, 1), ("--side", args.side, 1),
-                ("--rounds", args.rounds, None), ("--turn-replies", args.turn_replies, LIMITS["replies"]),
-                ("--turn-tokens", args.turn_tokens, LIMITS["tokens"]),
-                ("--turn-seconds", args.turn_seconds, LIMITS["seconds"]), ("--notes", args.notes, LIMITS["notes"]))
+    name = getattr(args, "agent", None)
+    limits = agent.LIMITS if name else LIMITS
+    selected = args.against if name else None
+    defaults = (("--against", args.against, selected), ("--seed", args.seed, 1), ("--side", args.side, 1),
+                ("--rounds", args.rounds, None), ("--turn-replies", args.turn_replies, limits["replies"]),
+                ("--turn-tokens", args.turn_tokens, limits["tokens"]),
+                ("--turn-seconds", args.turn_seconds, limits["seconds"]), ("--notes", args.notes, limits["notes"]))
     given = [option for option, value, default in defaults if value != default]
     if given:
         raise BenchmarkError(f"every player's rated games are played the same way, so --rated doesn't take "
@@ -606,22 +640,23 @@ def play_rated(args):
             raise BenchmarkError(f"rated games need prices, and there are none on file for {args.model}: give --prices")
         if args.max_cost is None:
             raise BenchmarkError("play --rated needs --max-cost: the most the whole run may cost, in dollars")
-    season, elo = leaderboard(ROOT, track)
-    bots = [bot for stage in STAGES[track] for bot in stage]
+    season, elo = leaderboard(ROOT, track, agents=bool(name))
+    bots = [selected] if selected else [bot for stage in STAGES[track] for bot in stage]
     references = tracks.load(track)["references"]
     # An LLM entry or a guest is readied as its stage comes, for each game its own. So a run gets as far as that on a
     # machine without the arena's record of the season, which can't play it and may not have its rating.
-    unrated = [bot for bot in bots if bot not in elo and (bot in references or as_rated(ROOT, season))]
+    unrated = [bot for bot in bots if bot not in elo and (selected or bot in references or as_rated(ROOT, season))]
     if unrated:
         raise BenchmarkError(f"{season} has no rating for {', '.join(unrated)}. A player's rated games are rated by "
                              f"the bots' ratings in web/{BOTS[track]}, and a guest's in "
                              f"arena/{season}/guests/ratings.json")
-    setup = games.ready(args, [bot for bot in bots if bot in references], LIMITS)
+    setup = games.ready(args, [bot for bot in bots if bot in references], limits)
     seeds = maps(setup.track, args.maps)
-    player = player_name(args.model, setup.effort, setup.provider)
-    mine, theirs = (args.model, setup.effort, setup.provider), whose(season + "-hand", player)
+    player = agent.player_id(name) if name else player_name(args.model, setup.effort, setup.provider)
+    group = season + ("-agent" if name else "-hand")
+    mine, theirs = (args.model, setup.effort, setup.provider), whose(group, player)
     if theirs and theirs != mine:
-        raise BenchmarkError(f"{player} is the name of {said(*theirs)} in {season}-hand, and it would be the name of "
+        raise BenchmarkError(f"{player} is the name of {said(*theirs)} in {group}, and it would be the name of "
                              f"{said(*mine)} too: the two would be rated as one player")
     held = hold(player)
     try:
@@ -631,9 +666,11 @@ def play_rated(args):
 
 
 def stages(args, setup, against, player, seeds):
-    track, limits, season = setup.track["name"], setup.limits, against + "-hand"
+    agents = bool(setup.agent)
+    track, limits, season = setup.track["name"], setup.limits, against + ("-agent" if agents else "-hand")
     on_account = setup.provider in PROGRAMS
-    print(f"{player}: {args.model}" + (f" at {setup.effort} effort" if setup.effort else "") + ", by hand"
+    print(f"{player}: {args.model}" + (f" at {setup.effort} effort" if setup.effort else "") +
+          (", offline agent" if agents else ", by hand")
           + (f" through {PROGRAMS[setup.provider]} on the account" if on_account else "") + f", in {season}. A turn: "
           f"{limits['replies']} replies, {limits['tokens']:,} tokens, {limits['seconds']} seconds.")
     if not as_rated(ROOT, against):
@@ -646,7 +683,7 @@ def stages(args, setup, against, player, seeds):
     plan, halts, enough, heard = args.max_plan if on_account else None, args.at_max_plan == "stop", None, {}
     try:
         while True:
-            number, due, through = schedule(track, played(season, player), seeds)
+            number, due, through = schedule(track, played(season, player), seeds, args.against)
             if not due:
                 print(f"{player} has no more games to play: {through}.")
                 break
@@ -655,6 +692,9 @@ def stages(args, setup, against, player, seeds):
                       f"the {games.some(over, 'game')} that --max-games allows. Run this again to go on.")
                 break
             specs = due if args.max_games is None else due[:args.max_games - over]
+            if agents:
+                # Each game reads the workspace written by its predecessor.
+                specs = specs[:1]
             if most is not None and before > most:
                 raise BenchmarkError(f"the run reached the ${most:g} it was allowed to cost, after ${before:.2f}, with "
                                      f"{games.some(len(due), 'game')} of stage {number} still to play: run this "
@@ -668,7 +708,7 @@ def stages(args, setup, against, player, seeds):
                     print(games.setting_up(setup), flush=True)
                     room = games.room_for(args, setup)
                     try:
-                        print(games.through(room, args.model))
+                        print(games.through(room, args.model, setup.agent))
                     finally:
                         room.close()
                     now = plan_at(room)
@@ -688,7 +728,7 @@ def stages(args, setup, against, player, seeds):
                                      f"first against {title(again[0])}: see why in plays/, and run this again to "
                                      "go on")
             tries.update(specs)
-            print(f"Stage {number} of {len(STAGES[track])}: "
+            print(f"Stage {number} of {1 if args.against else len(STAGES[track])}: "
                   + (f"{len(specs)} of the {len(due)} games still to play" if len(specs) < len(due)
                      else games.some(len(due), "game"))
                   + f", {min(args.at_once, len(specs))} at a time.", flush=True)
@@ -720,6 +760,8 @@ def stages(args, setup, against, player, seeds):
             done, stopped = together(setup, specs, begin, args.at_once, most, before,
                                      lambda text: print(text, flush=True), plan if halts else None)
             over += len(done)
+            if agents and done:
+                refresh(ROOT, track, agents=True)
             before += sum(r["cost"]["dollars"] for r in done.values() if r.get("cost"))
             hear(heard, done.values())
             if stopped and not on_account:
@@ -731,20 +773,22 @@ def stages(args, setup, against, player, seeds):
             enough = stopped
     finally:
         # Whatever ended the run, the table has the games that were played to their ends.
-        table = refresh(ROOT, track)
+        table = refresh(ROOT, track, agents=agents)
     if setup.prices:
         print(f"This run cost ${before:.2f}.")
     elif tries and games.plan_use(heard):
         print("Over this run," + games.plan_use(heard)[1:] + ".")
     print(shown(table))
     if setup.provider == "scripted":
-        mine = next((row for row in standings(ROOT, track, scripted=True)["rows"] if row["player"] == player), None)
+        mine = next((row for row in standings(ROOT, track, scripted=True, agents=agents)["rows"]
+                     if row["player"] == player), None)
         if mine:
             print(f"{player} plays by rule, so it isn't in the table. It would stand at {mine['rating']}, "
                   f"{mine['interval'][0]}..{mine['interval'][1]}, with {mine['wins']} won of "
                   f"{mine['wins'] + mine['draws'] + mine['losses']}.")
     elif any(row["player"] == player for row in table["rows"]):
-        print(f"The table is in web/{TABLE[track]}. `play --publish` sends the games to the site; the table gets "
+        filename, command = (AGENT_TABLE[track], "combo publish") if agents else (TABLE[track], "play --publish")
+        print(f"The table is in web/{filename}. `{command}` sends the games to the site; the table gets "
               "there when that file is committed and pushed.")
 
 
@@ -764,26 +808,34 @@ def site():
     return uploads.Site(url, token)
 
 
-def public(replay, names):
+def public(replay, names, *, agents=False):
     """A replay as it's published: with its two players under the names the
     site has them by, and without the commands that started them, which are
-    paths on this machine, or what the two wrote to stderr."""
+    paths on this machine, or their final stderr. Agent games also keep
+    all diagnostic output private, including individual turns."""
     lines = replay.split(b"\n")
     last = max(i for i, line in enumerate(lines) if line.strip())
     head, end = json.loads(lines[0]), json.loads(lines[last])
     for player, name in zip(head["players"], names):
         player.update(command="", name=name)
     end["stderr"] = ["" for _ in end.get("stderr") or ()]
+    if agents:
+        for i in range(1, last):
+            if b'"stderr"' in lines[i] or b'"debug"' in lines[i]:
+                turn = json.loads(lines[i])
+                turn.pop("stderr", None)
+                turn.pop("debug", None)
+                lines[i] = json.dumps(turn, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     for at, record in ((0, head), (last, end)):
         lines[at] = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     return b"\n".join(lines)
 
 
-def publish(root, track, to=None):
+def publish(root, track, to=None, *, agents=False):
     """Sends the site the games of the players in the table that it doesn't
     have yet, each replay gzipped, for the players' pages."""
     from . import uploads
-    table = standings(root, track)
+    table = standings(root, track, agents=agents)
     season, listed = table["season"], {row["player"] for row in table["rows"]}
     to = to or site()
     have = set(to.call("/api/runner/games?season=" + season)["names"])
@@ -803,7 +855,7 @@ def publish(root, track, to=None):
         result, sides = record["result"], [player, record["opponent"]]
         if record["side"] == 2:
             sides.reverse()
-        replay = public((games.PLAYS / record["id"] / "replay.bbr").read_bytes(), sides)
+        replay = public((games.PLAYS / record["id"] / "replay.bbr").read_bytes(), sides, agents=agents)
         replay = base64.b64encode(gzip.compress(replay, 6, mtime=0)).decode()
         if len(replay) > uploads.MAX_REPLAY:
             print(f"{record['id']}: its replay is too big to publish")

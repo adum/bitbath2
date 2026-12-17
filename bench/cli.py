@@ -297,6 +297,9 @@ def main():
     add_arguments(p)
     p.set_defaults(run=cmd_play)
 
+    from . import combo
+    combo.commands(commands.add_parser("combo", help="create, play and rate an offline Islets agent (COMBO.md)"))
+
     args = parser.parse_args()
     try:
         if args.command in ("run", "resume"):

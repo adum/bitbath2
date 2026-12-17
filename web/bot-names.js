@@ -23,6 +23,20 @@ var BitbathBots = (() => {
       (program ? " · " + program : "");
   }
 
+  /** Both model categories use the same Elo scale but have separate seasons. */
+  function modelPlayers(board, hand, agents) {
+    const players = [];
+    for (const [kind, table] of [["hand", hand], ["agent", agents]]) {
+      if (!table || table.against !== board.season) continue;
+      for (const row of table.rows) {
+        players.push({ ...row, kind, id: row.player, season: table.season, limits: table.limits,
+          name: (kind === "agent" ? name(row.agent) + " · " : "") + handName(row),
+          games: row.wins + row.draws + row.losses });
+      }
+    }
+    return players;
+  }
+
   /** The mark of the bot's vendor, or a plain one. */
   function badge(id) {
     const vendor = id.split("-")[0];
@@ -43,5 +57,5 @@ var BitbathBots = (() => {
     return "bot.html?" + new URLSearchParams(map === "micro" ? { id, map } : { id });
   }
 
-  return { name, handName, badge, page, PROGRAMS };
+  return { name, handName, modelPlayers, badge, page, PROGRAMS };
 })();

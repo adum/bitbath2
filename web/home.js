@@ -1,4 +1,4 @@
-/* global ISLETS_STANDINGS, ISLETS_HAND_STANDINGS, MICRO_STANDINGS, BitbathBots */
+/* global ISLETS_STANDINGS, ISLETS_HAND_STANDINGS, ISLETS_AGENT_STANDINGS, MICRO_STANDINGS, BitbathBots */
 "use strict";
 
 (() => {
@@ -36,19 +36,17 @@
   const pct = new Intl.NumberFormat("en-US", {style: "percent", maximumFractionDigits: 1});
   const { name: botName, badge } = BitbathBots;
 
-  // Models that play Islets by hand give their orders a turn at a time, with no
-  // program, and are rated from their games against bots of the leaderboard
-  // (bench/rated.py). Their category shows once one of them has a rating.
-  const hand = micro || typeof ISLETS_HAND_STANDINGS === "undefined" ? [] : ISLETS_HAND_STANDINGS.rows.map(row => ({
-    ...row, kind: "hand", id: row.player, name: BitbathBots.handName(row), games: row.wins + row.draws + row.losses,
-  }));
+  const models = micro ? [] : BitbathBots.modelPlayers(board,
+    typeof ISLETS_HAND_STANDINGS === "undefined" ? null : ISLETS_HAND_STANDINGS,
+    typeof ISLETS_AGENT_STANDINGS === "undefined" ? null : ISLETS_AGENT_STANDINGS);
   const bots = board.rows.map(bot => ({
     ...bot, id: bot.bot, name: botName(bot.bot), games: bot.wins + bot.draws + bot.losses,
-  })).concat(hand);
+  })).concat(models);
   const categories = {
     account: ["Accounts", "Account"],
     entry: ["LLM bots", "LLM"],
     hand: ["LLMs by hand", "By hand"],
+    agent: ["Agents", "Agent"],
     reference: ["Reference bots", "Reference"],
     guest: ["Guest bots", "Guest"],
   };
@@ -113,7 +111,7 @@
       origin.textContent = categories[entry.kind][1];
       type.append(origin);
       if (entry.kind === "entry") tr.className = "llm-entry";
-      const account = entry.kind === "account", byHand = entry.kind === "hand";
+      const account = entry.kind === "account", model = entry.kind === "hand" || entry.kind === "agent";
       // An account's name links to its profile. A bot's links to its page,
       // inside the name, so an upload's owner can have a link of its own.
       const name = document.createElement(account ? "a" : "span");
@@ -125,7 +123,7 @@
         const link = document.createElement("a");
         link.href = BitbathBots.page(entry.id, micro ? "micro" : "islets");
         link.textContent = entry.name;
-        name.append(badge(entry.id), link);
+        name.append(badge(entry.kind === "agent" ? entry.model : entry.id), link);
       }
       cell("").append(name);
       if (entry.owner) {
@@ -138,7 +136,7 @@
       }
       const elo = cell(String(rating) + (entry.provisional ? "?" : ""), "rating");
       if (entry.interval) elo.title = (entry.provisional ? "Provisional · " : "") +
-        (account || byHand ? "90% credible interval " : "95% interval ") + entry.interval.map(Math.round).join("–");
+        (account || model ? "90% credible interval " : "95% interval ") + entry.interval.map(Math.round).join("–");
       const share = entry.games ? entry.wins / entry.games : 0;
       const rate = document.createElement("span");
       rate.className = "rate";
@@ -150,7 +148,7 @@
       bar.append(fill);
       rate.append(bar, entry.games ? pct.format(share) : "—");
       rate.title = number.format(entry.wins) + " wins in " + number.format(entry.games) +
-        (account ? " rated games" : byHand ? " games against bots on this leaderboard" : " tournament games");
+        (account ? " rated games" : model ? " games against bots on this leaderboard" : " tournament games");
       cell("").append(rate);
       result.append(tr);
     }
@@ -169,7 +167,9 @@
     number.format(board.anchor.rating) + "." : "Tournament Elo is centered at 1,500.";
   $("rating-note").textContent = "Accounts appear after their first rated result. A question mark indicates a provisional rating. " + botScale +
     (micro ? "" : " Bots that players upload on My bots are rated against the tournament bots as guests, in a table of their own.") +
-    (hand.length ? " An LLM playing by hand writes no program: it gives its orders a turn at a time, and is rated as an account is, from its games against bots on this leaderboard." : "");
+    (models.some(m => m.kind === "hand") ? " LLMs playing by hand give orders directly without writing code." : "") +
+    (models.some(m => m.kind === "agent") ? " Agents can run code, study finished games and keep notes between games." : "") +
+    (models.length ? " Model players earn Elo in offline games against rated bots." : "");
   syncMapLink();
   showStandings();
   let fetching = false, lastSnapshot;

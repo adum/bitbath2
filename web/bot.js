@@ -1,4 +1,4 @@
-/* global ISLETS_STANDINGS, ISLETS_HAND_STANDINGS, MICRO_STANDINGS, BitbathBotIndex, BitbathBots */
+/* global ISLETS_STANDINGS, ISLETS_HAND_STANDINGS, ISLETS_AGENT_STANDINGS, MICRO_STANDINGS, BitbathBotIndex, BitbathBots */
 "use strict";
 // A bot's page: where it stands on a map's leaderboard, how it does against
 // each other bot, its tournament games with their replays (site/arena.mjs),
@@ -13,13 +13,17 @@
   const map = micro ? "micro" : "islets";
   const board = micro ? MICRO_STANDINGS : ISLETS_STANDINGS;
   const mapName = micro ? "Micro" : "Islets";
-  const handBoard = !micro && typeof ISLETS_HAND_STANDINGS !== "undefined" ? ISLETS_HAND_STANDINGS : null;
-  const hand = handBoard?.rows.find(row => row.player === id);
+  const models = micro ? [] : BitbathBots.modelPlayers(board,
+    typeof ISLETS_HAND_STANDINGS === "undefined" ? null : ISLETS_HAND_STANDINGS,
+    typeof ISLETS_AGENT_STANDINGS === "undefined" ? null : ISLETS_AGENT_STANDINGS);
+  const model = models.find(row => row.id === id);
+  const agent = model?.kind === "agent";
   const number = new Intl.NumberFormat("en-US");
   const pct = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 });
   const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
   const PAGE = 40;
-  const KINDS = { entry: "LLM bot", reference: "Reference bot", guest: "Uploaded bot", hand: "LLM playing by hand" };
+  const KINDS = { entry: "LLM bot", reference: "Reference bot", guest: "Uploaded bot", hand: "LLM playing by hand",
+    agent: "Offline agent" };
   const LANGUAGES = { python: "Python", rust: "Rust", "c++": "C++", javascript: "JavaScript", go: "Go" };
   // How a game ended (SPEC §6.4), as the bot won or lost it.
   const ENDINGS = {
@@ -78,7 +82,7 @@
   }
 
   async function games(indexed) {
-    const params = new URLSearchParams({ season: hand ? handBoard.season : board.season });
+    const params = new URLSearchParams({ season: model?.season ?? board.season });
     if (indexed?.play_page) params.set("name", indexed.name);
     const response = await fetch("/api/arena/bots/" + encodeURIComponent(id) + "?" + params, { cache: "no-store" });
     if (!response.ok) throw new Error("Couldn't load its games.");
@@ -88,7 +92,7 @@
   function header(bot, indexed, bots) {
     const title = bot?.name ?? indexed?.name ?? BitbathBots.name(id);
     document.title = title + " | Bitbath";
-    $("name").replaceChildren(BitbathBots.badge(id), title);
+    $("name").replaceChildren(BitbathBots.badge(agent ? model.model : id), title);
     $("back").href = micro ? "/?map=micro" : "/";
     const origin = $("origin");
     const kind = bot?.kind ?? indexed?.kind;
@@ -98,18 +102,24 @@
       owner.href = "player.html?id=" + encodeURIComponent(bot.ownerId);
       origin.append(" by ", owner, ", version " + bot.version);
     }
-    if (hand?.effort) origin.append(" · reasoning effort: " + hand.effort);
-    const program = BitbathBots.PROGRAMS[hand?.provider];
-    const versions = hand?.[hand.provider];
+    if (model?.effort) origin.append(" · reasoning effort: " + model.effort);
+    const program = BitbathBots.PROGRAMS[model?.provider];
+    const versions = model?.[model.provider];
     if (program) origin.append(" · through " + program + (versions?.length ? " " + versions.join(", ") : ""));
     const language = indexed?.language;
     if (language) origin.append(" · " + (LANGUAGES[language] ?? language));
-    if (hand) {
+    if (agent) {
+      $("about").textContent = "This agent plans and gives orders, writes and runs programs, and can study completed games. " +
+        "It keeps its code and strategy notes between matches. It has up to " + number.format(model.limits.seconds / 60) +
+        " minutes per turn. Its opponents play on the tournament clock.";
+      $("about").hidden = false;
+      $("games-title").textContent = "Rated agent games";
+    } else if (model) {
       $("about").textContent = "It writes no program. Each turn it is shown what a person sees on the Play page and gives " +
-        "its units their orders, within " + number.format(handBoard.limits.tokens) + " tokens of output and " +
-        handBoard.limits.replies + " replies. It met the leaderboard's bots weakest first, and went on to the next " +
+        "its units their orders, within " + number.format(model.limits.tokens) + " tokens of output and " +
+        model.limits.replies + " replies. It met the leaderboard's bots weakest first, and went on to the next " +
         "group while it took at least half the points." +
-        (program ? " It is reached through " + ACCOUNTS[hand.provider] + ", with the game's tools in place of " +
+        (program ? " It is reached through " + ACCOUNTS[model.provider] + ", with the game's tools in place of " +
           program + "'s own, and is rated apart from the same model behind the API: the two needn't play alike." : "");
       $("about").hidden = false;
       $("games-title").textContent = "Games played by hand";
@@ -125,29 +135,30 @@
     if (!bot) return;
     $("rating-label").textContent = mapName + " Elo";
     $("rating").textContent = number.format(Math.round(bot.rating));
-    if (hand) $("interval").textContent = "90%: " + bot.interval.join("–") + (bot.provisional ? " · provisional" : "");
+    if (model) $("interval").textContent = "90%: " + bot.interval.join("–") + (bot.provisional ? " · provisional" : "");
     else if (board.anchor?.bot === id && bot.kind !== "guest") $("interval").textContent = "Fixed: the scale's anchor";
     else if (bot.interval) $("interval").textContent = "95%: " + bot.interval.map(Math.round).join("–");
-    const all = hand ? handBoard.rows : [...bots.values()];
+    const all = model ? models.filter(row => row.kind === model.kind) : [...bots.values()];
     const above = all.filter(b => Math.round(b.rating) > Math.round(bot.rating)).length;
     $("rank").textContent = "#" + (above + 1);
-    $("rank-of").textContent = "of " + all.length + (hand ? " playing by hand" : " bots");
+    const group = agent ? (all.length === 1 ? " agent" : " agents") : model ? " playing by hand" : " bots";
+    $("rank-of").textContent = "of " + all.length + group;
     $("record").textContent = record(bot);
     $("win-rate").textContent = winRate(bot);
-    if (hand) byHand(bots);
+    if (model) modelStats(bots);
   }
 
-  /** What a model's play by hand took, and the season's bots that the same model wrote. */
-  function byHand(bots) {
+  /** What a model's play took, and the season's bots that the same model wrote. */
+  function modelStats(bots) {
     const parts = [];
-    if (hand.turns) {
-      parts.push("A turn took about " + number.format(hand.tokens) + " tokens of output and " + number.format(Math.round(hand.seconds)) +
-        " seconds. " + number.format(hand.short) + " of its " + number.format(hand.turns) + " turns ran out of budget.");
+    if (model.turns) {
+      parts.push("A turn took about " + number.format(model.tokens) + " tokens of output and " + number.format(Math.round(model.seconds)) +
+        " seconds. " + number.format(model.short) + " of its " + number.format(model.turns) + " turns ran out of budget.");
     }
-    if (hand.dollars != null) parts.push("A game cost about $" + hand.dollars.toFixed(2) + ".");
+    if (model.dollars != null) parts.push("A game cost about $" + model.dollars.toFixed(2) + ".");
     $("hand-note").textContent = parts.join(" ");
     $("hand-note").hidden = !parts.length;
-    const built = (hand.bots ?? []).filter(other => bots.has(other));
+    const built = (model.bots ?? []).filter(other => bots.has(other));
     if (!built.length) return;
     const line = $("built");
     line.replaceChildren("Bots this model wrote, on the same scale: ");
@@ -187,7 +198,7 @@
     }
     $("matchups").replaceChildren(wrap);
     // A model that plays by hand is rated from its games against uploaded bots too.
-    $("matchups-note").hidden = !!hand || !rows.some(m => bots.get(m.id)?.kind === "guest") || bots.get(id)?.kind === "guest";
+    $("matchups-note").hidden = !!model || !rows.some(m => bots.get(m.id)?.kind === "guest") || bots.get(id)?.kind === "guest";
     $("matchups-section").hidden = !rows.length;
   }
 
@@ -301,7 +312,7 @@
     request.catch(() => {});
     const hosting = hosted();
     const bots = await leaderboard();
-    const bot = hand ? { ...hand, id, name: BitbathBots.handName(hand), kind: "hand" } : bots.get(id);
+    const bot = model ?? bots.get(id);
     const elsewhere = (micro ? ISLETS_STANDINGS : MICRO_STANDINGS).rows.some(r => r.bot === id);
     if (!bot && !indexed && !elsewhere) {
       document.title = "Bot not found | Bitbath";
@@ -335,7 +346,9 @@
     try {
       data = await request;
     } catch (error) {
-      $("games-note").textContent = error.message + " Reload the page to try again.";
+      $("games-note").textContent = agent && location.protocol === "file:"
+        ? "Open a saved replay.bbr on the Play page to watch a local game."
+        : error.message + " Reload the page to try again.";
       return;
     }
     const list = data.games.map(g => {
@@ -351,7 +364,7 @@
     } else {
       $("games-note").textContent = micro
         ? "The Micro season's games weren't kept, so only its standing is here."
-        : hand ? "None of its games are on the site yet."
+        : model ? "None of its games are on the site yet."
         : "None of its games in " + data.season + " are on the site yet. The arena's runner sends them.";
     }
     people(data.people, Boolean(bot && playable));

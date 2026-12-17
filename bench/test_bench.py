@@ -481,8 +481,8 @@ class FakeArena:
     def refresh(self, root):
         self.refreshed += 1
 
-    def refresh_hand(self, root):
-        """The table of the models that play by hand, which follows the bots' ratings."""
+    def refresh_players(self, root):
+        """Both model tables follow the bots' ratings."""
         self.by_hand += 1
 
 
@@ -499,7 +499,7 @@ class GuestsInTheArena(unittest.TestCase):
             for name in ("naval", "forager")}
         with mock.patch.multiple(arena, Docker=world.docker, stream=world.stream, download=world.download,
                                  committed=lambda commit, path: b"", reference_bots=references, now=world.now,
-                                 refresh_leaderboard=world.refresh, refresh_hand=world.refresh_hand, SEASONS=home / "arena",
+                                 refresh_leaderboard=world.refresh, refresh_players=world.refresh_players, SEASONS=home / "arena",
                                  ENTRIES=home / "entries"), \
                 mock.patch.object(guests, "GUESTS", home / "guests"), \
                 contextlib.redirect_stdout(io.StringIO()) as said:

@@ -4,9 +4,9 @@ the season (SPEC §5, mode 1). It measures how well the model plays, where
 the rest of the benchmark measures the bot it can build.
 
 `player.py` is the model's side of a game. The runner starts it like any
-bot and takes its seat off the clock. The model writes no code and runs
-none, and it sees only what its side of the game is sent, so there is
-nothing of its to sandbox, and the game is played on this machine. The
+bot and takes its seat off the clock. The by-hand player writes no code.
+`combo play` uses the same runner and model providers with another set of
+tools, including a separate container for its programs (agent.py). The
 opponent runs here too if it is one of the repository's own bots. Any other
 is in a container, as in the arena (entrant.py).
 
@@ -207,6 +207,7 @@ class Setup:
     binary: Path
     opponents: dict     # each bot the command plays, with the command that runs it or its Entrant
     key: str
+    agent: str = None
 
 
 @dataclasses.dataclass
@@ -221,10 +222,11 @@ class Game:
     env: dict
     room: object = None
     other: object = None
+    code: object = None
 
     def close(self):
         """Removes its containers, once it is over."""
-        for container in (self.room, self.other):
+        for container in (self.code, self.room, self.other):
             if container is not None:
                 container.close()
 
@@ -285,7 +287,7 @@ def ready(args, opponents, limits=None):
             except ModelError as e:
                 raise BenchmarkError(f"{args.model} can't be played: {e}") from None
             print(f"{args.model} answers: the check used {used.input:,} tokens in and {used.output:,} out.")
-    return Setup(track, args.model, provider, effort, limits, prices, binary, others, key)
+    return Setup(track, args.model, provider, effort, limits, prices, binary, others, key, getattr(args, "agent", None))
 
 
 def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, play_id=None, rated=None, room=None,
@@ -298,8 +300,11 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
     the command's opponents."""
     track, limits, other = setup.track, setup.limits, other or setup.opponents[against]
     opponent_command, entrant = (other, None) if isinstance(other, str) else (other.command, other.about)
+    if setup.agent:
+        from . import agent
+        name = agent.player_id(setup.agent)
     play_id = play_id or (dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S-")
-                          + f"{bot_name(setup.model)}-vs-{against}")
+                          + f"{name or bot_name(setup.model)}-vs-{against}")
     directory, again = PLAYS / play_id, 1
     while directory.exists():       # a game begun twice within a second, as one that failed at once can be
         again += 1
@@ -317,7 +322,6 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
                 "prices": setup.prices, "max_cost": max_cost}
     if room:
         settings["container"] = room.container
-    write_json(directory / "settings.json", settings)
     record = {"id": play_id, "track": track["name"], "config": track["check_config"], "seed": seed,
               "side": side, "round_limit": rounds, "model": setup.model, "provider": setup.provider,
               "effort": setup.effort, "limits": limits, "opponent": against, "opponent_command": opponent_command,
@@ -328,7 +332,23 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
         record["entrant"] = entrant
     if room:
         record[setup.provider] = {key: room.about[key] for key in ("version", "image", "offered")}
-    write_json(directory / "play.json", record)
+    code = None
+    try:
+        if setup.agent:
+            from .sandbox import Docker
+            settings.update(agent=setup.agent, opponent=against)
+            season = rated["season"].removesuffix("-agent") if rated else uploads.current_season()
+            record.update(agent=setup.agent, workspace_before=agent.prepare(PLAYS, directory, setup.agent, season))
+            if setup.provider != "scripted":
+                code = Docker(tracks.image(track["name"]), cpus=2, memory="2g")
+                record["code_image"] = code.preflight(track["name"])["id"]
+                settings["code_container"] = code.offline("analysis", pids=128)
+        write_json(directory / "settings.json", settings)
+        write_json(directory / "play.json", record)
+    except BaseException:
+        if code is not None:
+            code.close()
+        raise
 
     mine = player_command(directory / "settings.json")
     players = [(mine, name or bot_name(setup.model)[:24] + "-by-hand"), (opponent_command, against)]
@@ -349,7 +369,7 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
                f"--time{side}", str(seat_seconds), "--replay", str(directory / "replay.bbr")]
     if rounds:
         command += ["--set", f"round_limit={rounds}"]
-    return Game(directory, record, command, environment("OPENAI_API_KEY", setup.key), room, other if entrant else None)
+    return Game(directory, record, command, environment("OPENAI_API_KEY", setup.key), room, other if entrant else None, code)
 
 
 def finish(setup, game, void_as=None):
@@ -380,6 +400,9 @@ def finish(setup, game, void_as=None):
     usage = (summary.get("totals") or {}).get("usage")
     if setup.prices and usage:
         record["cost"] = {"dollars": round(cost(usage, setup.prices), 4), "prices": setup.prices}
+    if setup.agent and not record["void"]:
+        from . import agent
+        record["workspace_after"] = agent.save(PLAYS, directory, setup.agent)
     write_json(directory / "play.json", record)
     return record
 
@@ -414,7 +437,7 @@ def play(args):
             room = room_for(args, setup)
             if room.spent:
                 raise BenchmarkError(f"the plan has nothing left for a game: {room.spent}")
-            print(through(room, args.model))
+            print(through(room, args.model, setup.agent))
         return one(args, setup, room)
     finally:
         if room is not None:
@@ -441,17 +464,28 @@ def room_for(args, setup):
     return None
 
 
-def through(room, model):
+def through(room, model, agent=False):
     """What a room found of the program in it, in a line."""
+    detail = ("Agent programs run in a separate offline container." if agent else
+              "Tried on a stand-in for the model, it offers the game's tools and none to run code with.")
     return (f"{room.name} {room.about['version']} plays {model} on the sign-in in {room.about['sign_in']}, not on an "
-            "API key. Tried on a stand-in for the model, it offers the game's tools and none to run code with.")
+            f"API key. {detail}")
 
 
 def one(args, setup, room=None):
     """Plays the one game a command asks for."""
     game = begin(setup, args.against, args.seed, args.side, args.rounds, args.max_cost, room=room)
+    try:
+        return follow_game(args, setup, game)
+    finally:
+        if game.code is not None:
+            game.code.close()
+
+
+def follow_game(args, setup, game):
     directory, limits = game.directory, setup.limits
-    print(f"Play {game.record['id']}: {args.model} by hand against {args.against}, the {args.track} track's seed "
+    mode = f"as agent {setup.agent}" if setup.agent else "by hand"
+    print(f"Play {game.record['id']}: {args.model} {mode} against {args.against}, the {args.track} track's seed "
           f"{args.seed}, moving {'first' if args.side == 1 else 'second'}"
           + (f", in a game cut to {args.rounds} rounds." if args.rounds else "."))
     print(f"  A turn: {limits['replies']} replies, {limits['tokens']:,} tokens, {limits['seconds']} seconds."

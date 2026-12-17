@@ -170,7 +170,9 @@ Every reply must call at least one tool. Nobody reads text outside tool calls.
 Each turn you have at most {calls} replies, and about {tokens} tokens of thinking and output across them. When \
 either runs out, your turn ends there, and the orders you've given stand. So give your orders early, several to a \
 call, and ask a question only when the answer would change what you do.
+"""
 
+MEMORY = """\
 You don't remember earlier turns. Each report carries the notes you gave to end_turn the turn before, and the \
 orders you gave then. Nothing else of your thinking is kept. Use the notes for your plan, what each unit is in \
 the middle of, and what you've learned about the enemy. They can be up to {notes} characters.
@@ -191,15 +193,16 @@ def table(rows):
     return "\n".join("  ".join(str(cell).ljust(width) for cell, width in zip(row, widths)).rstrip() for row in rows)
 
 
+def tool(name, description, properties):
+    return {"name": name, "description": description,
+            "parameters": {"type": "object", "properties": properties, "required": list(properties),
+                           "additionalProperties": False}}
+
+
 def tools(notes_max, auto_capture=True):
     """The tools a player has, as JSON schemas. Every property is required,
     and one that can be left out takes null, as strict function calling
     wants."""
-    def tool(name, description, properties):
-        return {"name": name, "description": description,
-                "parameters": {"type": "object", "properties": properties, "required": list(properties),
-                               "additionalProperties": False}}
-
     def number(description):
         return {"type": "integer", "description": description}
 
@@ -270,6 +273,7 @@ class Hand(bb.Bot):
         self.given = []         # this turn's orders: (the order as written, its result)
         self.sent = 0           # orders that went to the referee, all game
         self.refused = 0        # orders refused, here or by the referee, all game
+        self.partial = False    # the most recent order stopped part-way
         self._turn_start = time.monotonic()
 
     # The protocol, through the kit.
@@ -292,6 +296,7 @@ class Hand(bb.Bot):
                 self.state.units[unit.id] = unit
                 self.revealed.append(unit)
             elif kind in ("OK", "PART", "ERR"):
+                self.partial = kind == "PART"
                 return bb.Reply(reply)
             elif kind == "GAMEOVER":
                 self.finish(reply)
@@ -428,6 +433,11 @@ class Hand(bb.Bot):
 
     # What a player is told once: the rules, and this game's map.
 
+    memory = MEMORY
+
+    def tools(self, notes):
+        return tools(notes, self.rules.auto_capture)
+
     def briefing(self, calls, tokens, notes):
         fields = dict(self.rules.constants)
         auto = self.rules.auto_capture
@@ -442,7 +452,7 @@ class Hand(bb.Bot):
                       unit_table=self.unit_table(), abilities=self.abilities(), damage_table=self.damage_table(),
                       still_turns=fields["ration_max"] // max(1, fields["eat_base"]),
                       move_turns=fields["ration_max"] // max(1, fields["eat_base"] + fields["eat_move"]))
-        how = HOW.format(calls=calls, tokens=f"{tokens:,}", notes=f"{notes:,}")
+        how = (HOW + "\n" + self.memory).format(calls=calls, tokens=f"{tokens:,}", notes=f"{notes:,}")
         return "\n".join([RULES.format_map(fields), self.geography(), how])
 
     def terrain_table(self):
@@ -667,7 +677,7 @@ class Hand(bb.Bot):
             return f"{name}: these aren't the arguments the tool takes, so nothing was done"
         return act(*given)
 
-    def give(self, orders):
+    def give(self, orders, *, pause=False):
         if isinstance(orders, str):
             orders = [orders]
         if isinstance(orders, list):
@@ -681,10 +691,15 @@ class Hand(bb.Bot):
             if number > ORDERS_MAX:
                 lines.append(f"The orders after these weren't carried out: a call takes {ORDERS_MAX} at most.")
                 break
+            before = self.refused
             result = self.order(text)
             self.given.append((text, result))
             lines.append(f"{number}. {text} -> {result}")
             if self.won:
+                break
+            if pause and (self.refused != before or self.partial or self.revealed):
+                if number < len(orders):
+                    lines.append("Paused. Reassess before issuing further orders.")
                 break
         return "\n".join(lines)
 

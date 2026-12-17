@@ -1,0 +1,283 @@
+"""Offline agents. No provider, account or container is contacted."""
+
+import argparse
+import base64
+import contextlib
+import gzip
+import io
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from bench import agent, combo, play, rated
+from bench.models import Call, Reply, Usage
+from bench.player import Player
+from bench.sandbox import BenchmarkError, ROOT
+from bench.test_play import INIT, TURN_1, TURN_7, Referee, entered, runner_built
+from bench.test_rated import FakeSite, Runner, SITES_RATING, as_rated, finished, kept, site_files
+
+
+class Workspace(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(entered(self, tempfile.TemporaryDirectory()))
+        self.game = self.root / "match"
+        self.game.mkdir()
+        self.saved = self.root / "agents" / "star"
+        self.saved.mkdir(parents=True)
+        entered(self, mock.patch.object(agent, "ROOT", self.root))
+        agent.prepare(self.root, self.game, "star", "islets-9")
+        self.settings = dict(directory=str(self.game), agent="star", opponent="naval", code_container="offline",
+                             limits=agent.LIMITS)
+
+    def hand(self, turn=TURN_1):
+        referee = Referee(INIT, turn)
+        hand = agent.AgentHand(referee.read, referee.write, self.settings)
+        hand.start()
+        hand.begin_turn(referee.read())
+        return hand, referee
+
+    def test_agent_writes_runs_and_plays_through_the_referee(self):
+        ref = Referee(INIT, TURN_1).answer("OK 9").then("GAMEOVER 1 army")
+        model = mock.Mock(spec=["begin", "turn", "ask", "tell"])
+        model.ask.side_effect = [
+            Reply([Call("a", "write_file", {"name": "strategy.md", "content": "Protect the port."}),
+                   Call("b", "write_file", {"name": "plan.py", "content": "print('[\"build 0 I\"]')"})]),
+            Reply([Call("c", "run", {"command": "python plan.py", "play": True})]),
+            Reply([Call("d", "end_turn", {"notes": "Sail next turn."})]),
+        ]
+        player = Player(self.settings, ref.read, ref.write, model)
+        with mock.patch.object(agent, "execute", return_value=(True, '["build 0 I"]')) as execute:
+            player.play()
+        self.assertIsNone(player.stopped)
+        self.assertEqual(ref.sent, ["READY", "B 0 I", "END 1"])
+        self.assertIn("built infantry 9", model.tell.call_args.args[0][0][1])
+        briefing, tools = model.begin.call_args.args
+        self.assertIn("Agent play", briefing)
+        self.assertNotIn("You don't remember earlier turns", briefing)
+        self.assertTrue({"orders", "run", "history", "replay", "write_file"} <= {t["name"] for t in tools})
+        for t in tools:
+            schema = t["parameters"]
+            self.assertEqual(schema["required"], list(schema["properties"]))
+            self.assertFalse(schema["additionalProperties"])
+        container, command, files, state, seconds = execute.call_args.args
+        self.assertEqual((container, command, seconds), ("offline", "python plan.py", 60))
+        self.assertIn("plan.py", files)
+        self.assertNotIn("checkpoint", json.dumps(state))
+        self.assertEqual(state["cities"][1]["bread"], 0)
+        self.assertIsNone(state["cities"][3]["bread"])
+        self.assertIsNone(state["sites"][1]["wheat"])
+        self.assertEqual([u["id"] for u in state["units"]], [1, 2, 3, 4])
+        self.assertFalse((self.saved / "workspace.json").exists())
+        signature = agent.save(self.root, self.game, "star")
+        self.assertEqual(signature, agent.prepare(self.root, self.game, "star", "islets-9"))
+        next_game, _ = self.hand()
+        self.assertIn("Protect the port.", next_game.report())
+        self.assertEqual(next_game.tool("read_file", {"name": "plan.py", "offset": 0}), files["plan.py"])
+
+    def test_program_pauses_when_the_board_changes(self):
+        hand, ref = self.hand(TURN_7)
+        ref.answer("SEE 12 2 K 0 4 80 0 0 0 0 33", "PART -1 4 ambush")
+        with mock.patch.object(agent, "execute", return_value=(True, '["move 3 to 1,4", "build 0 I"]')):
+            result = hand.tool("run", {"command": "try", "play": True})
+        self.assertIn("Paused", result)
+        self.assertIn("cavalry 12", result)
+        self.assertEqual(len(ref.sent), 1)
+        self.assertIn(12, [u["id"] for u in hand.position()["units"]])
+
+    def test_program_cannot_name_a_host_file_or_play_unless_requested(self):
+        hand, ref = self.hand()
+        for name in ("../play.json", "/tmp/p", r"C:\p", "state.json", "", "."):
+            self.assertNotEqual(hand.tool("write_file", {"name": name, "content": "x"}), "Saved.")
+        self.assertEqual(hand.files, {})
+        with mock.patch.object(agent, "execute", side_effect=[(True, '["build 0 I"]'), (True, "broken"),
+                                                             (False, '["build 0 I"]')]):
+            for play_it in (False, True, True):
+                hand.tool("run", {"command": "calc", "play": play_it})
+        self.assertEqual(ref.sent, [])
+        hand.container = None
+        with mock.patch.object(agent, "execute") as run:
+            hand.tool("run", {"command": "anything", "play": True})
+            run.assert_not_called()
+
+    def test_history_only_uses_completed_matches_and_omits_private_fields(self):
+        for index, extra in enumerate(({}, {"agent": "someone-else"}, {"finished": None}, {"void": "crash"})):
+            path = self.root / f"old-{index}"
+            path.mkdir()
+            record = finished("agent-star", "naval", 1, **{"agent": "star", **extra})
+            (path / "play.json").write_text(json.dumps(record))
+            replay = [{"type": "header", "setup": ["MAP 8 6"], "command": "secret"},
+                      {"type": "turn", "player": 1, "round": 1, "orders": ["B 0 I"], "stderr": "secret"},
+                      {"type": "result", "winner": 1}]
+            (path / "replay.bbr").write_text("\n".join(map(json.dumps, replay)))
+        agent.prepare(self.root, self.game, "star", "islets-9")
+        hand, _ = self.hand()
+        only, = json.loads(hand.tool("history", {"bot": "naval", "offset": 0}))
+        self.assertNotIn("path", only)
+        self.assertIn("agent-star", hand.report())
+        self.assertNotIn("old-0", hand.report())
+        self.assertEqual(hand.replay(0, 0), '["MAP 8 6"]')
+        self.assertEqual(json.loads(hand.replay(0, 1)), [{"player": 1, "round": 1, "orders": ["B 0 I"]}])
+        self.assertEqual(hand.replay(-1, 1), "Unknown history game.")
+        (self.root / "old-0" / "replay.bbr").write_text('{"type":"turn"}')
+        self.assertEqual(hand.replay(0, 1), "No completed replay.")
+
+    def test_arena_archive_only_lists_replays_inside_the_season(self):
+        season = self.root / "arena/islets-9"
+        replay = season / "games/game/replay.bbr"
+        replay.parent.mkdir(parents=True)
+        replay.write_text('{"setup":["MAP 8 6"]}\n{"type":"result"}\n')
+        (season.parent / "outside.bbr").write_bytes(replay.read_bytes())
+        paths = ("../outside.bbr", "missing.bbr", "games/game/replay.bbr")
+        log = [json.dumps(dict(p1="naval", p2="trident", seed=1, winner=2, replay=path)) for path in paths]
+        (season / "games.jsonl").write_text("\n".join(log) + '\n{"incomplete"')
+        agent.prepare(self.root, self.game, "star", "islets-9")
+        hand, _ = self.hand()
+        game, = hand.history("trident", 0, 20)
+        self.assertFalse(game["own"])
+        self.assertEqual(hand.replay(game["game"], 0), '["MAP 8 6"]')
+
+    def test_only_offline_container_receives_programs(self):
+        def capture(command, **args):
+            self.assertEqual(command[:8], ["docker", "exec", "-i", "analysis", "timeout", "-k", "1", "15"])
+            self.assertEqual(json.loads(args["input_text"])["files"], {"calc.py": "print(7)"})
+            self.assertEqual(args["max_output"], agent.MAX_OUTPUT)
+            args["stdout"].write_text("7\n")
+            args["stderr"].write_text("")
+            return mock.Mock(stop=None, returncode=0)
+        with mock.patch.object(agent, "run_process", capture):
+            self.assertEqual(agent.execute("analysis", "python calc.py", {"calc.py": "print(7)"}, {}, 15),
+                             (True, "7\n"))
+
+
+class Schedule(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(entered(self, tempfile.TemporaryDirectory()))
+        self.root = site_files(self.tmp / "root")
+        self.plays = self.tmp / "plays"
+        for module in (combo, rated, agent):
+            entered(self, mock.patch.object(module, "ROOT", self.root))
+        entered(self, mock.patch.object(play, "PLAYS", self.plays))
+        entered(self, mock.patch.object(rated, "here", as_rated))
+        self.parser = argparse.ArgumentParser()
+        combo.commands(self.parser)
+
+    def command(self, *argv):
+        args = self.parser.parse_args(argv)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            args.run(args)
+        return out.getvalue()
+
+    def test_identification_budget_and_rated_rules(self):
+        self.command("create", "star", "--account")
+        with self.assertRaisesRegex(BenchmarkError, "already exists"):
+            self.command("create", "star", "--model", "scripted")
+        for name in ("..", "../other", "odd name", "space/child"):
+            with self.assertRaises(BenchmarkError):
+                self.command("create", name)
+        with self.assertRaisesRegex(BenchmarkError, "max-plan"):
+            self.command("play", "star", "--rated")
+        with self.assertRaisesRegex(BenchmarkError, "turn-seconds"):
+            self.command("play", "star", "--rated", "--turn-seconds", "30", "--max-plan", "40")
+        with self.assertRaisesRegex(BenchmarkError, "no rating"):
+            self.command("play", "star", "--rated", "--max-plan", "30", "--against", "unknown")
+        self.command("create", "other")
+        with self.assertRaisesRegex(BenchmarkError, "max-cost"):
+            self.command("play", "other", "--rated")
+
+    def test_rated_pair_resumes_and_is_published_separately(self):
+        self.command("create", "star")
+        runner = Runner({("trident", 1, 1001): 1, ("trident", 2, 1001): 0.5})
+        with mock.patch("bench.sandbox.Docker") as docker, mock.patch.object(play, "runner", return_value="runner"), \
+                mock.patch.object(play, "provider_key", return_value="fake"), \
+                mock.patch.object(play.OpenAI, "check", return_value=Usage()), \
+                mock.patch.object(rated, "run", runner):
+            docker.return_value.preflight.return_value = {"id": "kit"}
+            docker.return_value.offline.return_value = "offline"
+            args = ("play", "star", "--rated", "--against", "trident", "--max-cost", "20")
+            self.command(*args, "--max-games", "1")
+            self.command(*args)
+            self.command(*args)
+        self.assertEqual(runner.played, [("trident", 1, 1001), ("trident", 2, 1001)])
+        self.assertEqual(docker.return_value.close.call_count, 2)
+        for (bot, side, seed), cmd in runner.commands.items():
+            self.assertIn(f"--time{side}", cmd)
+            self.assertNotIn(f"--time{3-side}", cmd)
+        table = rated.standings(self.root, "islets", agents=True)
+        self.assertEqual(table["season"], "islets-9-agent")
+        row, = table["rows"]
+        self.assertEqual((row["player"], row["wins"], row["draws"]), ("agent-star", 1, 1))
+        self.assertEqual(row["rating"], rated.rating([(1735, 1), (1735, 0.5)])["rating"])
+        self.assertEqual(rated.standings(self.root, "islets")["rows"], [])
+        self.assertNotIn("fake", (self.root / "web/islets-agent-standings.js").read_text())
+        site = FakeSite()
+        with mock.patch.object(rated, "site", return_value=site):
+            self.command("publish")
+        batch = site.sent[0][1]
+        self.assertEqual((batch["season"], len(batch["games"])), ("islets-9-agent", 2))
+        replay = gzip.decompress(base64.b64decode(batch["games"][0]["replay"]))
+        self.assertNotIn(b"settings.json", replay)
+        self.assertIn(b"agent-star", replay)
+
+    def test_unfinished_wrong_mode_and_repeated_games_are_excluded(self):
+        base = finished("agent-star", "naval", 1, agent="star", season="islets-9-agent", limits=agent.LIMITS)
+        for changes in ({"void": "gave up"}, {"finished": None}, {"agent": None}, {"round_limit": 5},
+                        {"limits": rated.LIMITS}, {"agent": "someone-else"}):
+            kept({**base, **changes})
+        kept(dict(base))
+        kept(dict(base))
+        self.assertEqual(len(rated.counted("islets-9-agent")), 1)
+
+    def test_direct_challenge_of_a_guest_outside_the_schedule(self):
+        kept(finished("agent-star", "a-guest", 1, agent="star", season="islets-9-agent", limits=agent.LIMITS))
+        row, = rated.standings(self.root, "islets", agents=True)["rows"]
+        self.assertEqual(row["rating"], rated.rating([(1500, 1)])["rating"])
+        self.assertNotIn("a-guest", rated.leaderboard(self.root, "islets")[1])
+
+    def test_a_void_game_cannot_overwrite_an_agents_work(self):
+        self.command("create", "star", "--model", "scripted")
+        saved = self.plays / "agents/star/workspace.json"
+        saved.write_text('{"strategy.md":"previous notes"}')
+
+        def stopped(game, stop):
+            path = game.directory / "workspace.json"
+            self.assertEqual(path.read_bytes(), saved.read_bytes())
+            path.write_text('{"strategy.md":"unfinished notes"}')
+            return Runner({("naval", 1, 1001): "void"})(game, stop)
+
+        with mock.patch.object(play, "runner", return_value="runner"), mock.patch.object(rated, "run", stopped):
+            self.command("play", "star", "--rated", "--against", "naval", "--max-games", "1")
+        self.assertEqual(json.loads(saved.read_text()), {"strategy.md": "previous notes"})
+        self.assertEqual(rated.counted("islets-9-agent"), [])
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node for the site's rating model")
+    def test_learning_agents_follow_the_sites_deviation_floor(self):
+        games = [(1200, i % 2) for i in range(60)] + [(1300, 1)] * 8
+        data = subprocess.check_output(["node", "--input-type=module", "-", str(ROOT / "site/rating-model.mjs"),
+                                        json.dumps([games])], input=SITES_RATING, text=True)
+        expected, = json.loads(data)
+        actual = rated.rating(games, adaptive=True)
+        self.assertEqual((actual["rating"], actual["interval"], actual["deviation"]),
+                         (expected["elo"], expected["interval"], expected["deviation"]))
+        self.assertGreater(actual["rating"], rated.rating(games)["rating"])
+
+    @unittest.skipUnless(runner_built(), "needs the release runner")
+    def test_scripted_real_match_is_replayable_but_never_exported(self):
+        self.command("create", "smoke", "--model", "scripted")
+        self.command("play", "smoke", "--rated", "--against", "trident", "--max-games", "1")
+        record, = rated.counted("islets-9-agent")
+        self.assertEqual(record["agent"], "smoke")
+        raw, stripped = self.plays / record["id"] / "replay.bbr", self.tmp / "stripped.bbr"
+        public = rated.public(raw.read_bytes(), ["agent-smoke", "trident"], agents=True)
+        self.assertNotIn(b"settings.json", public)
+        for line in public.splitlines():
+            event = json.loads(line)
+            self.assertFalse(any(event.get("stderr", [])))
+            self.assertNotIn("debug", event)
+        stripped.write_bytes(public)
+        for replay in (raw, stripped):
+            subprocess.run([str(play.runner()), "replay", str(replay)], check=True, capture_output=True)
+        self.assertEqual(rated.standings(self.root, "islets", agents=True)["rows"], [])

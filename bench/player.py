@@ -1,7 +1,6 @@
-"""Plays one side of a game with a model in the player's place (SPEC §5,
-mode 1). The model is shown what a player sees, and gives its orders by
-calling tools, a turn at a time and off the clock. It writes no code and
-runs none: all it can do is what `hand.py` offers.
+"""Plays one side with a model. It sees only the player's view and gives
+orders through tools. A by-hand player gets only hand.py. An offline
+agent also gets agent.py's memory, history and isolated code execution.
 
 The runner starts this as it starts any bot, and gives its seat a time of
 its own for a turn with --time1 or --time2:
@@ -28,7 +27,7 @@ import traceback
 from dataclasses import asdict
 from pathlib import Path
 
-from .hand import Hand, bb, tools
+from .hand import Hand, bb
 from .models import ModelError, Usage, cost, make
 
 # What a turn may use, unless the settings say otherwise: the model's
@@ -87,7 +86,11 @@ class Player:
         self.journal = journal or Journal(settings["directory"])
         self.model = model or make(settings, self.journal.log)
         self.read = read
-        self.hand = Hand(read, write)
+        if settings.get("agent"):
+            from .agent import AgentHand
+            self.hand = AgentHand(read, write, settings)
+        else:
+            self.hand = Hand(read, write)
         # What the player remembers from its last turn.
         self.notes, self.cut_short, self.last_orders = "", False, []
         self.usage = Usage()
@@ -125,7 +128,7 @@ class Player:
             self.journal.write("briefing.txt", briefing)
             if hasattr(self.model, "watch"):
                 self.model.watch(hand)
-            self.model.begin(briefing, tools(limits["notes"], hand.rules.auto_capture))
+            self.model.begin(briefing, hand.tools(limits["notes"]))
             hand.write("READY")
             while hand.over is None:
                 first = self.read()
@@ -169,6 +172,8 @@ class Player:
                 results, done = [], []
                 try:
                     for call in reply.calls:
+                        if self.settings.get("agent") and time.monotonic() - started >= limits["seconds"]:
+                            ended = "time"
                         if ended is not None or hand.won:
                             text = "Not done: your turn was already over."
                         elif call.arguments is None:

@@ -1,0 +1,81 @@
+"""Offline Islets agents. One profile, one workspace, one game at a time."""
+
+import math
+import re
+
+from . import agent, play, rated
+from .run import write_json
+from .sandbox import BenchmarkError, ROOT
+
+
+def commands(parser):
+    actions = parser.add_subparsers(dest="action", required=True)
+    create = actions.add_parser("create", help="create an Islets agent with a permanent name and model")
+    create.add_argument("agent", metavar="NAME")
+    create.add_argument("--model", default="gpt-6.3-astra", help="model id (default gpt-6.3-astra), or scripted to test")
+    create.add_argument("--effort", default="xhigh", help="reasoning effort (default xhigh)")
+    create.add_argument("--account", action="store_true", help="use Codex or Claude Code on an account instead of an API key")
+    create.set_defaults(provider="openai", auth_file=None)
+
+    game = actions.add_parser("play", help="play one trial or resume a rated schedule")
+    game.add_argument("agent", metavar="NAME")
+    game.add_argument("--against", metavar="BOT", help="one reference bot, season entry or guest, also with --rated")
+    game.add_argument("--rated", action="store_true", help="play both seats on tournament maps, defaulting to the by-hand schedule")
+    game.add_argument("--maps", type=int, default=1, help="first N tournament maps for rated games (default 1)")
+    game.add_argument("--max-games", type=int, help="stop this rated run after N games")
+    game.add_argument("--max-cost", type=float, help="dollar limit for an API run, required with --rated")
+    game.add_argument("--prices", help="API prices in dollars per million tokens, input,output or input,cached,written,output")
+    game.add_argument("--auth-file", help="optional alternative Codex auth.json")
+    game.add_argument("--max-plan", type=float, help="account usage percentage at which to stop starting rated games")
+    game.add_argument("--at-max-plan", choices=("stop", "finish"), help="stop or finish the current game (default finish)")
+    trial = game.add_argument_group("single trial")
+    trial.add_argument("--side", type=int, choices=(1, 2), default=1)
+    trial.add_argument("--seed", type=int, default=1)
+    trial.add_argument("--rounds", type=int, help="use a shorter game")
+    trial.add_argument("--verbose", action="store_true", help="show orders and notes")
+    for name, value in agent.LIMITS.items():
+        trial.add_argument("--" + ("" if name == "notes" else "turn-") + name, type=int, default=value,
+                           help=f"default {value}")
+    game.set_defaults(track="islets", at_once=1, no_check=False, list=False, standings=False, publish=False)
+    actions.add_parser("standings", help="recalculate the agent leaderboard from local games")
+    actions.add_parser("publish", help="send public rated replays to the site with the runner token")
+    parser.set_defaults(run=command)
+
+
+def command(args):
+    if args.action == "standings":
+        print(rated.shown(rated.refresh(ROOT, agents=True)))
+        return
+    if args.action == "publish":
+        rated.publish(ROOT, "islets", agents=True)
+        return
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,23}", args.agent):
+        raise BenchmarkError("agent names start with a lowercase letter and use up to 24 letters, digits or dashes")
+    profile = play.PLAYS / "agents" / args.agent / "profile.json"
+    player = agent.player_id(args.agent)
+    if args.action == "create":
+        if not args.model or not args.effort or (args.model == "scripted" and args.account):
+            raise BenchmarkError("give a model and effort, or use scripted without --account")
+        provider = play.provider_of(args)
+        if profile.parent.exists():
+            raise BenchmarkError(f"agent {args.agent} already exists")
+        profile.parent.mkdir(parents=True)
+        write_json(profile, dict(model=args.model, effort=args.effort, provider=provider, account=args.account))
+        print(f"Created {player} ({args.model}, {provider}). Its private files are in {profile.parent}.")
+        return
+    saved = play.read_json(profile)
+    if not saved:
+        raise BenchmarkError(f"create the agent first with python benchmark.py combo create {args.agent}")
+    args.model, args.effort = saved["model"], saved["effort"]
+    args.account, args.provider = saved["account"], saved["provider"]
+    if args.max_cost is not None and (not math.isfinite(args.max_cost) or args.max_cost <= 0):
+        raise BenchmarkError("--max-cost must be a finite positive amount")
+    if args.rated:
+        # The rated scheduler holds the same lock for the entire run.
+        return play.play(args)
+    if not args.against:
+        raise BenchmarkError("give --against BOT for a trial, or --rated for rated games")
+    if args.maps != 1:
+        raise BenchmarkError("--maps is for --rated, use --seed for a trial")
+    with rated.hold(player):
+        return play.play(args)

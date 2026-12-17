@@ -426,6 +426,17 @@ Rated games give a model a rating on the bots' scale:
 - **The table.** `--rated` and `--standings` write [web/islets-hand-standings.js](web/islets-hand-standings.js), and the arena writes it again when the bots' ratings change. Like the bots' table it is committed, and a clone without the games keeps it as it came. It holds no row for `scripted`. Its games belong to the bots' season: they are kept under `<season>-hand`, and a new season of bots starts a new table. The homepage lists the players as "LLMs by hand" once there is one. A player's page has its rating, its record against each bot, what its turns took, and the season's bots that the same model built.
 - **Publishing.** `--publish` sends the site the rated games it doesn't have, as the season `<season>-hand`, with the runner's token from `~/.bitbath/runner.json`. A replay is sent without the command lines that started its players and without what they wrote to stderr. The table reaches the site when the file is committed and pushed.
 
+### Offline agents
+
+An [Islets agent](COMBO.md) can plan and give orders, write and run programs, study completed matches and keep its strategy and code between games. It earns a rating against existing bots. The Islets leaderboard lists these players under **Agents**. Their results leave the one-second tournament and by-hand standings unchanged.
+
+```bash
+python benchmark.py combo create astra --model gpt-6.3-astra --effort xhigh --account
+python benchmark.py combo play astra --rated --against trident --max-plan 40
+```
+
+See [Offline agents](COMBO.md) for setup, trials, the full rated schedule and publishing replays.
+
 ### Uploaded bots
 
 Players can upload Islets bots to the hosted site and have them rated against the season's field. Each version is a guest, which a runner on the machine that holds the arena adds and plays.
@@ -507,6 +518,7 @@ python kits/python/test_bitbath.py
 python -m unittest bench.test_bench
 python -m unittest bench.test_play
 python -m unittest bench.test_rated
+python -m unittest bench.test_combo
 python -m unittest bench.test_codex
 python -m unittest bench.test_claude
 python tests/test_bot_index.py

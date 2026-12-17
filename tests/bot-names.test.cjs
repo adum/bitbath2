@@ -12,6 +12,24 @@ const { name, handName } = page.BitbathBots;
 // The hyphen of GPT‑6, which doesn't break across lines.
 const GPT = "GPT" + String.fromCharCode(0x2011);
 
+test("agents get a distinct name, season and turn limits on the active Islets board", () => {
+  const field = { season: "islets-3" };
+  const row = { model: "gpt-6.3-astra", effort: "xhigh", provider: "codex", wins: 4, losses: 1, draws: 2 };
+  const hand = { against: field.season, season: "islets-3-hand", rows: [{ ...row, player: "astra-hand" }] };
+  const agent = { against: field.season, season: "islets-3-agent", limits: { seconds: 1800 },
+    rows: [{ ...row, player: "agent-iris", agent: "iris" }] };
+  const [manual, iris] = page.BitbathBots.modelPlayers(field, hand, agent);
+  assert.equal(manual.kind, "hand");
+  assert.equal(iris.name, "Iris · " + GPT + "6.3 Astra · xhigh · Codex");
+  assert.equal(iris.id, "agent-iris");
+  assert.equal(iris.kind, "agent");
+  assert.equal(iris.games, 7);
+  assert.equal(iris.season, "islets-3-agent");
+  assert.equal(iris.limits.seconds, 1800);
+  assert.equal(page.BitbathBots.modelPlayers({ season: "islets-4" }, hand, agent).length, 0);
+  assert.equal(page.BitbathBots.modelPlayers(field, hand, null).length, 1);
+});
+
 test("a bot's id reads as a name", () => {
   assert.equal(name("gpt-6-3-astra-4h"), GPT + "6.3 Astra 4h");
   assert.equal(name("claude-opus-5-5"), "Claude Opus 5.5");
