@@ -93,6 +93,7 @@ The bot is [web/autopilot.js](web/autopilot.js). It is plain JavaScript, so it l
 **Tasks** let Autopilot handle specific units while you play the rest. Select a wagon and choose **Assign task** to shuttle wheat between a site and a city. Choose **Edit** to change the route or select **None** and save to cancel the task.
 
 - Choose **From** and **To** from the lists or click **Pick** and select a ringed location on the map. **Esc** returns to the editor. **Auto** leaves the choice to Autopilot. Only **Save route** applies the changes.
+- The lists explain why a wagon can't use a site, Field or city. Only usable choices get purple rings. **Auto** previews the nearest route and can adapt when the wagon moves. If a saved route becomes impossible, **Edit** keeps both ends and offers a nearby replacement when available.
 - In Autopilot settings, click **Field** and choose hexes to add or remove markers. Press **Esc** or **Done** to stop. A wagon gathering from a Field uses sites within two hexes of it.
 - **Run tasks** chooses the start or end of your turn. A new task first runs when you end the current turn. **Play turn** and **Autoplay** run the tasks first, then play the rest.
 - **Taking a unit back:** an order of your own to a unit with a task puts its task off to your next turn. A task that can't go on, say because an enemy stands on its site, hands its unit back with the reason, and **Next unit** (**N**) goes to it. If that happens as you end the turn, the turn stays open; end it again to go on. Otherwise **Next unit** skips units on tasks.
@@ -520,5 +521,7 @@ To test city build shortcuts in a browser, open [the build shortcut test](http:/
 The [board selection test](http://localhost:8000/tests/board-selection.html) checks clicks, taps, cycling, city access, zoom and group selection on Micro and Islets. It compares movement ranges with the route planner and checks passengers before and after their ship moves.
 
 The [end-turn test](http://localhost:8000/tests/end-turn.html) checks remaining actions, automatic orders, capture progress, optional builds, row selection, cancellation and keyboard confirmation.
+
+The [wagon route test](http://localhost:8000/tests/wagon-routes.html) checks Gather wheat on Islets seed 77905, including the lists, map picker, Auto, saving, repairs and later interruptions.
 
 The [sound test](http://localhost:8000/tests/sound-volume.html) renders every effect at 50% and 100% in the browser. It checks mute and overlapping sounds without playing through your speakers or changing your saved volume.

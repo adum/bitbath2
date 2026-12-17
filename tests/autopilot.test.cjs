@@ -232,6 +232,47 @@ test("a wagon told to gather from a site brings its wheat to the city it was tol
   assert.deepEqual(game.handBacks.filter((h) => h.size), [], "the wagon is never handed back");
 });
 
+test("Islets 77905 offers Wagon 4 only sites and cities it can reach over land", async () => {
+  const engine = await newEngine();
+  const setup = engine.setup(config("islets") + "\nseed = 77905");
+  engine.load(setup.join("\n"), "");
+  const world = new Kit.World(setup);
+  engine.push("T 1");
+  const view = Kit.View.fromState(world, engine.seek(1), 1);
+  const kit = new Kit.Kit(world, view);
+  const wagon = view.units.get(4);
+  const site = view.sites[0];
+  const markers = [
+    { id: 1, kind: "field", q: site.q + 2, r: site.r },
+    { id: 2, kind: "field", q: view.sites[1].q, r: view.sites[1].r },
+  ];
+  const choices = () => Autopilot.MANIFEST.tasks.gather.choices(kit, wagon, markers);
+  const plan = (/** @type {any} */ slots) => Autopilot.plan(world, view, [], {
+    mode: "tasks", assignments: { 4: { task: "gather", slots } }, markers,
+  });
+  assert.ok(kit.distanceField([site.hex]).get(world.index(wagon.hex)) > wagon.mp);
+  assert.deepEqual(choices().from().places.map(s => s.id), [0]);
+  assert.deepEqual(choices().suggest({}), { from: { site: 0 }, to: { city: 0 } });
+  assert.match(plan({}).status.get(4), /Site 0, for City 0/);
+  for (const id of [1, 2, 3]) {
+    const from = { site: id };
+    assert.match(choices().from(from).error, /island/);
+    assert.equal(choices().from(from).error, plan({ from }).handBack.get(4));
+    assert.deepEqual(choices().suggest({ from }).from, { site: 0 });
+  }
+  assert.equal(choices().from({ marker: 1 }).error, "");
+  assert.match(choices().from({ marker: 2 }).error, /within 2 hexes/);
+  assert.match(choices().from({ marker: 3 }).error, /taken off/);
+  assert.match(choices().to({ city: 1 }).error, /isn't yours/);
+  view.cities[1].owner = 1;
+  assert.match(choices().to({ city: 1 }).error, /island/);
+  assert.equal(choices().to({ city: 1 }).error, plan({ to: { city: 1 } }).handBack.get(4));
+  view.cities[0].owner = 2;
+  assert.match(choices().to().error, /no city/);
+  wagon.carrier = 5;
+  assert.match(choices().from().error, /aboard/);
+});
+
 test("a wagon whose site an enemy stands on is handed back, with no orders", async () => {
   const engine = await newEngine();
   const setup = engine.setup(config("islets") + "\nseed = 1002");

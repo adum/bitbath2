@@ -1332,10 +1332,18 @@
       return last ? last + " " + when : when;
     }
 
-    /** Save both endpoints at once. Cancelling an edit leaves the active task intact.
+    /** @param {number} id @param {string} task */
+    taskChoices(id, task) {
+      const unit = this.kit.view.units.get(id);
+      return unit && Pilot.MANIFEST.tasks[task]?.choices?.(this.kit, unit, this.tasks.markers);
+    }
+
+    /** Recheck both endpoints against the current board before replacing any orders.
      * @param {number} id @param {string} task @param {Record<string, any>} slots */
     assign(id, task, slots) {
       if (task) {
+        const choices = this.taskChoices(id, task);
+        if (choices && Object.keys(Pilot.MANIFEST.tasks[task].slots).some(name => choices[name](slots[name]).error)) return false;
         this.routes.delete(id);
         this.tasks.assignments[id] = { task, slots };
       } else delete this.tasks.assignments[id];
@@ -1346,6 +1354,7 @@
       this.saveTasks();
       this.update();
       V.draw();
+      return true;
     }
 
     /** Starts putting markers of a kind on the map, or stops if that kind was being put. @param {string} kind */
@@ -1384,7 +1393,15 @@
         this.problem = "Choose " + this.takesWords(slot.takes) + " on the map.";
         return this.render();
       }
-      this.picking.slots[this.picking.slot] = ref;
+      const draft = this.picking;
+      const choices = this.taskChoices(draft.unit, draft.task);
+      const error = choices?.[draft.slot](ref).error;
+      if (error) {
+        const alternative = choices.suggest({ ...draft.slots, [draft.slot]: ref })[draft.slot];
+        this.problem = error + (alternative ? " Try " + this.refName(alternative) + "." : "");
+        return this.render();
+      }
+      draft.slots[draft.slot] = ref;
       this.stopPointing();
     }
 
@@ -1449,17 +1466,29 @@
       return words.length > 1 ? words.slice(0, -1).join(", ") + " or " + words[words.length - 1] : words[0] || "a place";
     }
 
+    /** Named choices shared by the menus and the map picker. @param {string[]} takes */
+    slotRefs(takes) {
+      const view = this.kit.view;
+      const refs = [];
+      for (const kind of takes) {
+        if (kind === "site") for (const s of view.sites) refs.push({ site: s.id });
+        if (kind === "city") for (const c of view.myCities()) refs.push({ city: c.id });
+        if (kind.startsWith("marker:")) for (const m of this.tasks.markers) if (m.kind === kind.slice(7)) refs.push({ marker: m.id });
+      }
+      return refs;
+    }
+
     /** The hexes the slot being picked could point at, to ring on the map. @returns {number[][]} */
     pickable() {
       const slot = this.pickedSlot();
-      if (!slot || !this.kit) return [];
-      const view = this.kit.view;
-      /** @type {number[][]} */
+      const draft = this.picking;
+      if (!slot || !draft || !this.kit) return [];
+      const choices = this.taskChoices(draft.unit, draft.task);
       const hexes = [];
-      for (const kind of slot.takes) {
-        if (kind === "site") hexes.push(...view.sites.map((/** @type {any} */ s) => s.hex));
-        else if (kind === "city") hexes.push(...view.myCities().map((/** @type {any} */ c) => c.hex));
-        else if (kind.startsWith("marker:")) hexes.push(...this.tasks.markers.filter((m) => m.kind === kind.slice(7)).map((m) => [m.q, m.r]));
+      for (const ref of this.slotRefs(slot.takes)) {
+        if (choices?.[draft.slot](ref).error) continue;
+        const hex = this.refHex(ref);
+        if (hex) hexes.push(hex);
       }
       return hexes;
     }
@@ -1474,7 +1503,7 @@
     pickingNote() {
       const slot = this.pickedSlot();
       if (!slot || !this.picking) return "";
-      return "Click " + this.takesWords(slot.takes) + " on the map.";
+      return "Click " + this.takesWords(slot.takes) + " with a purple ring.";
     }
 
     /** Show assignments in settings as well as the unit roster. */
@@ -1526,17 +1555,46 @@
       taskMenu.value = task;
       taskMenu.onchange = () => this.editTask(id, taskMenu.value, {});
       const info = Pilot.MANIFEST.tasks[task];
+      const save = el("button", info ? "Save route" : "Save", "primary");
       if (info) {
+        const choices = this.taskChoices(id, task);
+        const names = Object.keys(info.slots);
+        const note = el("div", "", "task-preview");
+        note.setAttribute("role", "status");
+        const refresh = () => {
+          if (!choices) return;
+          const nearest = choices.suggest(slots);
+          const route = names.map(name => slots[name] || nearest[name]);
+          const errors = names.map(name => choices[name](slots[name]).error);
+          const fixes = names.filter((name, i) => errors[i] && nearest[name]);
+          save.disabled = errors.some(Boolean);
+          note.classList.toggle("warn", save.disabled);
+          note.replaceChildren();
+          if (route.every(Boolean) && names.some(name => !slots[name])) {
+            note.append(el("b", (save.disabled ? "" : "Nearest route · ") + route.map(ref => this.refName(ref)).join(" → ")));
+          }
+          if (save.disabled) note.append(el("div", [...new Set(errors.filter(Boolean))].join(" ")));
+          if (fixes.length) {
+            const fix = el("button", "Use " + fixes.map(name => this.refName(nearest[name])).join(" → "));
+            fix.onclick = () => {
+              for (const name of fixes) slots[name] = nearest[name];
+              this.editTask(id, task, slots);
+            };
+            note.append(fix);
+          }
+        };
         editor.append(el("div", info.about, "muted"));
         for (const [name, slot] of Object.entries(info.slots)) {
           const menu = select(slot.label);
-          menu.append(new Option("Auto · " + slot.any, ""));
-          const add = (/** @type {any} */ ref) => menu.append(new Option(this.refName(ref), JSON.stringify(ref)));
-          for (const kind of slot.takes) {
-            if (kind === "site") for (const s of view.sites) add({ site: s.id });
-            if (kind === "city") for (const c of view.myCities()) add({ city: c.id });
-            if (kind.startsWith("marker:")) for (const m of this.tasks.markers) if (m.kind === kind.slice(7)) add({ marker: m.id });
-          }
+          const add = (/** @type {any} */ ref) => {
+            const hint = choices?.[name](ref).hint;
+            const label = ref ? this.refName(ref) : "Auto · " + slot.any;
+            const option = new Option(label + (hint ? " · " + hint : ""), ref ? JSON.stringify(ref) : "");
+            option.disabled = !!hint;
+            menu.append(option);
+          };
+          add(undefined);
+          for (const ref of this.slotRefs(slot.takes)) add(ref);
           if (slots[name]) {
             const value = JSON.stringify(slots[name]);
             if (!Array.from(menu.options).some(o => o.value === value)) add(slots[name]);
@@ -1545,8 +1603,10 @@
           menu.onchange = () => {
             if (menu.value) slots[name] = JSON.parse(menu.value);
             else delete slots[name];
+            refresh();
           };
           const pick = el("button", "Pick");
+          pick.disabled = !!choices?.[name]().error;
           pick.setAttribute("aria-label", "Pick " + slot.label + " on the map");
           pick.onclick = () => {
             this.picking = { unit: id, slot: name, task, slots };
@@ -1560,11 +1620,13 @@
           };
           menu.parentElement?.after(pick);
         }
+        editor.append(note);
+        refresh();
       }
-      const save = el("button", info ? "Save route" : "Save", "primary");
       save.onclick = () => {
-        dialog.close();
-        if (this.kit.view.units.get(id)?.owner === this.human && !this.closed && !this.over) this.assign(id, task, slots);
+        if (this.kit.view.units.get(id)?.owner !== this.human || this.closed || this.over) return dialog.close();
+        if (this.assign(id, task, slots)) dialog.close();
+        else this.editTask(id, task, slots);
       };
       editor.append(save);
       if (!dialog.open) dialog.showModal();
@@ -1666,7 +1728,7 @@
       const unit = this.unit();
       const job = unit && this.tasks.assignments[unit.id];
       const task = job && Pilot.MANIFEST.tasks[job.task];
-      if (unit && task) {
+      if (unit && task && !this.picking) {
         const at = v.unitPos.get(unit.carrier || unit.id);
         const points = [at ? [at[0], at[1]] : V.center(unit.q, unit.r)];
         for (const name of Object.keys(task.slots)) {
@@ -1689,13 +1751,18 @@
       }
       // While a slot is being picked, a ring on each place it could take.
       if (this.picking) {
-        ctx.strokeStyle = PILOT_COLOR;
-        ctx.lineWidth = Math.max(1.5, s * 0.08);
-        ctx.setLineDash([s * 0.18, s * 0.14]);
+        const width = Math.max(2, s * 0.1);
         for (const hex of this.pickable()) {
           const [x, y] = V.center(hex[0], hex[1]);
           V.hexPath(ctx, x, y, s * 0.86);
+          ctx.strokeStyle = "rgba(25, 10, 42, .75)";
+          ctx.lineWidth = width + 2;
           ctx.stroke();
+          ctx.strokeStyle = PILOT_COLOR;
+          ctx.lineWidth = width;
+          ctx.setLineDash([s * 0.3, s * 0.13]);
+          ctx.stroke();
+          ctx.setLineDash([]);
         }
       }
       ctx.restore();
@@ -2563,10 +2630,10 @@
       const t = reducedMotion.matches ? 1 : Math.min(1, (performance.now() - this.selectionStart) / SELECT_MS);
       this.lift = t === 1 ? 1 : 1 - Math.exp(-6 * t) * Math.cos(8 * t);
       const unit = this.unit();
-      if (this.over || !this.myTurn() || !this.kit) return;
+      if (this.over || !this.myTurn() || !this.kit || this.picking) return;
       const s = v.geo.size;
       if (unit && this.reach.size) this.drawReach(ctx, t);
-      const hover = unit && !this.picking && !this.marking ? v.hover : null;
+      const hover = unit && !this.marking ? v.hover : null;
       const direct = hover && !this.sel?.group && this.reach.has(this.world.index(hover));
       const preview = hover && !direct && !this.kit.view.enemyAt(hover) ? this.moveOptions(hover).moves : [];
       this.drawRoutes(ctx, preview, !!direct);

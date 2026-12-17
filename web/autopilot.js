@@ -86,6 +86,7 @@ var BitbathAutopilot = (function () {
    * taking the kinds of thing in `takes`, tried in that order when the
    * player clicks a hex: "site", "city", "hex", or "marker:" and a marker's
    * kind. A slot left empty is the autopilot's to choose, as `any` says.
+   * `choices` checks each slot for the editor and the task itself.
    * `badge` is the letter on the units that have it.
    *
    * In plan(), a task is {task, slots}, each slot one of {site: id},
@@ -100,6 +101,7 @@ var BitbathAutopilot = (function () {
         about: "Shuttle wheat from a site to a city on this island.",
         badge: "G",
         units: "carry",
+        choices: gatherChoices,
         slots: {
           from: { label: "From", takes: ["marker:field", "site"], any: "nearest site" },
           to: { label: "To", takes: ["city"], any: "city nearest the sites" },
@@ -117,6 +119,8 @@ var BitbathAutopilot = (function () {
    * @param {any} world
    */
   function geography(world) {
+    const cached = geographies.get(world);
+    if (cached) return cached;
     const n = world.width * world.height;
     /** @param {(h: number[]) => boolean} ok */
     const pieces = (ok) => {
@@ -140,11 +144,89 @@ var BitbathAutopilot = (function () {
       }
       return id;
     };
-    return { land: pieces((h) => world.passable(h)), sea: pieces((h) => world.navigable(h)) };
+    const geo = { land: pieces((h) => world.passable(h)), sea: pieces((h) => world.navigable(h)) };
+    geographies.set(world, geo);
+    return geo;
   }
 
   /** @type {WeakMap<object, {land: Int32Array, sea: Int32Array}>} */
   const geographies = new WeakMap();
+
+  /**
+   * Check the two ends independently so either end of an old route can be
+   * repaired first. Terrain and ownership constrain the choices. Traffic
+   * and enemies can change before the wagon moves, so check those on its turn.
+   * @param {any} kit @param {any} wagon @param {any[]} markers
+   */
+  function gatherChoices(kit, wagon, markers) {
+    const { world, view } = kit;
+    const land = geography(world).land;
+    const home = land[world.index(wagon.hex)];
+    const local = (/** @type {any} */ place) => home >= 0 && land[world.index(place.hex)] === home;
+    const sites = view.sites.filter(local);
+    const cities = view.myCities().filter(local);
+    const available = (/** @type {any[]} */ places) => ({ places, error: "", hint: "" });
+    const unavailable = (/** @type {string} */ error, /** @type {string} */ hint) => ({ places: [], error, hint });
+    const aboard = wagon.carrier ? unavailable("It's aboard a transport.", "wagon aboard") : null;
+    /** @param {any} [ref] */
+    function from(ref) {
+      if (aboard) return aboard;
+      if (ref?.site !== undefined) {
+        const site = view.sites.find((/** @type {any} */ s) => s.id === ref.site);
+        if (!site) return unavailable("Site " + ref.site + " isn't on the map.", "missing");
+        if (!local(site)) return unavailable("Site " + site.id + " isn't on this wagon's island.", "another island");
+        return available([site]);
+      }
+      if (ref?.marker !== undefined) {
+        const marker = markers.find(m => m.id === ref.marker && m.kind === "field");
+        if (!marker) return unavailable("Its Field marker has been taken off the map.", "removed");
+        const nearby = sites.filter((/** @type {any} */ s) => Kit.distance(s.hex, [marker.q, marker.r]) <= TUNE.fieldReach);
+        if (!nearby.length) return unavailable("No site on this island is within " + TUNE.fieldReach + " hexes of its Field marker.", "no local site nearby");
+        return available(nearby);
+      }
+      return sites.length ? available(sites) : unavailable("There's no site on its island.", "no local site");
+    }
+    /** @param {any} [ref] */
+    function to(ref) {
+      if (aboard) return aboard;
+      if (ref?.city !== undefined) {
+        const city = view.cities.find((/** @type {any} */ c) => c.id === ref.city);
+        if (!city || city.owner !== view.player) return unavailable("City " + ref.city + " isn't yours any more.", "no longer yours");
+        if (!local(city)) return unavailable("City " + city.id + " isn't on this wagon's island.", "another island");
+        return available([city]);
+      }
+      return cities.length ? available(cities) : unavailable("You have no city on its island.", "no local city");
+    }
+    // A suggestion for the editor only. Leave Auto free to adapt when the task runs.
+    const suggest = (/** @type {any} */ slots) => {
+      const source = from(slots.from);
+      const open = (source.error ? from() : source).places.filter((/** @type {any} */ s) => !view.enemyAt(s.hex));
+      const best = nearestSite(world.index(wagon.hex), open, s => kit.distanceField([s.hex]));
+      const city = open.length ? nearestCity(cities, open) : null;
+      return { from: best && { site: best.site.id }, to: city && { city: city.id } };
+    };
+    return { from, to, suggest };
+  }
+
+  /** @param {any[]} cities @param {any[]} sites */
+  function nearestCity(cities, sites) {
+    const gap = (/** @type {any} */ c) => Math.min(...sites.map(s => Kit.distance(s.hex, c.hex)));
+    return cities.slice().sort((a, b) => gap(a) - gap(b) || a.id - b.id)[0];
+  }
+
+  /** Prefer sites no other wagon is heading to this turn.
+   * @param {number} at @param {any[]} sites @param {(site: any) => Map<number, number>} fieldFor @param {Set<number>} [claimed] */
+  function nearestSite(at, sites, fieldFor, claimed) {
+    /** @type {null | {site: any, field: Map<number, number>, cost: number, busy: number}} */
+    let best = null;
+    for (const site of sites) {
+      const field = fieldFor(site);
+      const cost = field.get(at);
+      const busy = claimed?.has(site.id) ? 1 : 0;
+      if (cost !== undefined && (!best || busy < best.busy || (busy === best.busy && cost < best.cost))) best = { site, field, cost, busy };
+    }
+    return best;
+  }
 
   class Autopilot extends Kit.Bot {
     constructor() {
@@ -171,9 +253,7 @@ var BitbathAutopilot = (function () {
 
     /** @param {any} view */
     onTurn(view) {
-      let geo = geographies.get(this.world);
-      if (!geo) geographies.set(this.world, (geo = geography(this.world)));
-      this.geo = geo;
+      this.geo = geography(this.world);
       this.memo = new Map();
       this.tasks();
       if (this.mode === "tasks") return;
@@ -285,37 +365,16 @@ var BitbathAutopilot = (function () {
      */
     gather(w, slots) {
       const view = this.view;
-      if (w.carrier) return this.handBack(w, "It's aboard a transport.");
-      const land = this.landOf(w.hex);
+      const choices = gatherChoices(this, w, this.markers);
       const on = (/** @type {any} */ place) => w.q === place.q && w.r === place.r;
       const near = (/** @type {any} */ s) => "Site " + s.id;
-      const from = slots.from || {};
-      let sites = view.sites.filter((/** @type {any} */ s) => this.landOf(s.hex) === land);
-      if (from.site !== undefined) {
-        const site = view.sites.find((/** @type {any} */ s) => s.id === from.site);
-        if (!site) return this.handBack(w, "Site " + from.site + " isn't on the map.");
-        if (this.landOf(site.hex) !== land) return this.handBack(w, near(site) + " isn't on this wagon's island.");
-        sites = [site];
-      } else if (from.marker !== undefined) {
-        const marker = this.markers.find((m) => m.id === from.marker);
-        if (!marker) return this.handBack(w, "Its Field marker has been taken off the map.");
-        sites = sites.filter((/** @type {any} */ s) => Kit.distance(s.hex, [marker.q, marker.r]) <= TUNE.fieldReach);
-        if (!sites.length) return this.handBack(w, "No site on this island is within " + TUNE.fieldReach + " hexes of its Field marker.");
-      }
-      if (!sites.length) return this.handBack(w, "There's no site on its island.");
+      const { places: sites, error } = choices.from(slots.from);
+      if (error) return this.handBack(w, error);
       const open = sites.filter((/** @type {any} */ s) => !view.enemyAt(s.hex));
       if (!open.length) return this.handBack(w, "An enemy is on " + (sites.length === 1 ? near(sites[0]) : "every site it gathers from") + ".");
-      /** @type {any} */
-      let city = null;
-      if (slots.to && slots.to.city !== undefined) {
-        city = view.cities.find((/** @type {any} */ c) => c.id === slots.to.city);
-        if (!city || city.owner !== this.player) return this.handBack(w, "City " + slots.to.city + " isn't yours any more.");
-        if (this.landOf(city.hex) !== land) return this.handBack(w, "City " + city.id + " isn't on this wagon's island.");
-      } else {
-        const gap = (/** @type {any} */ c) => Math.min(...open.map((/** @type {any} */ s) => Kit.distance(s.hex, c.hex)));
-        city = view.myCities().filter((/** @type {any} */ c) => this.landOf(c.hex) === land).sort((/** @type {any} */ a, /** @type {any} */ b) => gap(a) - gap(b) || a.id - b.id)[0];
-        if (!city) return this.handBack(w, "You have no city on its island.");
-      }
+      const destination = choices.to(slots.to);
+      if (destination.error) return this.handBack(w, destination.error);
+      const city = nearestCity(destination.places, open);
       const at = this.world.index(w.hex);
       const goods = w.wheat + w.bread;
       const cargo = goods.toLocaleString() + (w.wheat ? " wheat" : " bread");
@@ -333,15 +392,7 @@ var BitbathAutopilot = (function () {
         this.unload(w);
         return this.status(w, "Unloaded " + cargo + " into City " + city.id + ".");
       }
-      // To the nearest of its sites that no other wagon on a task is going to, or else the nearest.
-      /** @type {null | {site: any, field: Map<number, number>, cost: number, busy: number}} */
-      let best = null;
-      for (const site of open) {
-        const field = this.once("site:" + site.id, () => this.distanceField([site.hex]));
-        const cost = field.get(at);
-        const busy = this.gathering.has(site.id) ? 1 : 0;
-        if (cost !== undefined && (!best || busy < best.busy || (busy === best.busy && cost < best.cost))) best = { site, field, cost, busy };
-      }
+      const best = nearestSite(at, open, s => this.once("site:" + s.id, () => this.distanceField([s.hex])), this.gathering);
       if (!best) return this.handBack(w, "It can't get to " + (open.length === 1 ? near(open[0]) : "any site it gathers from") + ".");
       const site = best.site;
       this.gathering.add(site.id);

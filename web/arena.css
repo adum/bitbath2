@@ -444,7 +444,7 @@ body { margin: 0; }
     display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px var(--pad);
     background: var(--bg); overflow-wrap: anywhere;
   }
-  #play-note.warn, .hungry { color: light-dark(#a0440a, #ffb474); }
+  #play-note.warn, .task-preview.warn, .hungry { color: light-dark(#a0440a, #ffb474); }
   #selection { padding: 12px var(--pad); font-size: 13px; }
   #selection b, #pilot b, #history b, .live-dialog b { font-weight: 600; }
   .sel-title { min-height: 22px; }
@@ -523,9 +523,11 @@ body { margin: 0; }
   .live-dialog .live-body > :empty { display: none; }
   .live-dialog :is(button, select) { min-height: 33px; }
   .live-dialog :is(.task-field, .task-field label) { display: flex; align-items: center; gap: 8px; }
+  .task-field { min-width: 0; }
   .task-field label, .task-field select { flex: 1; min-width: 0; }
   .task-field b { min-width: 3em; }
   .task-field select { font-size: 13px; }
+  .task-preview { display: grid; justify-items: start; gap: 6px; font-size: 13px; }
   #pilot-speed { display: flex; gap: 3px; }
   #pilot-speed button[aria-checked=true], #marker-tools button[aria-pressed=true] { background: color-mix(in srgb, var(--accent) 15%, var(--panel)); border-color: var(--accent); }
   #pilot-tasks, #task-list { display: grid; gap: 10px; }

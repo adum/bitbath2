@@ -1,0 +1,130 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Bitbath wagon routes</title>
+<p id="result">Testing wagon routes…</p>
+<iframe src="../web/play.html?map=islets" title="Test game" width="1024" height="720"></iframe>
+<script>
+"use strict";
+
+async function test() {
+  function check(ok, message) {
+    if (!ok) throw new Error(message);
+  }
+  check(location.protocol === "http:" && (await fetch("/api/account/me")).status === 404,
+    "Run this test on the local server without an account service.");
+  const frame = document.querySelector("iframe");
+  const page = frame.contentWindow;
+  const doc = page.document;
+  const $ = id => doc.getElementById(id);
+  const editor = $("task-editor");
+  const dialog = $("task-dialog");
+  const menu = i => editor.querySelectorAll("select")[i];
+  const save = () => editor.querySelector(".primary");
+  const note = () => editor.querySelector(".task-preview");
+  const option = (i, ref) => [...menu(i).options].find(o => o.value === JSON.stringify(ref));
+  const change = (i, value) => {
+    menu(i).value = value;
+    menu(i).dispatchEvent(new page.Event("change"));
+  };
+  const clickHex = hex => {
+    const canvas = $("canvas");
+    const [x, y] = page.bitbathViewer.center(...hex);
+    const rect = canvas.getBoundingClientRect();
+    const init = { clientX: rect.left + x, clientY: rect.top + y, bubbles: true, pointerType: "mouse" };
+    canvas.dispatchEvent(new page.PointerEvent("pointerdown", init));
+    canvas.dispatchEvent(new page.MouseEvent("click", init));
+  };
+  $("new-game-close").click();
+  const game = await page.bitbathPlay.start({ map: "islets", bot: "naval", human: 1, seed: 77905, rated: false });
+  const [local, remote] = game.kit.view.sites;
+  const edit = () => {
+    game.inspect(game.kit.view.units.get(4).hex, 4);
+    doc.querySelector(".sel-task button").click();
+  };
+  edit();
+  check(!option(1, { site: 0 }).disabled && note().textContent.includes("Site 0 → City 0"), "Missing local alternative");
+  for (const site of [1, 2, 3]) {
+    const choice = option(1, { site });
+    check(choice.disabled && choice.text.includes("another island"), "Off-island Site " + site + " looks usable");
+  }
+  save().click();
+  const auto = game.tasks.assignments[4];
+  check(!Object.keys(auto.slots).length && game.planFor("tasks").status.get(4).includes("Site 0, for City 0"),
+    "Auto failed to choose the local route or was saved as a fixed choice");
+
+  edit();
+  change(2, JSON.stringify({ city: 0 }));
+  editor.querySelector('[aria-label="Pick From on the map"]').click();
+  check(game.pickable().length === 1 && game.pickable()[0].join() === local.hex.join(), "Picker rings unreachable sites");
+  clickHex(remote.hex);
+  check(game.picking && !game.picking.slots.from && /Site 1.*island.*Site 0/.test($("play-note").textContent),
+    "An unreachable click changed the draft or left no explanation");
+  clickHex(local.hex);
+  check(dialog.open && menu(1).value === JSON.stringify({ site: 0 }) && menu(2).value === JSON.stringify({ city: 0 }),
+    "Retry failed to keep both ends of the route");
+  dialog.querySelector("button[aria-label=Close]").click();
+  check(game.tasks.assignments[4] === auto, "Cancelling changed the saved task");
+
+  // Owning a city on another island doesn't give the wagon a crossing.
+  const city = game.kit.view.cities[1];
+  city.owner = 1;
+  game.editTask(4, "gather", { from: { site: 0 } });
+  check(option(2, { city: 1 }).disabled, "Off-island city enabled");
+  editor.querySelector('[aria-label="Pick To on the map"]').click();
+  check(game.pickable().length === 1, "Off-island city highlighted");
+  clickHex(city.hex);
+  check(game.picking && /City 1.*island.*City 0/.test($("play-note").textContent), "Missing city alternative");
+  game.stopPointing();
+  dialog.close();
+  city.owner = 2;
+
+  // Open a route saved by an older version. Repair only the invalid end.
+  const old = game.tasks.assignments[4] = { task: "gather", slots: { from: { site: 1 }, to: { city: 0 } } };
+  edit();
+  check(save().disabled && note().textContent.includes("island"), "Old route accepted without repair");
+  frame.width = 320;
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  check(dialog.scrollWidth <= dialog.clientWidth, "Narrow dialog clips the controls");
+  frame.width = 1024;
+  note().querySelector("button").click();
+  check(!save().disabled && menu(1).value === JSON.stringify({ site: 0 }) && menu(2).value === JSON.stringify({ city: 0 }) &&
+    game.tasks.assignments[4] === old, "Repair replaced the saved task early or lost the city");
+  save().click();
+  const repaired = game.tasks.assignments[4];
+  check(repaired.slots.from.site === 0 && repaired.slots.to.city === 0, "Repair wasn't saved");
+
+  const marker = { id: 7, kind: "field", q: local.q, r: local.r };
+  game.tasks.markers.push(marker);
+  edit();
+  change(1, JSON.stringify({ marker: 7 }));
+  game.tasks.markers.pop();
+  save().click();
+  check(dialog.open && save().disabled && note().textContent.includes("taken off") && game.tasks.assignments[4] === repaired,
+    "Save missed a changed endpoint or overwrote the previous route");
+  dialog.close();
+
+  // Removing the same marker after Save still hands the wagon back on its turn.
+  game.tasks.markers.push(marker);
+  edit();
+  change(1, JSON.stringify({ marker: 7 }));
+  save().click();
+  game.tasks.markers.pop();
+  check(await game.runTasks() === "handed back" && game.handedBack.get(4).includes("taken off"), "Missing handback reason");
+  edit();
+  check(menu(1).value === JSON.stringify({ marker: 7 }) && save().disabled, "Handback lost the old route");
+  change(0, "");
+  save().click();
+  check(!dialog.open && !game.tasks.assignments[4], "None failed to clear an invalid task");
+}
+
+window.addEventListener("load", async () => {
+  const result = document.getElementById("result");
+  try {
+    await test();
+    result.textContent = "PASS — wagon route choices, map picking, Auto, Save, repair and handback";
+  } catch (error) {
+    result.textContent = "FAIL — " + error.message;
+    throw error;
+  }
+});
+</script>
