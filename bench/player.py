@@ -154,14 +154,23 @@ class Player:
         hand, limits = self.hand, self.limits
         started = time.monotonic()
         quick = getattr(hand, "quick", False)
-        if self.settings.get("quick_effort") == "low":
-            self.model.quick = quick
-        report = hand.report(self.notes, self.cut_short, self.last_orders, limits["replies"], limits["tokens"])
-        self.model.turn(report)
         replies, spent, used = 0, 0, Usage()
-        notes, refused = None, hand.refused
-        ended = self.out_of(0, 0, started)
+        notes, refused, report, ended, resume = None, hand.refused, "", None, None
         try:
+            if quick:
+                report = "Quick finish by finish.py."
+                hand.finish_turn()
+                if hand.resume:
+                    report += " " + hand.resume
+                    # Only defer recovery to next turn if an order actually took effect.
+                    quick = len(hand.given) > hand.refused - refused
+            if quick:
+                ended, notes = "won" if hand.won else "code", self.notes
+            else:
+                resume = getattr(hand, "resume", None)
+                report = hand.report(self.notes, self.cut_short, self.last_orders, limits["replies"], limits["tokens"])
+                self.model.turn(report)
+                ended = self.out_of(0, 0, started)
             while ended is None:
                 reply = self.model.ask(limits["tokens"] - spent)
                 if reply is None:
@@ -212,6 +221,7 @@ class Player:
             self.journal.append("turns.jsonl", {
                 "round": hand.state.round, "at": round(time.time(), 3), "ended": how, "replies": replies,
                 **({"quick_finish": quick} if self.settings.get("quick_finish") else {}),
+                **({"resume": resume} if resume else {}),
                 "orders": hand.given, "refused": hand.refused - refused, "usage": asdict(used),
                 "seconds": round(seconds, 1), "notes": notes, "report": report})
             totals = self.totals
@@ -225,7 +235,7 @@ class Player:
             self.journal.summary(self.summary())
             print(f"round {hand.state.round}: {replies} replies, {len(hand.given)} orders, "
                   f"{hand.refused - refused} refused, {used.output} tokens out; ended: {how}", file=sys.stderr)
-        if hasattr(self.model, "rest"):
+        if not quick and hasattr(self.model, "rest"):
             # A model that goes on by itself is told the turn is over. A turn that
             # something cut short ends the game, and the model is closed there.
             self.model.rest()

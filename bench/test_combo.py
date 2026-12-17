@@ -14,7 +14,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from bench import agent, combo, play, rated, reflection
+from bench import agent, combo, finish, play, rated, reflection
+from bench.hand import bb
 from bench.models import Call, Reply, Usage
 from bench.player import Player
 from bench.sandbox import BenchmarkError, ROOT
@@ -91,28 +92,88 @@ class Workspace(unittest.TestCase):
         self.assertNotIn("Next page", report)
         self.assertEqual(hand.tool("read_file", {"name": "strategy.md", "offset": len(notes)}), "Next page")
 
-    def test_agent_can_choose_a_single_quick_turn_and_return_to_normal(self):
+    def test_one_handoff_plays_the_rest_of_the_game_without_a_model(self):
         ref = Referee(INIT, TURN_1).then(TURN_1.replace("TURN 1", "TURN 2")).then(
             TURN_1.replace("TURN 1", "TURN 3")).then("GAMEOVER 1 army")
-        model = mock.Mock(spec=["begin", "turn", "ask", "tell", "quick"])
-        modes = []
-
-        def respond(tokens):
-            modes.append(model.quick)
-            return Reply([Call("end", "end_turn", {"notes": "Assault", "quick_finish": len(modes) == 1})])
-
-        model.ask.side_effect = respond
-        player = Player(dict(self.settings, quick_finish=True, quick_effort="low"), ref.read, ref.write, model)
-        player.play()
+        ref.answer("OK 9").answer("OK 10")
+        model = mock.Mock(spec=["begin", "turn", "ask", "tell", "rest"])
+        model.ask.side_effect = [Reply([Call("end", "end_turn", {"notes": "Assault", "quick_finish": True})])]
+        player = Player(dict(self.settings, quick_finish=True), ref.read, ref.write, model)
+        batches = [(True, '["build 0 I"]'), (True, "[]")] * 2
+        with mock.patch.object(agent, "execute", side_effect=batches) as execute:
+            player.play()
         self.assertIsNone(player.stopped)
-        self.assertEqual(modes, [False, True, False])
+        self.assertEqual(ref.sent, ["READY", "END 1", "B 0 I", "END 2", "B 0 I", "END 3"])
+        self.assertEqual([c.args[3]["round"] for c in execute.call_args_list], [2, 2, 3, 3])
+        self.assertEqual(execute.call_args.args[:2], ("offline", "python3 finish.py"))
+        self.assertIn("finish.py", execute.call_args.args[2])
+        model.turn.assert_called_once()
+        model.ask.assert_called_once()
+        model.tell.assert_not_called()
+        model.rest.assert_called_once()
         end = next(t for t in model.begin.call_args.args[1] if t["name"] == "end_turn")
         self.assertIn("quick_finish", end["parameters"]["required"])
         turns = list(map(json.loads, (self.game / "turns.jsonl").read_bytes().splitlines()))
-        self.assertEqual([t["quick_finish"] for t in turns], modes)
-        self.assertIn("QUICK FINISH", turns[1]["report"])
-        self.assertIn("Assault", turns[1]["report"])
-        self.assertNotIn("QUICK FINISH", turns[2]["report"])
+        self.assertEqual([t["quick_finish"] for t in turns], [False, True, True])
+        self.assertEqual([t["replies"] for t in turns], [1, 0, 0])
+        for turn in turns[1:]:
+            self.assertEqual(turn["ended"], "code")
+            self.assertFalse(any(turn["usage"].values()))
+
+    def test_unusable_script_gives_control_back_before_wasting_the_turn(self):
+        for result in [(False, "timeout"), (True, "null"), (True, "[]"), (True, "invalid"), (True, '["bogus"]')]:
+            with self.subTest(result=result):
+                ref = Referee(INIT, TURN_1).then(TURN_1.replace("TURN 1", "TURN 2")).then("GAMEOVER 1 army")
+                model = mock.Mock(spec=["begin", "turn", "ask"])
+                model.ask.side_effect = [Reply([Call("e", "end_turn", dict(notes="Hold", quick_finish=q))])
+                                         for q in (True, False)]
+                player = Player(dict(self.settings, quick_finish=True), ref.read, ref.write, model)
+                with mock.patch.object(agent, "execute", return_value=result):
+                    player.play()
+                self.assertIsNone(player.stopped)
+                self.assertIn("Resuming after quick finish", model.turn.call_args.args[0])
+                self.assertIn("Hold", model.turn.call_args.args[0])
+                self.assertEqual(model.ask.call_count, 2)
+
+    def test_quick_finish_stall_returns_control_and_keeps_completed_orders(self):
+        ref = Referee(INIT, TURN_1).then(TURN_1.replace("TURN 1", "TURN 2")).then(
+            TURN_1.replace("TURN 1", "TURN 3")).then("GAMEOVER 1 army")
+        ref.answer("OK 9")
+        model = mock.Mock(spec=["begin", "turn", "ask"])
+        model.ask.side_effect = [Reply([Call("e", "end_turn", dict(notes="Hold", quick_finish=q))])
+                                 for q in (True, False)]
+        player = Player(dict(self.settings, quick_finish=True), ref.read, ref.write, model)
+        with mock.patch.object(agent, "execute", side_effect=[(True, '["build 0 I"]'), (False, "timeout")]):
+            player.play()
+        self.assertIsNone(player.stopped)
+        self.assertEqual(ref.sent, ["READY", "END 1", "B 0 I", "END 2", "END 3"])
+        turns = list(map(json.loads, (self.game / "turns.jsonl").read_bytes().splitlines()))
+        self.assertEqual([t["replies"] for t in turns], [1, 0, 1])
+        self.assertIn("timed out", turns[-1]["resume"])
+        self.assertIn("built infantry 9", model.turn.call_args.args[0])
+
+    def test_starter_uses_the_kit_to_take_the_last_city(self):
+        view = self.hand()[0].position()
+        bot = finish.position(bb, view)
+        self.assertIsNone(finish.orders(bot, bb.distance))  # No units on the far island.
+        unit = bot.state.units[1]
+        unit.q, unit.r = 6, 1
+        self.assertEqual(finish.orders(bot, bb.distance), ["move 1 to 5,2"])
+        unit.q, unit.r = 5, 2
+        self.assertEqual(finish.orders(bot, bb.distance), ["capture 1"])
+
+    def test_reviewed_finish_script_survives_and_reacts_to_new_sightings(self):
+        (self.game / "workspace.json").write_text(json.dumps({"finish.py": "# improved"}))
+        self.settings["quick_finish"] = True
+        hand, ref = self.hand(TURN_7)
+        self.assertEqual(hand.files["finish.py"], "# improved")
+        hand.finish_next({"quick_finish": True})
+        ref.answer("SEE 12 2 K 0 4 80 0 0 0 0 33", "PART -1 4 ambush")
+        with mock.patch.object(agent, "execute", side_effect=[
+                (True, '["move 3 to 1,4", "build 0 I"]'), (True, '[]')]) as run:
+            hand.finish_turn()
+        self.assertEqual(len(ref.sent), 1)
+        self.assertIn(12, [u["id"] for u in run.call_args.args[3]["units"]])
 
     def test_quick_finish_is_optional_and_losing_a_city_cancels_it(self):
         hand, _ = self.hand()
@@ -123,6 +184,16 @@ class Workspace(unittest.TestCase):
         ref.lines.extend(TURN_1.replace("CITY 0 1", "CITY 0 2").splitlines())
         hand.begin_turn(ref.read())
         self.assertFalse(hand.quick)
+
+    def test_stalled_assault_has_a_bound(self):
+        self.settings["quick_finish"] = True
+        hand, ref = self.hand()
+        hand.finish_next({"quick_finish": True})
+        for n in range(2, 8):
+            ref.lines.extend(TURN_1.replace("TURN 1", f"TURN {n}").splitlines())
+            hand.begin_turn(ref.read())
+            self.assertEqual(hand.quick, n < 7)
+        self.assertIn("without capture progress", hand.resume)
 
     def test_program_pauses_when_the_board_changes(self):
         hand, ref = self.hand(TURN_7)

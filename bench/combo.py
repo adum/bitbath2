@@ -30,7 +30,7 @@ def commands(parser):
     review.add_argument("agent", metavar="NAME")
     review.set_defaults(track="islets", rounds=None, rated=False, no_check=True)
     for action in (game, review):
-        action.add_argument("--quick-finish", action="store_true", help="let the agent use less reasoning to convert a decisive lead")
+        action.add_argument("--quick-finish", action="store_true", help="let the agent hand a decisive lead to an offline script with no model calls")
         action.add_argument("--max-cost", type=float, help="API dollar limit including reviews, required for "
                             "rated runs and standalone reviews")
         action.add_argument("--prices", help="API prices per million tokens, input,output or input,cached,written,output")

@@ -118,7 +118,6 @@ class Seat:
 
     def __init__(self, directory, send, *, home=None, codex=None, cwd=None):
         self.directory = Path(directory)
-        self.quick = False
         self.send = send
         self.home = Path(home or os.environ.get("CODEX_HOME") or Path.home() / ".codex")
         self.codex = codex or json.loads(os.environ.get("BITBATH_CODEX") or '["codex"]')
@@ -139,8 +138,7 @@ class Seat:
     def launch(self, tokens):
         """The command for a session, and the environment it runs in. Codex
         can't be held to a number of tokens, so it isn't told of the turn's."""
-        effort = ["-c", 'model_reasoning_effort="low"'] if self.quick else []
-        return ([*self.codex, "exec", *effort, "--json", "--strict-config", "--ignore-rules", "--skip-git-repo-check",
+        return ([*self.codex, "exec", "--json", "--strict-config", "--ignore-rules", "--skip-git-repo-check",
                  "--dangerously-bypass-approvals-and-sandbox", "--cd", self.cwd, "-"],
                 {**os.environ, "CODEX_HOME": str(self.home)})
 
@@ -345,7 +343,6 @@ def serve(directory, kind=Seat):
                 seat.begin(ask["briefing"], ask["tools"])
                 send({"is": "ready"})
             elif do == "turn":
-                seat.quick = ask.get("quick") is True
                 seat.turn(ask["prompt"], ask.get("tokens"))
             elif do == "results":
                 seat.deliver(ask["results"])

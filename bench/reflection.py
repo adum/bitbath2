@@ -90,6 +90,8 @@ class Review(agent.Workspace):
                     self.notes[turn["round"]] = turn["notes"]
                 if "quick_finish" in turn:
                     pace[turn["round"]] = {k: turn[k] for k in ("quick_finish", "seconds", "replies")}
+                    if turn.get("resume"):
+                        pace[turn["round"]]["resume"] = turn["resume"]
         self.inputs = {"_states.json": json.dumps(self.states), "_replay.txt": orders,
                        "_notes.json": json.dumps(self.notes), "_rules.txt": rules}
         if pace:
@@ -105,7 +107,8 @@ class Review(agent.Workspace):
         if pace:
             fast = [n for n, entry in pace.items() if entry["quick_finish"]]
             self.report += (f"\nQuick finish rounds: {fast}. The review-only file _pace.json lists mode, "
-                            "seconds and replies per round. Check where more time would or wouldn't have mattered.")
+                            "seconds, replies and any reason for returning to the model. Check where more time "
+                            "would or wouldn't have mattered.")
 
     def tools(self):
         text, number = {"type": "string"}, {"type": "integer", "minimum": 1}
@@ -174,11 +177,11 @@ def session(review, model, container, journal, summary, setup, args, before):
     deadline = time.monotonic() + LIMITS["seconds"]
     briefing = BRIEFING
     if setup.quick_finish:
-        briefing += ("\nImprove quick finish. Find the earliest round when a decisive advantage was clear "
-                     "from your own view. Save concrete triggers, a short reliable closing plan and warning "
-                     "signs for returning to full analysis in strategy.md. Consider testing a simple reusable "
-                     "order script. In live play end_turn(quick_finish=true) requests a faster next turn. "
-                     "Favor less thinking over a perfect finish once the win is secure.\n")
+        briefing += ("\nImprove quick finish. Find the earliest safe handoff using only your own view. "
+                     "end_turn(quick_finish=true) gives future turns to python3 finish.py with ZERO model calls. "
+                     "Review its actual orders and any return to agent play. Test finish.py on representative "
+                     "late rounds with run, improve the script if needed, and save handoff criteria in strategy.md. "
+                     "Favor a reliable, simple win over perfect play.\n")
     model.begin(briefing, review.tools())
     model.turn(review.report + "\n" + remaining(summary, deadline))
     for index in range(1, LIMITS["replies"] + 1):

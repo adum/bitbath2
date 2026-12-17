@@ -54,7 +54,11 @@ python benchmark.py combo play astra --rated --against trident --maps 20 --hours
 
 `--hours` limits when a rated run can start another game. Setup, play and reflection all use that time. A game in progress at the deadline and its postgame review can finish. The normal schedule, usage and cost limits still apply. Each completed pairing is skipped on the next run.
 
-`--quick-finish` invites the agent to choose a simpler plan once it judges its lead decisive from its own observations. It can request one faster turn with `quick_finish=true` in `end_turn`. The next report emphasizes immediate orders and omits the strategy preview. The model aims for one to three short replies. On Codex, when the model offers low effort, the runner also requests that effort for the turn. The agent keeps its regular tools and can respond to surprises. It must renew the choice each turn, and losing a city cancels it. The decision is recorded in `turns.jsonl`. The review runs at the profile's usual effort and asks the agent to improve its closing strategy.
+`--quick-finish` lets the agent hand the rest of a decisive game to code. Once it judges the lead overwhelming from its own observations, it sets `quick_finish=true` in `end_turn` once. Starting next turn, the runner skips the model entirely. The [starter script](bench/finish.py) moves troops, clears defenders and captures the last enemy city once the assault force has landed.
+
+The runner adds `finish.py` to the agent's workspace if absent. It runs `python3 finish.py` in the offline container with the same fog-limited `state.json` as the agent. The script prints a JSON list of ordinary orders. The runner refreshes the view and reruns the script after each batch, including after a partial move or new sighting. Print `[]` to end a productive turn or `null` to ask for help. Each turn allows up to 24 batches in 30 seconds.
+
+The model resumes if a city falls, five turns pass without capture progress, the script stalls or fails, or an order is refused. Orders already played stand. `turns.jsonl` records each code turn with `quick_finish=true`, zero replies and zero model tokens. Postgame reflection runs at the usual effort and can test and improve `finish.py` for the next game.
 
 ## What the agent can use
 

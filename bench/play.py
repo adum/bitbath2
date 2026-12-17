@@ -341,8 +341,6 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
             settings.update(agent=setup.agent, opponent=against)
             if setup.quick_finish and setup.provider != "scripted":
                 settings["quick_finish"] = record["quick_finish"] = True
-                if setup.provider == "codex" and "low" in room.about.get("efforts", ()):
-                    settings["quick_effort"] = record["quick_effort"] = "low"
             season = rated["season"].removesuffix("-agent") if rated else uploads.current_season()
             record.update(agent=setup.agent, workspace_before=agent.prepare(PLAYS, directory, setup.agent, season))
             if setup.provider != "scripted":

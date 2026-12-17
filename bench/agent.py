@@ -25,14 +25,14 @@ STRATEGY_CHARS = 8000
 
 FINISHING = """\
 == Quick finish ==
-When the advantage is overwhelming, finish efficiently. A reliable win is worth more than finding the
-perfect finish. Use only what you actually know. A safe home port, control of the sea, and a clear route
-to capture the enemy's last city can justify switching. Fog alone is no evidence of a lead.
-Once sure, stop deep planning now. Use simple batched orders. Secure home, feed the attackers, escort the
-landing, clear defenders and capture. Prefer useful moves over waiting. Skip replay searches, long notes,
-new code and speculative optimization. Aim for 1-3 short replies per turn. Set quick_finish=true in
-end_turn whenever the next turn should use this approach. Leave the next assault orders in your notes.
-Reassess every turn and set it false for normal play if the enemy could still turn the game around.
+When your lead is overwhelming, use end_turn(quick_finish=true) ONCE to delegate the rest of the
+game to python3 finish.py with ZERO model calls. Prefer a reliable win to finding a perfect finish.
+Look for safe home cities, control of the crossing and supplied capture troops on the last enemy
+city's island. Fog alone is no evidence. The starter clears nearby defenders and captures by land.
+Use false while the game still needs strategy, transport or resupply. You can test with run(play=false)
+and improve finish.py during review. It runs on fresh state.json after every batch of ordinary orders.
+Print a JSON list of orders, [] when done or null to hand back. A lost city, stall or failure also
+returns control to you. Leave a short recovery plan in your notes.
 """
 
 
@@ -216,14 +216,21 @@ order strings to execute with play=true. Inspect each result and adapt.
         self.allow_quick = settings.get("quick_finish", False)
         self.quick = False
         self.quick_cities = None
+        self.resume = None
         if self.allow_quick:
             self.memory += FINISHING
+            if "finish.py" not in self.files:
+                source = Path(__file__).with_name("finish.py").read_text(encoding="utf-8")
+                self.file_tool("write_file", {"name": "finish.py", "content": source})
 
     def begin_turn(self, first):
         super().begin_turn(first)
-        # The player must renew the decision. Losing a city cancels it immediately.
-        self.quick = self.quick_cities is not None and self.quick_cities <= self.owned_cities()
-        self.quick_cities = None
+        if self.quick_cities is not None:
+            if not self.quick_cities <= self.owned_cities():
+                self.cancel_finish("Lost a city.")
+            elif self.state.round - self.last_progress > 5:
+                self.cancel_finish("Five turns without capture progress.")
+        self.quick = self.quick_cities is not None
 
     def owned_cities(self):
         return {city.id for city in self.state.cities if city.owner == self.player}
@@ -231,6 +238,50 @@ order strings to execute with play=true. Inspect each result and adapt.
     def finish_next(self, arguments):
         if self.allow_quick and arguments.get("quick_finish") is True:
             self.quick_cities = self.owned_cities()
+            self.last_progress = self.state.round
+
+    def cancel_finish(self, why):
+        self.quick_cities = None
+        self.resume = why
+
+    def finish_turn(self):
+        """Run only workspace code in the offline container. Always re-read
+        the visible board, including after a partial move or new sighting."""
+        before = {c.id: (c.owner, c.progress) for c in self.state.cities}
+        deadline = self._turn_start + min(30, self.seconds)
+        for _ in range(24):
+            left = int(deadline - time.monotonic())
+            if left < 2 or not self.container or "finish.py" not in self.files:
+                return self.cancel_finish("Out of time or finish.py unavailable.")
+            try:
+                ok, output = execute(self.container, "python3 finish.py", self.files, self.position(), min(left, 10))
+            except OSError:
+                return self.cancel_finish("Could not launch finish.py.")
+            if not ok or time.monotonic() >= deadline:
+                return self.cancel_finish("finish.py failed or timed out.")
+            if output.strip() == "null":
+                return self.cancel_finish("finish.py requested help.")
+            orders = parse_orders(output)
+            if orders is None:
+                return self.cancel_finish("Invalid orders from finish.py.")
+            if not orders:
+                if not self.given:
+                    return self.cancel_finish("finish.py had no useful orders.")
+                break
+            sent, refused = self.sent, self.refused
+            try:
+                self.give(orders, pause=True)
+            except (ValueError, OverflowError):
+                return self.cancel_finish("Invalid order from finish.py.")
+            if self.won:
+                return
+            if self.refused != refused or self.sent == sent:
+                return self.cancel_finish("An order from finish.py was refused.")
+        else:
+            return self.cancel_finish("Too many batches from finish.py.")
+        if any(before[c.id] != (c.owner, c.progress) for c in self.state.cities):
+            self.last_progress = self.state.round
+        self.quick_cities = self.owned_cities()
 
     def tools(self, notes):
         text = {"type": "string"}
@@ -239,7 +290,7 @@ order strings to execute with play=true. Inspect each result and adapt.
         if self.allow_quick:
             end = next(t["parameters"] for t in orders if t["name"] == "end_turn")
             end["properties"]["quick_finish"] = {
-                "type": "boolean", "description": "Use quick finish next turn if the lead is overwhelming and safe."}
+                "type": "boolean", "description": "Hand the remaining turns to finish.py with no model calls."}
             end["required"].append("quick_finish")
         return orders + self.file_tools() + [
             tool("run", "Run a shell command in the offline kit for up to 60 seconds. With play=false return stdout. "
@@ -255,10 +306,9 @@ order strings to execute with play=true. Inspect each result and adapt.
 
     def report(self, *args, **kwargs):
         report = super().report(*args, **kwargs)
-        if self.quick:
-            return ("QUICK FINISH. Check for danger, then batch the simple winning moves. "
-                    "Aim for 1-3 short replies. Return to normal play if the advantage is in doubt.\n"
-                    + report + "\nSaved files: " + ", ".join(sorted(self.files)))
+        if self.resume:
+            report = f"Resuming after quick finish. {self.resume} Check the board and your earlier notes.\n" + report
+            self.resume = None
         if self.state.round == 1:
             recent = self.history(self.opponent, 0, 3)
             if recent:
@@ -317,10 +367,17 @@ order strings to execute with play=true. Inspect each result and adapt.
             return output or "(no output)"
         if time.monotonic() - self._turn_start >= self.seconds:
             return "The turn expired. No orders issued."
-        try:
-            orders = json.loads(output)
-        except (ValueError, RecursionError):
-            orders = None
-        if not isinstance(orders, list) or not all(isinstance(line, str) for line in orders):
+        orders = parse_orders(output)
+        if orders is None:
             return "No orders issued. Print a JSON list of order strings."
         return self.give(orders, pause=True)
+
+
+def parse_orders(output):
+    try:
+        orders = json.loads(output)
+    except (ValueError, RecursionError):
+        return None
+    if isinstance(orders, list) and all(isinstance(line, str) for line in orders):
+        return orders
+    return None
