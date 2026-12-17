@@ -58,6 +58,35 @@ const ISLETS_HAND_STANDINGS = {
       "dollars": null
     },
     {
+      "player": "claude-opus-5-5-xhigh-cc-hand",
+      "model": "claude-opus-5-5",
+      "effort": "xhigh",
+      "provider": "claude-code",
+      "claude-code": [
+        "2.1.325"
+      ],
+      "rating": 1977,
+      "deviation": 130,
+      "interval": [
+        1775,
+        2200
+      ],
+      "provisional": false,
+      "wins": 17,
+      "draws": 0,
+      "losses": 1,
+      "stage": 4,
+      "bots": [
+        "claude-opus-5-5",
+        "claude-opus-5-5-4h"
+      ],
+      "turns": 592,
+      "short": 0,
+      "tokens": 7063,
+      "seconds": 67.5,
+      "dollars": null
+    },
+    {
       "player": "claude-haiku-5-5-xhigh-cc-hand",
       "model": "claude-haiku-5-5",
       "effort": "xhigh",
@@ -81,35 +110,6 @@ const ISLETS_HAND_STANDINGS = {
       "short": 36,
       "tokens": 17975,
       "seconds": 82.6,
-      "dollars": null
-    },
-    {
-      "player": "claude-opus-5-5-xhigh-cc-hand",
-      "model": "claude-opus-5-5",
-      "effort": "xhigh",
-      "provider": "claude-code",
-      "claude-code": [
-        "2.1.325"
-      ],
-      "rating": 1145,
-      "deviation": 282,
-      "interval": [
-        710,
-        1635
-      ],
-      "provisional": true,
-      "wins": 4,
-      "draws": 0,
-      "losses": 0,
-      "stage": 1,
-      "bots": [
-        "claude-opus-5-5",
-        "claude-opus-5-5-4h"
-      ],
-      "turns": 98,
-      "short": 0,
-      "tokens": 6336,
-      "seconds": 61.1,
       "dollars": null
     },
     {
