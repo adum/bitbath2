@@ -12,36 +12,45 @@
 <body>
 <main id="arena" tabindex="-1" aria-label="Game and replay viewer">
 <header>
-  <a class="home-link brand" href="index.html" aria-label="Bitbath home"><img src="mark.svg" alt="" width="22" height="22"><span>Bitbath</span></a>
-  <button id="map-button" popovertarget="game-menu" title="Game menu"><span id="map-name">Game</span></button>
-  <div id="game-menu">
-    <div id="map-info"></div>
-    <button id="new-game-button" title="Play a game against a built-in bot">New game</button>
-    <a class="home-link" href="games.html" data-games>Your games</a>
-    <a class="home-link" href="challenges.html" data-challenges>Challenges</a>
-    <button id="resign-match" type="button" hidden>Resign</button>
-    <button id="draw-match" type="button" hidden>Offer draw</button>
-    <button id="decline-draw" type="button" hidden>Decline draw</button>
-    <label id="notify-turns-label" class="notify-turns" hidden><input type="checkbox" id="notify-turns"> Notify me on my turn <small id="notify-note"></small></label>
-    <label class="file-button" for="file">Open replay</label>
-    <input class="file-input" type="file" id="file" accept=".bbr,.jsonl,.json">
-    <button id="rules-button" title="The rules this game was played under" hidden>Rules</button>
-    <button id="settings-button" title="How the game looks and sounds">Settings</button>
-    <button type="button" data-account>Log in</button>
+  <div class="header-main">
+    <a class="home-link brand" href="index.html" aria-label="Bitbath home"><img src="mark.svg" alt="" width="22" height="22"><span>Bitbath</span></a>
+    <button id="map-button" popovertarget="game-menu" title="Game menu"><span id="map-name">Game</span></button>
+    <div id="game-menu">
+      <div id="map-info"></div>
+      <button id="new-game-button" title="Play a game against a built-in bot">New game</button>
+      <a class="home-link" href="games.html" data-games>Your games</a>
+      <a class="home-link" href="challenges.html" data-challenges>Challenges</a>
+      <button id="resign-match" type="button" hidden>Resign</button>
+      <button id="draw-match" type="button" hidden>Offer draw</button>
+      <button id="decline-draw" type="button" hidden>Decline draw</button>
+      <label id="notify-turns-label" class="notify-turns" hidden><input type="checkbox" id="notify-turns"> Notify me on my turn <small id="notify-note"></small></label>
+      <label class="file-button" for="file">Open replay</label>
+      <input class="file-input" type="file" id="file" accept=".bbr,.jsonl,.json">
+      <button id="rules-button" title="The rules this game was played under" hidden>Rules</button>
+      <button type="button" data-account>Log in</button>
+    </div>
+    <button id="draw-alert" popovertarget="game-menu" hidden>Draw offered</button>
+    <span id="matchup"></span>
+    <button id="live-score" type="button" aria-haspopup="dialog" title="Compare players and view match details">
+      <span class="city-score">Cities <span id="score-you"></span> <b id="city-count"></b> <span id="score-foe"></span></span>
+      <span id="resources"></span>
+      <span id="match-rating"></span>
+    </button>
+    <button id="redo-button" title="Play this match again from scratch: the same bots, map and rules" hidden>Redo</button>
+    <small id="redo-commands" class="mono" title="The commands this replay's bots ran. Redo runs them again, with the same arguments."></small>
+    <small id="redo-status" role="status"></small>
+    <small id="recording-status" role="status"></small>
+    <small id="rating-result" role="status"></small>
   </div>
-  <button id="draw-alert" popovertarget="game-menu" hidden>Draw offered</button>
-  <span id="matchup"></span>
-  <button id="live-score" type="button" aria-haspopup="dialog" title="Compare players and view match details">
-    <span class="city-score">Cities <span id="score-you"></span> <b id="city-count"></b> <span id="score-foe"></span></span>
-    <span id="resources"></span>
-    <span id="match-rating"></span>
-  </button>
-  <button id="redo-button" title="Play this match again from scratch: the same bots, map and rules" hidden>Redo</button>
-  <small id="redo-commands" class="mono" title="The commands this replay's bots ran. Redo runs them again, with the same arguments."></small>
-  <small id="redo-status" role="status"></small>
-  <small id="recording-status" role="status"></small>
-  <small id="rating-result" role="status"></small>
-  <button id="help-button" type="button" aria-label="Controls and shortcuts" aria-haspopup="dialog" title="Controls and shortcuts (?)">?</button>
+  <div class="header-tools">
+    <button id="help-button" type="button" aria-label="Controls and shortcuts" aria-haspopup="dialog" title="Controls and shortcuts (?)">?</button>
+    <button id="settings-button" type="button" aria-label="Settings" aria-haspopup="dialog" aria-controls="settings-dialog" title="Settings">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+        <path d="M10.5 2h3l.7 2.4 1.6.6L18 3.8 20.2 6 19 8.2l.6 1.6 2.4.7v3l-2.4.7-.6 1.6 1.2 2.2-2.2 2.2-2.2-1.2-1.6.6-.7 2.4h-3l-.7-2.4-1.6-.6L6 20.2 3.8 18 5 15.8l-.6-1.6-2.4-.7v-3l2.4-.7.6-1.6L3.8 6 6 3.8 8.2 5l1.6-.6z"/>
+        <circle cx="12" cy="12" r="3.5"/>
+      </svg>
+    </button>
+  </div>
 </header>
 <div id="mismatch" role="alert" hidden>
   <strong>This replay doesn't play back the way it was recorded.</strong>
@@ -236,7 +245,8 @@
     <p>Right-click a destination to move, or a ringed enemy to attack. On Mac, you can also use ⌘-click. The outline shows where at least one selected unit can move this turn.</p>
     <p>Choose a distant hex to start now and continue at the end of each later turn. Purple arrows show queued moves. A +1 marks next turn’s stop. Choose <b>Move now</b> to take that turn’s step early.</p>
     <p>On a touchscreen, tap a unit, then tap its destination or a ringed enemy.</p>
-    <p>Select a city to see its garrison and builds. Repeated clicks cycle through the stack. While the city is selected, click a build or press its letter to review the cost. Choose <strong>Skip review for build keys</strong> for instant keyboard purchases in this game. Open the map menu for settings and new games.</p>
+    <p>Select a city to see its garrison and builds. Repeated clicks cycle through the stack. While the city is selected, click a build or press its letter to review the cost. Choose <strong>Skip review for build keys</strong> for instant keyboard purchases in this game.</p>
+    <p>Use the gear at the top right for piece styles and sound. Open the map menu for rules or a new game.</p>
     <dl>
       <dt><kbd>N</kbd> or <kbd>Tab</kbd></dt><dd>Next ready unit</dd>
       <dt><kbd>E</kbd> or <kbd>Enter</kbd></dt><dd>End turn. Press <kbd>E</kbd> again to confirm if units can still act.</dd>

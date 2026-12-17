@@ -55,8 +55,15 @@ body { margin: 0; }
     padding: 8px 16px;
     background: var(--panel);
     border-bottom: 1px solid var(--border);
-    flex-wrap: wrap;
   }
+  /* Navigation and scores can wrap without pushing the gear off the first row. */
+  .header-main { display: flex; align-items: center; flex: 1; min-width: 0; flex-wrap: wrap; gap: inherit; }
+  .header-tools { display: flex; align-self: flex-start; gap: 6px; }
+  .header-tools button {
+    display: grid; place-items: center; width: 32px; height: 32px; padding: 0;
+    background: transparent; color: var(--muted); border-radius: 50%;
+  }
+  .header-tools button:is(:hover, :focus-visible) { color: var(--accent); background: var(--bg); }
   footer {
     border-top: 1px solid var(--border);
     border-bottom: none;
@@ -111,17 +118,14 @@ body { margin: 0; }
   #game-menu[popover] :is(button, a, label):hover { background: var(--bg); text-decoration: none; }
   #game-menu[popover] #resign-match { color: var(--p1); order: 1; }
   #game-menu[popover] [data-account] { border-top: 1px solid var(--border); }
-  #rules-button, #rules-button[hidden] + #settings-button { margin-left: auto; }
+  #game-menu:not([popover]) :is(#rules-button, #rules-button[hidden] + [data-account]) { margin-left: auto; }
   :scope.live:not(.choosing) header { gap: 4px 18px; padding: 7px 15px; min-height: 46px; }
   :scope.live:not(.choosing) #map-button {
     display: inline-flex; align-items: center; gap: 6px; padding: 5px 3px; border: none; background: none; font-weight: 500;
   }
   #map-button::after { content: ""; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-1px) rotate(45deg); }
   #map-button:hover { color: var(--accent); }
-  :scope.live:not(.choosing) #help-button {
-    display: block; background: transparent; color: var(--muted); width: 26px; height: 26px; padding: 0;
-    border-radius: 50%; font-weight: 650;
-  }
+  :scope.live:not(.choosing) #help-button { display: grid; font-weight: 650; }
   :scope.live:not(.choosing) #live-score {
     display: flex; flex: 1; align-items: center; flex-wrap: wrap; gap: 3px 14px; padding: 4px 0;
     background: transparent; border: none; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums;
@@ -636,9 +640,10 @@ body { margin: 0; }
     #match-rating { display: none; }
   }
   @media (max-width: 660px) {
-    :scope.live:not(.choosing) header { gap: 2px 9px; }
-    :scope.live:not(.choosing) #live-score { display: contents; }
-    #live-score .city-score { margin-left: auto; gap: 6px; align-items: center; }
+    :scope.live:not(.choosing) header { gap: 2px 9px; flex-wrap: wrap; }
+    :scope.live:not(.choosing) :is(.header-main, #live-score) { display: contents; }
+    #live-score .city-score { flex: 1; min-width: 0; justify-content: flex-end; gap: 6px; align-items: center; }
+    #draw-alert, #recording-status, #rating-result { order: 2; }
     #live-score .city-score > b { font-size: 14px; }
     #live-score #score-foe { max-width: 24vw; }
     #resources { width: 100%; order: 1; justify-content: space-between; }
@@ -657,6 +662,12 @@ body { margin: 0; }
     #live-score .city-score { font-size: 0; }
     #live-score .city-score > span { font-size: 13px; }
     #live-score #score-foe { max-width: 20vw; }
+  }
+  @media (max-width: 380px) {
+    .brand span { display: none; }
+    header, :scope.live:not(.choosing) header { padding-inline: 6px; column-gap: 5px; }
+    #live-score .city-score { gap: 3px; }
+    #live-score .swatch { margin-right: 3px; }
   }
   @media (max-height: 720px), (max-width: 660px) {
     .sel-sec:not(:first-child) { margin-top: 8px; padding-top: 6px; }
@@ -683,6 +694,7 @@ body { margin: 0; }
     #inspector { max-height: 48dvh; overscroll-behavior: auto; }
   }
   @media (pointer: coarse) {
+    .header-tools button { width: 40px; height: 40px; }
     #game button, .live-dialog button, .live-dialog select { min-height: 42px; }
     #carry-amount, .task-field select { font-size: 16px; }
   }

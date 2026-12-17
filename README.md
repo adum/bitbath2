@@ -59,7 +59,7 @@ The [player API](web/api-docs.html) shares accounts, game records and replays wi
 
 To run locally with Node 22.13 or newer, run `npm ci` in `site/`, then `python scripts/build_web.py --dist` from the repository root. In `site/`, run `npx wrangler d1 migrations apply DB --local` and `npm run dev`. Run `npm test` there to verify recording, the scoreboard, and an API game through its final replay.
 
-The header shows your city count first, then your opponent's, followed by your units, bread or gold, and army value. Click the score to compare players. The map name opens the game menu, including the seed, rules, settings, and **New game**. Press **?** for shortcuts.
+The header shows your city count first, then your opponent's, followed by your units, bread or gold, and army value. Click the score to compare players. The map name opens the game menu, including the seed, rules, and **New game**. Press **?** for shortcuts.
 
 The inspector keeps **Next unit** and **End turn** at the top, with **Autopilot** and turn history at the bottom. Only the middle scrolls. **All units** lists ready units first, followed by units on tasks, the rest of your army, and your cities. Select a row to find it on the map. Click **This turn** for your orders or the opponent's name for the last turn's visible events.
 
@@ -77,7 +77,7 @@ You see the game through your own fog of war:
 - **Rest the pointer** on a hex for a card beside it: the ground, the city or site, and each unit there with its hit points and what it carries. Replays show it too.
 - **The opponent's turn** plays out only as far as a bot would learn of it ([SPEC §6.3](SPEC.md)): an enemy unit that left your sight fades out where you saw it, one that came into sight fades in where it stopped, and one that only passed through doesn't show. Only a unit you could see all the way slides along its path, and attacks on your units show where the attacker stood. Replays seen from one side play out the same way.
 
-Open the map menu and choose **Settings** to switch between unit symbols and letters or adjust the volume of sound effects. The browser remembers both choices.
+Click the **Settings** gear at the top right to switch between unit symbols and letters or adjust the volume of sound effects. The browser remembers both choices.
 
 **Autopilot** can suggest orders, finish the current turn or play until paused.
 
