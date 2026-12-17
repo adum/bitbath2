@@ -1325,6 +1325,10 @@ RESULT = {"type": "result", "winner": 2, "reason": "cities", "round": 300,
 
 
 class TheCommand(unittest.TestCase):
+    def test_a_missing_git_executable_leaves_the_game_revision_unknown(self):
+        with mock.patch.object(play.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertIsNone(play.commit())
+
     def test_an_opponent_is_one_of_the_tracks_reference_bots(self):
         track = {"name": "islets", "references": {
             "one": "bots/naval_bot.py",
