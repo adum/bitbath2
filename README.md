@@ -65,14 +65,14 @@ The inspector keeps **Next unit** and **End turn** at the top, with **Autopilot*
 
 You see the game through your own fog of war:
 
-- **Left-click** to select a unit or inspect a hex. **Drag** a box around friendly units to select a group. Shift-click toggles one unit and Shift-drag adds to the group. Use Alt-drag or middle-drag to pan while playing.
+- **Left-click** a unit to select it directly, even in a stack. Keep clicking the same spot to cycle through units, passengers and the city. **Drag** a box around friendly units to select a group. Shift-click toggles one unit and Shift-drag adds to the group. Use Alt-drag or middle-drag to pan while playing.
 - **Right-click** to move, including onto your own units, or right-click a ringed enemy to attack with the units that can reach it this turn. A fainter ring means moving into range first. Hover to preview the order. On Mac, **⌘-click** also gives orders.
 - The outline shows where at least one selected unit can move this turn. Choose a hex beyond it to start a longer trip. Each unit takes the quickest route over known terrain, preferring lower movement cost on a tie. If the group won't fit, the preview includes nearby stops. Units without a route stay put.
 - **Purple arrows** show queued moves. A **+1** marks next turn's stop. Each later turn, review the route and choose **Move now** or let it continue when you end the turn. The route updates as the board changes. A blocked destination or an ambush interrupts the order for review.
 - **Backspace** or **Cancel route** clears the selected units' pending moves. Give a new destination to redirect them. The roster lets you cancel all routes. **Esc** stops a drag or a group order in progress. Moves already made stand. Routes for saved games stay in this browser, like Autopilot tasks.
 - **On a touchscreen**, tap a unit, then tap an open destination or a ringed enemy. Tapping a friendly unit selects it.
 - **A unit left on a city** that isn't yours captures as your turn ends, if it's a kind that captures and it hasn't attacked. **C** captures at once instead, in the middle of your turn.
-- **Click one of your cities** for its garrison and available builds. Click again to cycle through its units. A gold **+** marks a city that can build. Click a build option or press its letter, such as **I** for infantry, to review the cost and confirm. Build letters work only while the city itself is selected. Check **Skip review for build keys** to build instantly by keyboard in all your cities for this game.
+- **Click the city border** or the city name in the inspector for its garrison and available builds. When a city can build, you can also click its gold **+**. Click a build option or press its letter, such as **I** for infantry, to review the cost and confirm. Build letters work only while the city itself is selected. Check **Skip review for build keys** to build instantly by keyboard in all your cities for this game.
 - **N** or **Tab** selects the next ready unit. **Esc** cancels a selection and **E** or **Enter** ends the turn. If units can still act, press **E** again to confirm or choose **Review units**.
 - **Rest the pointer** on a hex for a card beside it: the ground, the city or site, and each unit there with its hit points and what it carries. Replays show it too.
 - **The opponent's turn** plays out only as far as a bot would learn of it ([SPEC §6.3](SPEC.md)): an enemy unit that left your sight fades out where you saw it, one that came into sight fades in where it stopped, and one that only passed through doesn't show. Only a unit you could see all the way slides along its path, and attacks on your units show where the attacker stood. Replays seen from one side play out the same way.
@@ -514,5 +514,7 @@ node --test tests/autopilot.test.cjs
 The last plays the Play page's autopilot through whole games, and needs the web engine built (`python scripts/build_web.py`). Node 16 needs `--experimental-wasm-reftypes` as well.
 
 To test city build shortcuts in a browser, open [the build shortcut test](http://localhost:8000/tests/build-shortcuts.html) with `python scripts/serve.py` running. It plays two local Micro openings and checks the orders and gold balance with confirmation on and off.
+
+The [board selection test](http://localhost:8000/tests/board-selection.html) checks clicks, taps, cycling, city access, zoom and group selection on Micro and Islets.
 
 The [sound test](http://localhost:8000/tests/sound-volume.html) renders every effect at 50% and 100% in the browser. It checks mute and overlapping sounds without playing through your speakers or changing your saved volume.

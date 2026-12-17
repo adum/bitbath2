@@ -316,6 +316,8 @@
       /** The human's view of the state shown, and the helpers on it. @type {any} */ this.kit = null;
       /** The first unit anchors the selection when several are picked.
        * @type {{hex: number[], unit: number | null, group?: number[]} | null} */ this.sel = null;
+      /** The spot that started a run of clicks, even after cycling off that token.
+       * @type {{x: number, y: number, target: number | null} | null} */ this.stackClick = null;
       /** Skip the cost review for build letters only, until this game closes. */ this.instantBuildKeys = false;
       /** Destinations, never blind orders for later turns. @type {Map<number, {to: number[], after: number}>} */
       this.routes = new Map();
@@ -842,23 +844,14 @@
      */
     click(hex, x, y, input) {
       if (menuWasOpen || !this.kit || this.marching) return;
+      if (input === "order" || this.picking || this.marking) this.stackClick = null;
       if (input === "order" && (this.picking || this.marking)) return this.stopPointing();
       if (this.picking) return this.pickAt(hex);
       if (this.marking) return this.markAt(hex);
-      if (input === "toggle" && hex) {
-        const ids = this.selectedIds();
-        const units = this.kit.view.unitsAt(hex).filter(u => u.owner === this.human && !u.carrier);
-        const dist = u => {
-          const p = v.unitPos.get(u.id) || V.center(...hex);
-          return Math.hypot(p[0] - x, p[1] - y);
-        };
-        const [u] = units.sort((a, b) => dist(a) - dist(b));
-        if (u) return this.selectGroup(ids.includes(u.id) ? ids.filter(id => id !== u.id) : ids.concat(u.id));
-      }
-      if (input !== "order" && input !== "tap") return this.selectHex(hex);
+      if (input === "select" || input === "toggle") return this.selectHex(hex, x, y, input === "toggle");
       const unit = this.unit();
       if (unit && hex && this.myTurn()) {
-        if (input === "tap" && this.kit.view.friendsAt(hex)) return this.selectHex(hex);
+        if (input === "tap" && this.kit.view.friendsAt(hex)) return this.selectHex(hex, x, y);
         if (this.sel?.group && this.kit.view.enemyAt(hex)) {
           const targets = this.groupTargets(hex);
           const attack = t => this.issue(this.selectedIds().map(id => ({ id, target: t.id })));
@@ -895,7 +888,7 @@
           this.render();
         }
       }
-      if (input === "tap") this.selectHex(hex);
+      if (input === "tap") this.selectHex(hex, x, y);
     }
 
     /** @param {number[]} hex */
@@ -1030,20 +1023,43 @@
       return ok && !this.stopOrders && !this.closed && !this.over;
     }
 
-    /** Inspect the hex or pick a friendly unit on it. @param {number[] | null} hex */
-    selectHex(hex) {
+    /** @param {number[] | null} hex @param {number} x @param {number} y @param {boolean} [toggle] */
+    selectHex(hex, x, y, toggle = false) {
       if (!hex) return this.select(null);
       const view = this.kit.view;
       const mine = view.unitsAt(hex).filter((/** @type {any} */ u) => u.owner === this.human);
       if (!mine.length) return this.select({ hex, unit: null });
-      // On a friendly city, show the garrison and builds first. Repeated
-      // clicks cycle through the stack and back to the city.
-      const same = this.sel && this.sel.hex[0] === hex[0] && this.sel.hex[1] === hex[1];
-      const at = same ? mine.findIndex((/** @type {any} */ u) => u.id === this.sel?.unit) : -1;
       const city = view.cityAt(hex);
-      if (city?.owner === this.human && (!same || at === mine.length - 1)) return this.select({ hex, unit: null });
-      const pick = at >= 0 || city?.owner === this.human ? mine[(at + 1) % mine.length] : mine.find((/** @type {any} */ u) => this.ready.includes(u.id)) || mine[0];
-      this.select({ hex, unit: pick.id });
+      // Use the drawn positions at the current zoom. Leave the city border
+      // and gold + clickable. Shift always toggles the nearest visible unit.
+      let target = null, nearest = Infinity;
+      for (const u of mine) {
+        const token = !u.carrier && v.unitPos.get(u.id);
+        if (!token) continue;
+        const [cx, cy, radius] = token;
+        const distance = Math.hypot(x - cx, y - cy);
+        if (city && !toggle && distance > radius + Math.max(0.5, radius * 0.07)) continue;
+        if (distance < nearest) {
+          nearest = distance;
+          target = u.id;
+        }
+      }
+      if (toggle && target !== null) {
+        const ids = this.selectedIds();
+        return this.selectGroup(ids.includes(target) ? ids.filter(id => id !== target) : ids.concat(target));
+      }
+      // A little pointer drift is fine, but clicking a different token always
+      // picks it directly, even on a small map. Cycling also reaches passengers.
+      const last = this.stackClick;
+      const repeat = last && last.target === target && Math.hypot(x - last.x, y - last.y) <= 5 &&
+        this.sel && !Kit.distance(this.sel.hex, hex);
+      let unit = target;
+      if (repeat) {
+        const at = mine.findIndex((/** @type {any} */ u) => u.id === this.sel?.unit);
+        unit = mine[at + 1]?.id ?? (city ? null : mine[0].id);
+      }
+      this.select({ hex, unit });
+      this.stackClick = repeat ? last : { x, y, target };
     }
 
     /** @param {KeyboardEvent} e */
@@ -2095,6 +2111,8 @@
 
     /** The state shown has changed: works out again what the human can do, and shows it. */
     update() {
+      // A new position, keyboard pick, or inspector selection ends a click cycle.
+      this.stackClick = null;
       this.loadTasks();
       if (!this.over) {
         const kit = (this.kit = new Kit.Kit(this.world, Kit.View.fromState(this.world, v.state, this.human)));

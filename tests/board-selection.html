@@ -1,0 +1,101 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Bitbath board selection</title>
+<p id="result">Testing board selection…</p>
+<iframe src="../web/play.html?map=micro" title="Test game" width="1024" height="720"></iframe>
+<script>
+"use strict";
+
+function check(ok, message) {
+  if (!ok) throw new Error(message);
+}
+
+async function test() {
+  check(location.protocol === "http:" && (await fetch("/api/account/me")).status === 404,
+    "Run this test on the local server without an account service.");
+  const page = document.querySelector("iframe").contentWindow;
+  const doc = page.document;
+  const canvas = doc.getElementById("canvas");
+  const viewer = page.bitbathViewer;
+  const state = viewer.state;
+  doc.getElementById("new-game-close").click();
+  let game = await page.bitbathPlay.start({ map: "micro", bot: "greedy", human: 1, seed: 42, rated: false });
+  const city = game.kit.view.myCities()[0];
+  const [a, b, scout] = game.kit.view.unitsAt(city.hex).map(u => u.id);
+  const token = id => state.unitPos.get(id);
+  const offset = (dx, dy) => {
+    const [x, y] = viewer.center(...city.hex);
+    return [x + dx * state.geo.size, y + dy * state.geo.size];
+  };
+  function point([x, y]) {
+    const rect = canvas.getBoundingClientRect();
+    return { clientX: rect.left + x, clientY: rect.top + y, bubbles: true };
+  }
+  function click(at, pointerType = "mouse", shiftKey = false) {
+    const init = { ...point(at), pointerType, shiftKey };
+    canvas.dispatchEvent(new page.PointerEvent("pointerdown", init));
+    canvas.dispatchEvent(new page.MouseEvent("click", init));
+  }
+  function expect(id, where) {
+    check(game.sel?.unit === id && !game.sel.group, where + " picked " + game.sel?.unit + " instead of " + id);
+  }
+
+  for (const id of [scout, b, a, scout]) {
+    click(token(id));
+    expect(id, "Direct click");
+  }
+  const [x, y] = token(scout);
+  click([x + 2, y - 1]);
+  expect(null, "Slight drift after the last unit");
+  for (const id of [a, b, scout]) {
+    click([x, y]);
+    expect(id, "Repeated click");
+  }
+  click(offset(0.62, -0.52));
+  expect(null, "Build badge");
+  check(doc.querySelector(".sel-build button"), "City builds didn't open");
+  click(token(b), "touch");
+  expect(b, "Tap on a garrisoned unit");
+  click(token(a), "touch");
+  expect(a, "Tap on the other infantry");
+  click(offset(-0.74, 0), "touch");
+  expect(null, "Tap on the city rim");
+  click(token(b));
+  doc.querySelector(".sel-place button").click();
+  click(token(b));
+  expect(b, "Direct pick after using the inspector");
+
+  canvas.dispatchEvent(new page.WheelEvent("wheel", { ...point(token(b)), deltaY: -350 }));
+  check(state.zoom > 1, "Expected a zoomed board");
+  click(token(scout));
+  expect(scout, "Zoomed pick");
+  click(token(a), "mouse", true);
+  check(game.selectedIds().join() === [scout, a].join(), "Shift-click didn't add the exact unit");
+  click(token(scout), "mouse", true);
+  expect(a, "Shift-click to remove");
+  check(!game.turn.orders.length, "Selection issued an order");
+
+  game = await page.bitbathPlay.start({ map: "islets", bot: "naval", human: 1, seed: 42, rated: false });
+  const home = game.kit.view.myCities()[0];
+  const units = game.kit.view.unitsAt(home.hex);
+  check(units.length === 4, "Expected a full garrison");
+  for (const u of units.reverse()) {
+    click(token(u.id));
+    expect(u.id, "Small token in a full stack");
+  }
+  click(viewer.center(...home.hex));
+  expect(null, "Gap between four units");
+  check(!game.turn.orders.length, "Selection issued an order");
+}
+
+window.addEventListener("load", async () => {
+  const result = document.getElementById("result");
+  try {
+    await test();
+    result.textContent = "PASS — Board selection";
+  } catch (error) {
+    result.textContent = "FAIL — " + error.message;
+    throw error;
+  }
+});
+</script>
