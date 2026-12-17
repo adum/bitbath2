@@ -542,7 +542,7 @@ class Reflection(Commands):
         self.assertEqual(self.make.call_args.kwargs["key"], "fake")
         self.assertEqual(self.model.close.call_count, 2)
         self.assertEqual({t["name"] for t in self.model.begin.call_args.args[1]},
-                         {"read_file", "write_file", "run", "replay", "finish_review"})
+                         {"read_file", "write_file", "edit_file", "run", "replay", "finish_review"})
         self.assertIn("P2 scouts", self.model.tell.call_args_list[0].args[0][0][1])
         container, command, files, state, seconds = self.run.call_args.args
         self.assertEqual((container, seconds), ("offline", 60))
@@ -629,6 +629,31 @@ class Reflection(Commands):
         self.assertIn("Test the changed code", self.model.tell.call_args.args[0][-1][1])
         self.assertEqual(self.run.call_count, 2)
         self.assertEqual(play.read_json(self.saved)["ops.py"], "print(2)")
+
+    def test_review_can_patch_code_and_notes_without_rewriting_either(self):
+        self.create()
+        code = Call("patch", "edit_file", dict(name="ops.py", old="1", new="2"))
+        notes = Call("tips", "edit_file", dict(name="strategy.md", old="scouts", new="archers"))
+        self.model.ask.side_effect = [Reply([self.notes, self.code, self.test, code, self.finish]),
+                                      Reply([self.test, notes, self.finish])]
+        self.assertIn("Reflection complete", self.command(*self.api))
+        self.assertIn("Test the changed code", self.model.tell.call_args.args[0][-1][1])
+        self.assertEqual(self.run.call_args.args[2]["ops.py"], "print(2)")
+        self.assertEqual(play.read_json(self.saved), {"ops.py": "print(2)", "strategy.md": "Keep archers alive."})
+
+    def test_review_rejects_ambiguous_edits_and_accidental_deletion(self):
+        self.create()
+        bad = [Call(old, "edit_file", dict(name="strategy.md", old=old, new=""))
+               for old in ("", "not found", "e", "Keep scouts alive.")]
+        self.model.ask.side_effect = [Reply([self.notes, *bad]), Reply([self.finish])]
+        self.assertIn("Reflection complete", self.command(*self.api))
+        self.assertEqual(play.read_json(self.saved), {"strategy.md": "Keep scouts alive."})
+
+    def test_review_reserves_time_to_test_and_save(self):
+        summary = dict(replies=10, usage=dict(output=10000))
+        now = time.monotonic()
+        self.assertIn("Wrap up now", reflection.remaining(summary, now + 150))
+        self.assertIn("No more edits", reflection.remaining(summary, now + 80))
 
     def test_session_expiring_while_waiting_for_a_reply_discards_edits(self):
         self.create()
