@@ -316,6 +316,7 @@
       /** The human's view of the state shown, and the helpers on it. @type {any} */ this.kit = null;
       /** The first unit anchors the selection when several are picked.
        * @type {{hex: number[], unit: number | null, group?: number[]} | null} */ this.sel = null;
+      /** Skip the cost review for build letters only, until this game closes. */ this.instantBuildKeys = false;
       /** Destinations, never blind orders for later turns. @type {Map<number, {to: number[], after: number}>} */
       this.routes = new Map();
       /** Shortest paths for the current view only. @type {any} */ this.paths = null;
@@ -1049,7 +1050,7 @@
     key(e) {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const key = e.key.length === 1 ? e.key.toUpperCase() : e.key;
-      const city = this.sel && this.kit ? this.kit.view.cityAt(this.sel.hex) : null;
+      const city = this.sel?.unit === null && this.kit ? this.kit.view.cityAt(this.sel.hex) : null;
       const unit = this.unit();
       if (key === "Escape" && !$("menu").hidden) closeMenu();
       else if (this.marching) {
@@ -1072,7 +1073,13 @@
       else if (key === "C" && unit && this.kit.canCapture(unit)) this.capture();
       else if (key === "L" && unit && this.kit.loadable(unit)) this.carry("L", amountAsked());
       else if (key === "U" && unit && this.kit.unloadable(unit)) this.carry("U", amountAsked());
-      else if (this.world.unitTypes[key] && city && city.owner === this.human) this.build(city, key);
+      else if (city?.owner === this.human && this.world.unitTypes[key] && !e.repeat && !e.isComposing) {
+        // Only available builds have buttons. Use the same review as a click by default.
+        const button = $("selection").querySelector(`.sel-build button[aria-keyshortcuts="${key}"]`);
+        if (!button) return;
+        if (this.instantBuildKeys) this.build(city, key);
+        else button.click();
+      }
       else return;
       e.preventDefault();
     }
@@ -3156,6 +3163,7 @@
         }
         const button = el("button", "", "sel-tile");
         button.setAttribute("aria-haspopup", "dialog");
+        button.setAttribute("aria-keyshortcuts", type.code);
         const range = type.range_min === type.range_max ? type.range_max : type.range_min + "–" + type.range_max;
         const specs = "Move " + type.move + " · Vision " + type.vision + " · Range " + range;
         button.title = specs + " · Key " + type.code;
@@ -3172,7 +3180,16 @@
       const title = el("div", "", "sel-title");
       title.append(el("b", "Build"), el("span", "Cost in " + currency, "muted"));
       section.append(title);
-      if (available.childElementCount) section.append(available);
+      if (available.childElementCount) {
+        const label = el("label", "", "sel-hint");
+        const instant = /** @type {HTMLInputElement} */ (el("input", ""));
+        instant.type = "checkbox";
+        instant.checked = this.instantBuildKeys;
+        instant.onchange = () => { this.instantBuildKeys = instant.checked; };
+        label.append(instant, "Skip review for build keys");
+        label.title = "For all your cities in this game. Clicking a build still asks for confirmation.";
+        section.append(available, label);
+      }
       const blocked = types.length - available.childElementCount;
       if (!blocked) return;
       const cheapest = types.reduce((a, b) => b.cost < a.cost ? b : a);

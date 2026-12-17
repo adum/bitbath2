@@ -1,0 +1,75 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Bitbath build shortcuts</title>
+<p id="result">Testing build shortcuts…</p>
+<iframe src="../web/play.html?map=micro" title="Test game" width="1024" height="720"></iframe>
+<script>
+"use strict";
+
+// Serve with scripts/serve.py. Exercise the board's key listener and the real referee.
+async function test() {
+  function check(ok, message) {
+    if (!ok) throw new Error(message);
+  }
+  check(location.protocol === "http:" && (await fetch("/api/account/me")).status === 404,
+    "Run this test on the local server without an account service.");
+  const page = document.querySelector("iframe").contentWindow;
+  const doc = page.document;
+  const $ = id => doc.getElementById(id);
+  const press = (key, options) => doc.body.dispatchEvent(new page.KeyboardEvent("keydown", { key, bubbles: true, ...options }));
+  const dialog = $("action-dialog");
+  const start = () => page.bitbathPlay.start({ map: "micro", bot: "greedy", human: 1, seed: 42, rated: false });
+  $("new-game-close").click();
+
+  for (const instant of [true, false]) {
+    const game = await start();
+    const untouched = () => !dialog.open && !game.turn.orders.length && game.kit.view.gold === 385;
+    const selectCity = () => doc.querySelector(".sel-place button").click();
+    press("n");
+    check(game.sel.unit === 1, "Expected Infantry 1 on City 0");
+    press("a");
+    check(untouched(), "N then A must not buy an archer or open a build dialog");
+    selectCity();
+    const option = doc.querySelector(".sel-build input");
+    check(!option.checked, "Instant keys must reset in each new game");
+    if (instant) option.click();
+
+    press("n");
+    for (const key of "ipkas") {
+      press(key);
+      check(untouched() && game.sel.unit === 1, key + " acted on a garrisoned unit");
+    }
+    selectCity();
+    for (const flag of ["repeat", "isComposing", "ctrlKey", "metaKey", "altKey"]) {
+      press("a", { [flag]: true });
+      check(untouched(), "Build triggered with " + flag);
+    }
+    doc.querySelector('.sel-build button[aria-keyshortcuts="A"]').click();
+    const review = $("action-info").textContent;
+    check(dialog.open && review.includes("City 0 · 200 gold · 185 left"), "Incorrect archer review");
+    $("action-cancel").click();
+    check(untouched(), "Cancelling spent gold");
+
+    press("a");
+    if (!instant) {
+      check(dialog.open && $("action-info").textContent === review, "Click and key reviews differ");
+      check(!game.turn.orders.length && game.kit.view.gold === 385, "Charged before confirmation");
+      $("action-confirm").click();
+    }
+    press("i");
+    check(!dialog.open && game.turn.orders.join() === "B 0 A" && game.kit.view.gold === 185,
+      "Expected exactly one archer and no more builds from the spent city");
+  }
+}
+
+window.addEventListener("load", async () => {
+  const result = document.getElementById("result");
+  try {
+    await test();
+    result.textContent = "PASS — build shortcuts with and without confirmation";
+  } catch (error) {
+    result.textContent = "FAIL — " + error.message;
+    throw error;
+  }
+});
+</script>

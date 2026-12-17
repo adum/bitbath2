@@ -72,7 +72,7 @@ You see the game through your own fog of war:
 - **Backspace** or **Cancel route** clears the selected units' pending moves. Give a new destination to redirect them. The roster lets you cancel all routes. **Esc** stops a drag or a group order in progress. Moves already made stand. Routes for saved games stay in this browser, like Autopilot tasks.
 - **On a touchscreen**, tap a unit, then tap an open destination or a ringed enemy. Tapping a friendly unit selects it.
 - **A unit left on a city** that isn't yours captures as your turn ends, if it's a kind that captures and it hasn't attacked. **C** captures at once instead, in the middle of your turn.
-- **Click one of your cities** for its garrison and available builds. Click again to cycle through its units. A gold **+** marks a city that can build. Click a build option to review the cost and confirm, or press its letter, such as **I** for infantry, to build immediately.
+- **Click one of your cities** for its garrison and available builds. Click again to cycle through its units. A gold **+** marks a city that can build. Click a build option or press its letter, such as **I** for infantry, to review the cost and confirm. Build letters work only while the city itself is selected. Check **Skip review for build keys** to build instantly by keyboard in all your cities for this game.
 - **N** or **Tab** selects the next ready unit. **Esc** cancels a selection and **E** or **Enter** ends the turn. If units can still act, press **E** again to confirm or choose **Review units**.
 - **Rest the pointer** on a hex for a card beside it: the ground, the city or site, and each unit there with its hit points and what it carries. Replays show it too.
 - **The opponent's turn** plays out only as far as a bot would learn of it ([SPEC §6.3](SPEC.md)): an enemy unit that left your sight fades out where you saw it, one that came into sight fades in where it stopped, and one that only passed through doesn't show. Only a unit you could see all the way slides along its path, and attacks on your units show where the attacker stood. Replays seen from one side play out the same way.
@@ -512,3 +512,5 @@ node --test tests/autopilot.test.cjs
 ```
 
 The last plays the Play page's autopilot through whole games, and needs the web engine built (`python scripts/build_web.py`). Node 16 needs `--experimental-wasm-reftypes` as well.
+
+To test city build shortcuts in a browser, open [the build shortcut test](http://localhost:8000/tests/build-shortcuts.html) with `python scripts/serve.py` running. It plays two local Micro openings and checks the orders and gold balance with confirmation on and off.
