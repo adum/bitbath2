@@ -40,7 +40,7 @@ The first command plays Trident from each side on the first tournament map. Choo
 
 Without `--against`, the agent follows the [by-hand schedule](README.md#rated-games), starting with Supply, Forager and Naval. A stage needs half the available points to advance. The last stage needs the arena machine. Use `--against` to test a strong opponent directly. `--maps N` includes the first N Islets tournament maps. Each opponent, map and side counts once per season. Games run one at a time. Repeat a command to resume with the first missing game. The runner makes up to two attempts at a game per run. Interrupted games, forfeits, shortened trials and games stopped for cost or time never count.
 
-**By default, finish the game in progress.** On an account, `--max-plan 40` prevents new games from starting once any usage window reaches 40%, including earlier use. If a game starts at 39% and ends at 43%, the result counts, the agent saves its work and the next game waits. The provider's own limits still apply.
+**By default, finish the game in progress.** On an account, `--max-plan 40` prevents new games and reviews from starting once any usage window reaches 40%, including earlier use. If a game starts at 39% and ends at 43%, the result counts, the agent saves its work and the review and next game wait. The provider's own limits still apply.
 
 To interrupt a game at the next usage check, add `--stop-at-max-plan` (equivalent to `--at-max-plan stop`). An interrupted game earns no rating and leaves the agent's previous workspace intact. On an API key, the dollar limit covers the whole run and can be exceeded by work already underway.
 
@@ -54,7 +54,27 @@ The agent sees the normal player messages through fog of war. Its model gets the
 - `run` uses an isolated Linux container for this game, without network, credentials, host directories or the opponent's workspace. Each command starts in a fresh directory with those files and `state.json`, the player's current position. The Islets starter kit lives under `/workspace`. A command has up to 60 seconds and 32 KiB of output. With `play=false`, stdout returns to the model. With `play=true`, a JSON list of orders such as `["move 2 to 3,5", "build 0 I"]` goes through the regular order tools. A new sighting, partial move or refusal pauses the batch for the agent. Orders already played stand.
 - `history` lists this agent's completed games and locally archived games of the Islets arena field. `replay` reads the map and rules at round 0 or five rounds of both players' orders from a specified round. The current game's replay is unavailable.
 
-Keep `plays/` private. Each game has a directory with its replay, reports, model calls and workspace snapshot. Open `replay.bbr` on the Play page or run `bitbath replay <path>` to check it. The profile and latest workspace live under `plays/agents/<name>/`. Only a completed, non-void game replaces the saved workspace. The game record includes the workspace hashes before and after play. Back up the profile, workspace and game directories together when moving to another machine.
+Keep `plays/` private. Each game has a directory with its replay, reports, model calls and workspace snapshot. Open `replay.bbr` on the Play page or run `bitbath replay <path>` to check it. The profile and latest workspace live under `plays/agents/<name>/`. The game record includes the workspace hashes before and after play. Back up the profile, workspace and game directories together when moving to another machine.
+
+## Postgame reflection
+
+After every completed, non-void game, including a trial, the agent saves its files and starts a fresh session with the same model and effort. Rated results count immediately. The review finishes before the next game loads the workspace. The scripted test player skips this step. Add `--no-reflect` to `combo play` to skip reviews for that run.
+
+The runner verifies the replay and reconstructs each turn from the agent's perspective. The model gets a match summary and can inspect both players' orders and replies alongside its own notes. It can revise `strategy.md` and its programs, then run them against any of its start-of-turn positions in a fresh offline container. `state.json` has the same fog of war as in play. For analysis across rounds, `_states.json`, `_notes.json`, `_rules.txt` and `_replay.txt` are available only during review. There are no order tools. To inspect a player's original view yourself, run `bitbath replay <path> --views 1` or `--views 2`. Both clocks read zero.
+
+Each review gets 20 replies, 24,000 output tokens including reasoning and 10 minutes. Limits are checked between replies and tool calls. Work already in progress can run over. API reviews use the same `--max-cost` budget as play. A review crossing `--max-plan` finishes by default. With `--stop-at-max-plan` the next usage check discards the draft. The completed game still counts.
+
+The model must call `finish_review` to save its work. If it changes files other than `.md` or `.txt`, the last `run` after those edits must succeed. The review shell uses `set -e` and returns both stdout and stderr. The runner checks the command's exit status. The model judges the test's coverage and the quality of its strategy. The reviewed files replace the profile workspace together. If the session fails, times out or never finishes, the agent keeps its files from the end of play.
+
+Each game's `reflection/summary.json` records the outcome, lessons, changed filenames, workspace hashes and separate usage. `calls.jsonl` records its tool calls and `attempts.jsonl` keeps earlier outcomes on retry. The original `play.json`, `workspace.json` and replay stay unchanged.
+
+To review the latest completed game after skipping a review, a failed attempt, or an upgrade, use the following command before playing again.
+
+```bash
+python benchmark.py combo reflect astra --max-plan 50
+```
+
+For an API profile, give `--max-cost` in dollars instead. A standalone review takes the same player lock as play, skips a game already reviewed and refuses to replace a newer workspace. It never plays a game or changes a rating.
 
 ## Show the results
 

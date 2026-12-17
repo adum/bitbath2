@@ -50,9 +50,10 @@ Usage:
       --anchor <name>=<rating>         fix one bot's rating (default: the average is 1500)
       --bootstrap <n>                  resamples for the 95% intervals (default: 1000)
       --json <file>                    also write the ratings as JSON
-  bitbath replay <file> [--text] [--orders]
+  bitbath replay <file> [--text] [--orders] | [--views <1|2>]
       Re-simulates a replay and checks its result. --text prints a turn-by-turn
       summary; --orders adds every order and its reply.
+      --views prints one player's init and start-of-turn messages with zero clocks.
   bitbath map [--map seed:<n> | <file>] [--config <file>] [--set <key>=<value>] [--lines]
       Prints a map. --lines prints it in the map file format instead.
   bitbath serve [--port <n>] [--bot <name>=<command>]... [--no-discover] [--memory-mb <n>]
@@ -540,9 +541,25 @@ fn write_ratings(path: &Path, rows: &[rating::Row], games: usize, opts: &rating:
 }
 
 fn cmd_replay(args: &[String]) -> Result<(), String> {
-    let a = Args::parse(args, &[], &["--text", "--orders"])?;
+    let a = Args::parse(args, &["--views"], &["--text", "--orders"])?;
     let path = a.positional.first().ok_or("missing replay file")?;
     let r = replay::Replay::read(Path::new(path))?;
+    if let Some(side) = a.get("--views") {
+        if a.has("--text") || a.has("--orders") || !matches!(side, "1" | "2") {
+            return Err("use --views 1 or --views 2 alone".into());
+        }
+        let player = if side == "1" { 1 } else { 2 };
+        let mut lines = r.game()?.init_message(player);
+        r.resimulate(|event| {
+            if let replay::Visit::TurnStart { game } = event {
+                if game.player == player {
+                    lines.extend(game.turn_message(0, 0));
+                }
+            }
+        })?;
+        println!("{}", lines.join("\n"));
+        return Ok(());
+    }
     if a.has("--text") || a.has("--orders") {
         print!("{}", replay::summary(&r, a.has("--orders"))?);
         return Ok(());

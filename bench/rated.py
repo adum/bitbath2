@@ -695,7 +695,7 @@ def stages(args, setup, against, player, seeds):
             if agents:
                 # Each game reads the workspace written by its predecessor.
                 specs = specs[:1]
-            if most is not None and before > most:
+            if most is not None and before >= most:
                 raise BenchmarkError(f"the run reached the ${most:g} it was allowed to cost, after ${before:.2f}, with "
                                      f"{games.some(len(due), 'game')} of stage {number} still to play: run this "
                                      "again to play them")
@@ -764,6 +764,11 @@ def stages(args, setup, against, player, seeds):
                 refresh(ROOT, track, agents=True)
             before += sum(r["cost"]["dollars"] for r in done.values() if r.get("cost"))
             hear(heard, done.values())
+            if agents and done and not stopped:
+                from .reflection import reflect
+                review = reflect(args, setup, next(iter(done.values())), before, heard.get("last"))
+                before += review.get("cost", {}).get("dollars", 0)
+                hear(heard, [review])
             if stopped and not on_account:
                 raise BenchmarkError(f"{stopped}, after ${before:.2f}. The games that were going don't count: run "
                                      "this again with a higher --max-cost to play them")

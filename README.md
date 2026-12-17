@@ -435,7 +435,7 @@ python benchmark.py combo create astra --model gpt-6.3-astra --effort xhigh --ac
 python benchmark.py combo play astra --rated --against trident --max-plan 40
 ```
 
-See [Offline agents](COMBO.md) for setup, trials, the full rated schedule and publishing replays.
+After a completed game the agent [reviews the replay](COMBO.md#postgame-reflection), tests code on past positions and saves lessons for the next game. Use `--no-reflect` to skip this step. See [Offline agents](COMBO.md) for setup, trials, the full rated schedule and publishing replays.
 
 ### Uploaded bots
 

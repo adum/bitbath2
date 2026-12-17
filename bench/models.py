@@ -343,14 +343,14 @@ class Scripted:
         return out
 
 
-def make(settings, log=None):
-    """The model a game's settings name. The key comes from the environment
-    and goes only to the provider's own address: no setting changes that."""
+def make(settings, log=None, *, key=None):
+    """The key comes from the supervisor or the player's environment.
+    No setting changes the provider's address."""
     provider = settings.get("provider")
     if provider == "scripted":
         return Scripted()
     if provider == "openai":
-        key = os.environ.get("OPENAI_API_KEY")
+        key = key or os.environ.get("OPENAI_API_KEY")
         if not key:
             raise ModelError("OPENAI_API_KEY isn't set")
         return OpenAI(settings["model"], key, effort=settings.get("effort"),

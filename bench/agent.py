@@ -73,7 +73,7 @@ def prepare(plays, directory, name, season):
 
 
 def save(plays, directory, name):
-    """Promote an entire finished game's changes atomically, keeping its snapshot."""
+    """Promote a completed game or review atomically, keeping its snapshot."""
     saved = plays / "agents" / name / "workspace.json"
     workspace = (directory / "workspace.json").read_bytes()
     temp = saved.with_suffix(".tmp")
@@ -113,7 +113,61 @@ def execute(container, command, files, state, seconds):
     return True, stdout
 
 
-class AgentHand(Hand):
+class Workspace:
+    """The same named files and limits during play and postgame review."""
+
+    def load_workspace(self, directory):
+        self.workspace = directory / "workspace.json"
+        self.files = json.loads(self.workspace.read_text(encoding="utf-8"))
+
+    @staticmethod
+    def file_tools():
+        text = {"type": "string"}
+        index = {"type": "integer", "minimum": 0}
+        return [
+            tool("write_file", "Create or replace a named text file. Use simple filenames up to 80 characters. "
+                 "Empty content deletes a file.", {"name": text, "content": text}),
+            tool("read_file", "Read a saved file from character offset, starting at 0.", {"name": text, "offset": index}),
+        ]
+
+    def file_tool(self, name, arguments):
+        key = arguments["name"]
+        if not FILE.fullmatch(key) or key == "state.json":
+            return "Use a simple filename other than state.json."
+        if name == "read_file":
+            start = max(0, int(arguments["offset"]))
+            return self.files[key][start:start + MAX_OUTPUT] if key in self.files else "No such file."
+        text = arguments["content"]
+        if not isinstance(text, str):
+            return "Expected text."
+        files = {**self.files, key: text}
+        if not text:
+            del files[key]
+        if len(files) > MAX_FILES or sum(map(len, files.values())) > MAX_CHARS:
+            return f"Limit of {MAX_FILES} files and {MAX_CHARS} characters total."
+        write_json(self.workspace, files)
+        self.files = files
+        return "Saved." if text else "Deleted."
+
+
+class AgentView(Hand):
+    """Translate the referee's protocol into state.json, live or from replay."""
+
+    def position(self):
+        state, rules = self.state, self.rules
+        # The kit stores zero for values it hasn't been told. Preserve the
+        # difference between an empty store and an unknown one for programs.
+        cities = [vars(c) if c.hex in self.known else dict(vars(c), bread=None, progress=None, capturer=None)
+                  for c in state.cities]
+        sites = [vars(s) if s.hex in self.known else dict(vars(s), wheat=None) for s in state.sites]
+        return {"player": self.player, "round": state.round, "rows": self.map.rows, "rules": rules.constants,
+                "terrain": {k: vars(t) for k, t in rules.terrains.items()},
+                "types": {k: dict(vars(t), flags=sorted(t.flags)) for k, t in rules.unit_types.items()},
+                "damage": rules.damage, "units": [vars(u) for u in state.units.values()],
+                "cities": cities, "sites": sites, "logs": state.logs}
+
+
+class AgentHand(AgentView, Workspace):
     memory = """\
 == Agent play ==
 You control strategy and execution. Maximize your chance of winning. Keep a multi-turn plan, test assumptions \
@@ -134,8 +188,7 @@ order strings to execute with play=true. Inspect each result and adapt.
     def __init__(self, read, write, settings):
         super().__init__(read, write)
         directory = Path(settings["directory"])
-        self.workspace = directory / "workspace.json"
-        self.files = json.loads(self.workspace.read_text(encoding="utf-8"))
+        self.load_workspace(directory)
         self.games = json.loads((directory / "history.json").read_text(encoding="utf-8"))
         self.opponent = settings["opponent"]
         self.container = settings.get("code_container")
@@ -144,10 +197,7 @@ order strings to execute with play=true. Inspect each result and adapt.
     def tools(self, notes):
         text = {"type": "string"}
         index = {"type": "integer", "minimum": 0}
-        return super().tools(notes) + [
-            tool("write_file", "Create or replace a named text file. Use simple filenames up to 80 characters. "
-                 "Empty content deletes a file.", {"name": text, "content": text}),
-            tool("read_file", "Read a saved file from character offset, starting at 0.", {"name": text, "offset": index}),
+        return super().tools(notes) + self.file_tools() + [
             tool("run", "Run a shell command in the offline kit for up to 60 seconds. With play=false return stdout. "
                  "With play=true execute a JSON list of order strings on stdout until a refusal, partial move or "
                  "new sighting. Wait for the result before issuing further orders or ending the turn.",
@@ -168,19 +218,6 @@ order strings to execute with play=true. Inspect each result and adapt.
         return (report + f"\nOpponent: {self.opponent}. Completed games in history: {len(self.games)}."
                 + "\nSaved files: " + (", ".join(sorted(self.files)) or "(none)")
                 + "\nStrategy:\n" + self.files.get("strategy.md", "")[:4000])
-
-    def position(self):
-        state, rules = self.state, self.rules
-        # The kit stores zero for values it hasn't been told. Preserve the
-        # difference between an empty store and an unknown one for programs.
-        cities = [vars(c) if c.hex in self.known else dict(vars(c), bread=None, progress=None, capturer=None)
-                  for c in state.cities]
-        sites = [vars(s) if s.hex in self.known else dict(vars(s), wheat=None) for s in state.sites]
-        return {"player": self.player, "round": state.round, "rows": self.map.rows, "rules": rules.constants,
-                "terrain": {k: vars(t) for k, t in rules.terrains.items()},
-                "types": {k: dict(vars(t), flags=sorted(t.flags)) for k, t in rules.unit_types.items()},
-                "damage": rules.damage, "units": [vars(u) for u in state.units.values()],
-                "cities": cities, "sites": sites, "logs": state.logs}
 
     def history(self, bot, start, count):
         matches = ((i, g) for i, g in enumerate(self.games) if not bot or bot in (g["p1"], g["p2"]))
@@ -211,23 +248,7 @@ order strings to execute with play=true. Inspect each result and adapt.
             return super().tool(name, arguments)
         try:
             if name in ("write_file", "read_file"):
-                key = arguments["name"]
-                if not FILE.fullmatch(key) or key == "state.json":
-                    return "Use a simple filename other than state.json."
-                if name == "read_file":
-                    start = max(0, int(arguments["offset"]))
-                    return self.files[key][start:start + MAX_OUTPUT] if key in self.files else "No such file."
-                text = arguments["content"]
-                if not isinstance(text, str):
-                    return "Expected text."
-                files = {**self.files, key: text}
-                if not text:
-                    del files[key]
-                if len(files) > MAX_FILES or sum(map(len, files.values())) > MAX_CHARS:
-                    return f"Limit of {MAX_FILES} files and {MAX_CHARS} characters total."
-                write_json(self.workspace, files)
-                self.files = files
-                return "Saved." if text else "Deleted."
+                return self.file_tool(name, arguments)
             if name == "history":
                 bot, start = arguments["bot"], max(0, int(arguments["offset"]))
                 return json.dumps(self.history(bot, start, 20))

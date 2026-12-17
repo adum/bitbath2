@@ -440,12 +440,15 @@ def play(args):
             if room.spent:
                 raise BenchmarkError(f"the plan has nothing left for a game: {room.spent}")
             print(through(room, args.model, setup.agent))
-        return one(args, setup, room)
+        record = one(args, setup, room)
     finally:
         if room is not None:
             room.close()
         if isinstance(other, Entrant):
             other.close()
+    if setup.agent:
+        from .reflection import reflect
+        reflect(args, setup, record, before=record.get("cost", {}).get("dollars", 0))
 
 
 def setting_up(setup):
@@ -512,6 +515,7 @@ def follow_game(args, setup, game):
     print(describe(record))
     where = directory.relative_to(ROOT).as_posix() if directory.is_relative_to(ROOT) else directory
     print(f"  Its record is in {where}. To watch the game, open web/play.html and drop replay.bbr on the page.")
+    return record
 
 
 def void(summary, result, side, against):
@@ -841,14 +845,16 @@ def listing():
         print("  ".join(str(cell).ljust(width) for cell, width in zip(row, widths)).rstrip())
 
 
-def add_plan_arguments(p):
+def add_plan_arguments(p, *, review=False):
     """Keep the account usage policy the same for by-hand and agent games."""
     p.add_argument("--max-plan", type=float, metavar="PERCENT",
-                   help="stop starting rated games when any account usage window reaches this percentage, "
+                   help="only start the review below this account usage percentage" if review else
+                        "stop starting rated games when any account usage window reaches this percentage, "
                         "including prior use. Games in progress finish and count by default")
     policy = p.add_mutually_exclusive_group()
     policy.add_argument("--stop-at-max-plan", dest="at_max_plan", action="store_const", const="stop",
-                        help="also interrupt games in progress at the next usage check. Interrupted games do not count")
+                        help="also interrupt the review at the next usage check" if review else
+                             "also interrupt games in progress at the next usage check. Interrupted games do not count")
     policy.add_argument("--at-max-plan", choices=("finish", "stop"),
                         help="explicit usage policy. The default is finish. Stop is equivalent to --stop-at-max-plan")
 

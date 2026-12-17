@@ -438,7 +438,7 @@ class Hand(bb.Bot):
     def tools(self, notes):
         return tools(notes, self.rules.auto_capture)
 
-    def briefing(self, calls, tokens, notes):
+    def rules_and_map(self):
         fields = dict(self.rules.constants)
         auto = self.rules.auto_capture
         fields.update(me=self.player, enemy=self.enemy, terrain_table=self.terrain_table(),
@@ -452,8 +452,11 @@ class Hand(bb.Bot):
                       unit_table=self.unit_table(), abilities=self.abilities(), damage_table=self.damage_table(),
                       still_turns=fields["ration_max"] // max(1, fields["eat_base"]),
                       move_turns=fields["ration_max"] // max(1, fields["eat_base"] + fields["eat_move"]))
+        return RULES.format_map(fields) + "\n" + self.geography()
+
+    def briefing(self, calls, tokens, notes):
         how = (HOW + "\n" + self.memory).format(calls=calls, tokens=f"{tokens:,}", notes=f"{notes:,}")
-        return "\n".join([RULES.format_map(fields), self.geography(), how])
+        return self.rules_and_map() + "\n" + how
 
     def terrain_table(self):
         rows = [("char", "terrain", "move cost", "ship cost", "defense", "vision bonus", "conceals")]

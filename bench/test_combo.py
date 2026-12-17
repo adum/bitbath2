@@ -13,12 +13,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from bench import agent, combo, play, rated
+from bench import agent, combo, play, rated, reflection
 from bench.models import Call, Reply, Usage
 from bench.player import Player
 from bench.sandbox import BenchmarkError, ROOT
 from bench.test_play import INIT, TURN_1, TURN_7, Referee, entered, runner_built
-from bench.test_rated import FakeSite, Room, Runner, SITES_RATING, as_rated, finished, kept, site_files, through
+from bench.test_rated import (FakeSite, Room, Runner, SITES_RATING, as_rated, finished, kept, replay_of,
+                              site_files, through)
 
 
 class Workspace(unittest.TestCase):
@@ -153,7 +154,7 @@ class Workspace(unittest.TestCase):
                              (True, "7\n"))
 
 
-class Schedule(unittest.TestCase):
+class Commands(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(entered(self, tempfile.TemporaryDirectory()))
         self.root = site_files(self.tmp / "root")
@@ -171,6 +172,8 @@ class Schedule(unittest.TestCase):
             args.run(args)
         return out.getvalue()
 
+
+class Schedule(Commands):
     def test_identification_budget_and_rated_rules(self):
         self.command("create", "star", "--account")
         with self.assertRaisesRegex(BenchmarkError, "already exists"):
@@ -218,6 +221,9 @@ class Schedule(unittest.TestCase):
         row, = rated.standings(self.root, "islets", agents=True)["rows"]
         self.assertEqual(row["wins"], 1)
         self.assertEqual(play.read_json(self.plays / "agents/star/workspace.json"), {"strategy.md": "new plan"})
+        review = play.read_json(self.plays / game["id"] / "reflection/summary.json")
+        self.assertEqual((review["status"], review["replies"]), ("skipped", 0))
+        self.assertEqual(Room.asked, 2)
 
     def test_interrupting_a_game_at_the_usage_limit_is_opt_in(self):
         with self.assertRaisesRegex(BenchmarkError, "games that were going don't count"):
@@ -236,7 +242,7 @@ class Schedule(unittest.TestCase):
                 mock.patch.object(rated, "run", runner):
             docker.return_value.preflight.return_value = {"id": "kit"}
             docker.return_value.offline.return_value = "offline"
-            args = ("play", "star", "--rated", "--against", "trident", "--max-cost", "20")
+            args = ("play", "star", "--rated", "--against", "trident", "--max-cost", "20", "--no-reflect")
             self.command(*args, "--max-games", "1")
             self.command(*args)
             self.command(*args)
@@ -319,4 +325,228 @@ class Schedule(unittest.TestCase):
         stripped.write_bytes(public)
         for replay in (raw, stripped):
             subprocess.run([str(play.runner()), "replay", str(replay)], check=True, capture_output=True)
+        self.assertFalse((raw.parent / "reflection").exists())
+        for side in (1, 2):
+            messages = reflection.replay(play.runner(), raw, "--views", str(side))
+            views, _ = reflection.positions(messages)
+            self.assertEqual(list(views), [t["round"] for t in map(json.loads, public.splitlines())
+                                          if t["type"] == "turn" and t["player"] == side])
+            first = views[1]
+            self.assertEqual(first["player"], side)
+            self.assertEqual({unit["owner"] for unit in first["units"]}, {side})
+            self.assertIsNone(next(c for c in first["cities"] if c["owner"] != side and c["owner"])["bread"])
         self.assertEqual(rated.standings(self.root, "islets", agents=True)["rows"], [])
+
+
+class Reflection(Commands):
+    def setUp(self):
+        super().setUp()
+        self.runner = Runner()
+        entered(self, mock.patch.object(rated, "run", self.runner))
+        entered(self, mock.patch.object(play, "runner", return_value="runner"))
+        entered(self, mock.patch.object(play, "provider_key", return_value="fake"))
+        entered(self, mock.patch.object(play.OpenAI, "check", return_value=Usage()))
+        docker = entered(self, mock.patch("bench.sandbox.Docker")).return_value
+        docker.__enter__.return_value = docker
+        docker.preflight.return_value = {"id": "kit"}
+        docker.offline.return_value = "offline"
+        self.make = entered(self, mock.patch("bench.models.make"))
+        self.model = self.make.return_value
+        self.model.record.return_value = through(22)
+        self.run = entered(self, mock.patch.object(agent, "execute", return_value=(True, "ok")))
+        self.replay = entered(self, mock.patch.object(reflection, "replay", side_effect=self.read))
+        self.saved = self.plays / "agents/star/workspace.json"
+        self.args = ("play", "star", "--against", "trident", "--rated")
+        self.api = (*self.args, "--max-games", "1", "--max-cost", "10")
+        self.notes = Call("a", "write_file", {"name": "strategy.md", "content": "Keep scouts alive."})
+        self.code = Call("b", "write_file", {"name": "ops.py", "content": "print(1)"})
+        self.test = Call("c", "run", {"command": "python ops.py", "round": 1})
+        self.finish = Call("d", "finish_review", {"summary": "Tested scouting on round 1."})
+
+    @staticmethod
+    def read(binary, path, option, *args):
+        if option == "--views":
+            return INIT + TURN_1
+        return "Game\nRound 1\nP1 builds\nP2 scouts\n"
+
+    def create(self):
+        self.command("create", "star", "--model", "gpt-6-luna")
+
+    def test_short_trial_reviews_own_notes_without_order_tools_or_private_commands(self):
+        self.create()
+
+        def trial(command, directory, *args):
+            raw = replay_of(("trident", "agent-star"), 2, stderr=("private output", "trace"))
+            (directory / "replay.bbr").write_bytes(raw)
+            (directory / "summary.json").write_text('{"round":300}')
+            (directory / "turns.jsonl").write_text('{"round":1,"notes":"Watch the coast."}')
+
+        self.model.ask.side_effect = [
+            Reply([Call("q", "replay", {"round": 1}), Call("o", "orders", {}), self.test]), Reply([self.finish])]
+        with mock.patch.object(play, "follow", trial):
+            output = self.command("play", "star", "--against", "trident", "--side", "2", "--rounds", "300")
+        self.assertIn("Reflection complete", output)
+        self.assertIn("Shortened trial", self.model.turn.call_args.args[0])
+        self.assertEqual(self.replay.call_args_list[0].args[2:], ("--views", "2"))
+        results = dict(self.model.tell.call_args.args[0])
+        self.assertIn("Watch the coast.", results["q"])
+        self.assertIn("unavailable", results["o"])
+        self.assertNotIn("private output", self.replay.call_args.args[1].read_text())
+        self.assertEqual(rated.counted("islets-9-agent"), [])
+
+    def test_tested_changes_reach_the_next_game_and_stay_private(self):
+        self.create()
+        self.model.ask.side_effect = [
+            Reply([Call("q", "replay", {"round": 1}), self.notes, self.code], Usage(output=300)),
+            Reply([self.test]), Reply([self.finish]), Reply([self.finish])]
+        output = self.command(*self.args, "--max-cost", "10")
+        self.assertEqual(output.count("Reflection complete"), 2)
+        first, second = rated.counted("islets-9-agent")
+        game = self.plays / first["id"]
+        review = play.read_json(game / "reflection/summary.json")
+        self.assertEqual(review["workspace_before"], first["workspace_after"])
+        self.assertEqual(review["workspace_after"], second["workspace_before"])
+        self.assertNotEqual(review["workspace_before"], review["workspace_after"])
+        self.assertEqual(review["changed"], ["ops.py", "strategy.md"])
+        self.assertEqual(review["usage"]["output"], 300)
+        self.assertEqual(review["cost"]["dollars"], 0.00015)
+        self.assertEqual(play.read_json(game / "workspace.json"), {})
+        self.assertEqual(play.read_json(self.plays / second["id"] / "workspace.json")["ops.py"], "print(1)")
+        self.assertIn("Keep scouts alive.", self.model.turn.call_args.args[0])
+        self.assertEqual(self.make.call_args.kwargs["key"], "fake")
+        self.assertEqual(self.model.close.call_count, 2)
+        self.assertEqual({t["name"] for t in self.model.begin.call_args.args[1]},
+                         {"read_file", "write_file", "run", "replay", "finish_review"})
+        self.assertIn("P2 scouts", self.model.tell.call_args_list[0].args[0][0][1])
+        container, command, files, state, seconds = self.run.call_args.args
+        self.assertEqual((container, seconds), ("offline", 60))
+        self.assertIn("set -e\npython ops.py", command)
+        self.assertIn("P1 builds", files["_replay.txt"])
+        self.assertIsNone(state["sites"][1]["wheat"])
+        self.assertNotIn("a command", (game / "reflection/replay.bbr").read_text())
+        self.assertNotIn("scouts", (self.root / "web/islets-agent-standings.js").read_text())
+
+    def test_model_failure_and_manual_retry_leave_game_immutable(self):
+        self.create()
+        self.model.ask.side_effect = [Reply([self.notes]), RuntimeError("unavailable")]
+        self.assertIn("Reflection failed", self.command(*self.api))
+        record, = rated.counted("islets-9-agent")
+        self.assertEqual(play.read_json(self.saved), {})
+        self.model.ask.side_effect = [Reply([self.notes, self.finish])]
+        self.assertIn("Reflection complete", self.command("reflect", "star", "--max-cost", "2"))
+        self.assertEqual(play.read_json(self.saved), {"strategy.md": "Keep scouts alive."})
+        self.assertIn("already been reviewed", self.command("reflect", "star", "--max-cost", "2"))
+        self.assertEqual(self.make.call_count, 2)
+        self.assertEqual(rated.counted("islets-9-agent"), [record])
+        self.assertEqual(len(self.runner.played), 1)
+
+    def test_no_promotion_after_failed_test_or_unfinished_reply(self):
+        self.create()
+        self.run.return_value = False, "broken"
+        self.model.ask.side_effect = [Reply([self.code, self.test, self.finish]), Reply([])]
+        self.assertIn("Reflection incomplete", self.command(*self.api))
+        self.assertIn("Test the changed code", self.model.tell.call_args.args[0][-1][1])
+        self.assertEqual(play.read_json(self.saved), {})
+        self.model.ask.side_effect = [Reply([self.notes, self.finish], complete=False)]
+        with self.assertRaisesRegex(BenchmarkError, "incomplete"):
+            self.command("reflect", "star", "--max-cost", "2")
+        self.assertEqual(play.read_json(self.saved), {})
+
+    def test_failed_replay_verification_preserves_the_result_without_a_model_call(self):
+        self.create()
+        self.replay.side_effect = BenchmarkError("mismatched replay")
+        self.assertIn("mismatched replay", self.command(*self.api))
+        self.make.assert_not_called()
+        self.assertEqual(len(rated.counted("islets-9-agent")), 1)
+
+    def test_a_void_game_cannot_start_a_review(self):
+        self.create()
+        self.runner.results = {("trident", 1, 1001): "void"}
+        self.command(*self.api)
+        self.make.assert_not_called()
+        self.replay.assert_not_called()
+        self.assertFalse(self.saved.exists())
+
+    def test_reply_limit_drops_draft_even_after_successful_test(self):
+        self.create()
+        self.model.ask.side_effect = [Reply([self.code, self.test]), Reply([self.finish])]
+        with mock.patch.dict(reflection.LIMITS, replies=1):
+            self.assertIn("reply limit", self.command(*self.api))
+        self.model.ask.assert_called_once()
+        self.assertEqual(play.read_json(self.saved), {})
+
+    def test_code_changed_after_the_test_needs_another_run(self):
+        self.create()
+        update = Call("e", "write_file", {"name": "ops.py", "content": "print(2)"})
+        self.model.ask.side_effect = [Reply([self.code, self.test, update, self.finish]), Reply([self.test, self.finish])]
+        self.assertIn("Reflection complete", self.command(*self.api))
+        self.assertIn("Test the changed code", self.model.tell.call_args.args[0][-1][1])
+        self.assertEqual(self.run.call_count, 2)
+        self.assertEqual(play.read_json(self.saved)["ops.py"], "print(2)")
+
+    def test_session_expiring_while_waiting_for_a_reply_discards_edits(self):
+        self.create()
+        with mock.patch.object(reflection, "time") as clock:
+            clock.monotonic.return_value = 0
+
+            def ask(tokens):
+                if self.model.ask.call_count == 1:
+                    return Reply([self.notes])
+                clock.monotonic.return_value = reflection.LIMITS["seconds"] + 1
+                return Reply([self.finish])
+
+            self.model.ask.side_effect = ask
+            self.assertIn("time limit", self.command(*self.api))
+        self.assertEqual(self.model.ask.call_count, 2)
+        self.assertEqual(play.read_json(self.saved), {})
+
+    def test_reflection_cost_counts_towards_the_run_even_if_discarded(self):
+        self.create()
+        self.model.ask.side_effect = [Reply([self.notes, self.finish], Usage(input=2_000_000))]
+        with self.assertRaisesRegex(BenchmarkError, "after .1.30"):
+            self.command(*self.args, "--max-cost", "1.2")
+        self.assertEqual(play.read_json(self.saved), {})
+        self.assertEqual(len(rated.counted("islets-9-agent")), 1)
+
+    def test_manual_review_rejects_changed_workspace_and_missing_budget(self):
+        self.create()
+        self.command(*self.api, "--no-reflect")
+        self.saved.write_text('{"strategy.md":"newer"}')
+        with self.assertRaisesRegex(BenchmarkError, "max-cost"):
+            self.command("reflect", "star")
+        with self.assertRaisesRegex(BenchmarkError, "no longer matches"):
+            self.command("reflect", "star", "--max-cost", "2")
+        self.make.assert_not_called()
+        self.assertEqual(play.read_json(self.saved), {"strategy.md": "newer"})
+
+    def test_a_review_crossing_the_plan_limit_finishes_before_the_next_game(self):
+        self.command("create", "star", "--account")
+        self.model.record.return_value = through(43)
+        self.model.ask.side_effect = [Reply([self.notes]), Reply([self.finish])]
+        with mock.patch("bench.codex.Room", Room.fresh()):
+            output = self.command(*self.args, "--max-plan", "40")
+        self.assertIn("43% used", output)
+        self.assertEqual(len(rated.counted("islets-9-agent")), 1)
+        self.assertEqual(Room.opened, Room.closed)
+        self.assertEqual(self.make.call_args.args[0]["container"], "room-3")
+        self.assertIn("strategy.md", play.read_json(self.saved))
+
+    def test_usage_rising_between_game_and_review_prevents_a_new_session(self):
+        self.command("create", "star", "--account")
+        with mock.patch("bench.codex.Room", Room.fresh(used={3: 42})):
+            output = self.command(*self.args, "--max-plan", "40")
+        self.assertIn("Reflection skipped", output)
+        self.assertIn("42% used", output)
+        self.make.assert_not_called()
+        self.assertEqual(len(rated.counted("islets-9-agent")), 1)
+        self.assertEqual(Room.opened, Room.closed)
+
+    def test_a_review_interrupted_by_request_cannot_void_the_game(self):
+        self.command("create", "star", "--account")
+        self.model.record.return_value = through(43)
+        self.model.ask.side_effect = [Reply([self.notes, self.finish])]
+        with mock.patch("bench.codex.Room", Room.fresh()):
+            output = self.command(*self.args, "--max-plan", "40", "--stop-at-max-plan")
+        self.assertIn("Reflection incomplete", output)
+        self.assertEqual(len(rated.counted("islets-9-agent")), 1)
+        self.assertEqual(play.read_json(self.saved), {})

@@ -3,7 +3,7 @@
 import math
 import re
 
-from . import agent, play, rated
+from . import agent, play, rated, reflection
 from .run import write_json
 from .sandbox import BenchmarkError, ROOT
 
@@ -23,10 +23,16 @@ def commands(parser):
     game.add_argument("--rated", action="store_true", help="play both seats on tournament maps, defaulting to the by-hand schedule")
     game.add_argument("--maps", type=int, default=1, help="first N tournament maps for rated games (default 1)")
     game.add_argument("--max-games", type=int, help="stop this rated run after N games")
-    game.add_argument("--max-cost", type=float, help="dollar limit for an API run, required with --rated")
-    game.add_argument("--prices", help="API prices in dollars per million tokens, input,output or input,cached,written,output")
-    game.add_argument("--auth-file", help="optional alternative Codex auth.json")
-    play.add_plan_arguments(game)
+    game.add_argument("--no-reflect", action="store_true", help="skip postgame review and keep the files as played")
+    review = actions.add_parser("reflect", help="review the latest completed game without playing again")
+    review.add_argument("agent", metavar="NAME")
+    review.set_defaults(track="islets", rounds=None, rated=False, no_check=True)
+    for action in (game, review):
+        action.add_argument("--max-cost", type=float, help="API dollar limit including reviews, required for "
+                            "rated runs and standalone reviews")
+        action.add_argument("--prices", help="API prices per million tokens, input,output or input,cached,written,output")
+        action.add_argument("--auth-file", help="optional alternative Codex auth.json")
+        play.add_plan_arguments(action, review=action is review)
     trial = game.add_argument_group("single trial")
     trial.add_argument("--side", type=int, choices=(1, 2), default=1)
     trial.add_argument("--seed", type=int, default=1)
@@ -69,6 +75,9 @@ def command(args):
     args.account, args.provider = saved["account"], saved["provider"]
     if args.max_cost is not None and (not math.isfinite(args.max_cost) or args.max_cost <= 0):
         raise BenchmarkError("--max-cost must be a finite positive amount")
+    if args.action == "reflect":
+        with rated.hold(player):
+            return reflection.latest(args)
     if args.rated:
         # The rated scheduler holds the same lock for the entire run.
         return play.play(args)
