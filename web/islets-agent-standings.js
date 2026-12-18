@@ -2,7 +2,7 @@
 const ISLETS_AGENT_STANDINGS = {
   "season": "islets-3-agent",
   "against": "islets-3",
-  "date": "2026-12-17",
+  "date": "2026-12-18",
   "limits": {
     "replies": 30,
     "tokens": 96000,
@@ -38,22 +38,22 @@ const ISLETS_AGENT_STANDINGS = {
         "0.177.4"
       ],
       "agent": "astra",
-      "rating": 2242,
+      "rating": 2252,
       "deviation": 137,
       "interval": [
-        2040,
-        2485
+        2050,
+        2495
       ],
       "provisional": false,
-      "wins": 26,
+      "wins": 27,
       "draws": 0,
       "losses": 0,
       "stage": 1,
       "bots": [],
-      "turns": 458,
+      "turns": 481,
       "short": 0,
-      "tokens": 2303,
-      "seconds": 75.2,
+      "tokens": 2642,
+      "seconds": 85.2,
       "dollars": null
     }
   ]
