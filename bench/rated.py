@@ -59,7 +59,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import agent, play as games, tracks
+from . import agent, play as games, play_store, tracks
 from .entrant import Entrant
 from .kit import seeds_of
 from .models import cost
@@ -138,7 +138,7 @@ def maps(track, count):
 
 def records(season):
     """The record of every rated game of a season of them, oldest first."""
-    found = (games.read_json(path) for path in sorted(games.PLAYS.glob("*/play.json")))
+    found = (games.read_json(path) for path in play_store.records(games.PLAYS))
     return [r for r in found if r and (r.get("rated") or {}).get("season") == season]
 
 
@@ -393,7 +393,7 @@ def shown(table):
 def hold(player):
     """Holds a player's lock while a run plays its games, so that two runs
     don't play the same ones. The lock goes when the process does."""
-    path = games.PLAYS / ".locks" / f"{player}.lock"
+    path = play_store.live(games.PLAYS) / ".locks" / f"{player}.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = open(path, "a+")
     try:
@@ -732,9 +732,11 @@ def stages(args, setup, against, player, seeds):
                 break
             again = [spec for spec in due if tries[spec] >= TRIES]
             if again:
+                where = play_store.live(games.PLAYS)
+                location = where.as_posix() if where != games.PLAYS else "plays"
                 raise BenchmarkError(f"{len(again)} of {player}'s games didn't count {TRIES} times running, the "
-                                     f"first against {title(again[0])}: see why in plays/, and run this again to "
-                                     "go on")
+                                     f"first against {title(again[0])}: see why in {location}/, and run this again "
+                                     "to go on")
             tries.update(specs)
             print(f"Stage {number} of {1 if args.against else len(STAGES[track])}: "
                   + (f"{len(specs)} of the {len(due)} games still to play" if len(specs) < len(due)
@@ -873,7 +875,8 @@ def publish(root, track, to=None, *, agents=False):
         result, sides = record["result"], [player, record["opponent"]]
         if record["side"] == 2:
             sides.reverse()
-        replay = public((games.PLAYS / record["id"] / "replay.bbr").read_bytes(), sides, agents=agents)
+        path = play_store.game(games.PLAYS, record["id"]) / "replay.bbr"
+        replay = public(path.read_bytes(), sides, agents=agents)
         replay = base64.b64encode(gzip.compress(replay, 6, mtime=0)).decode()
         if len(replay) > uploads.MAX_REPLAY:
             print(f"{record['id']}: its replay is too big to publish")

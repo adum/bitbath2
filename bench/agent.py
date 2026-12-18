@@ -13,6 +13,7 @@ import time
 from itertools import islice
 from pathlib import Path
 
+from . import play_store
 from .hand import Hand, tool
 from .process import run_process
 from .run import write_json
@@ -44,7 +45,7 @@ def archive(plays, name, season):
     """Index completed games before starting the referee. No live paths,
     other agents' journals, private guests or arbitrary filesystem reads."""
     games = []
-    for path in sorted(plays.glob("*/play.json"), reverse=True):
+    for path in reversed(play_store.records(plays)):
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):

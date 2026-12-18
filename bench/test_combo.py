@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from bench import agent, combo, finish, play, rated, reflection
+from bench import agent, combo, finish, play, play_store, rated, reflection
 from bench.hand import bb
 from bench.models import Call, Reply, Usage
 from bench.player import Player
@@ -289,6 +289,50 @@ class Commands(unittest.TestCase):
         return out.getvalue()
 
 
+class PrivateStorage(Commands):
+    def test_link_is_relative_to_checkout_and_never_falls_back_when_broken(self):
+        self.assertIsNone(play_store.linked_plays(self.root))
+        link = self.root / ".bitbath-results"
+        link.write_text("../private results\n", encoding="utf-8-sig")
+        with self.assertRaisesRegex(ValueError, "results checkout"):
+            play_store.linked_plays(self.root)
+        archive = self.tmp / "private results/plays"
+        archive.mkdir(parents=True)
+        self.assertEqual(play_store.linked_plays(self.root), archive.resolve())
+        (self.root / "plays").mkdir()
+        link.write_text(".", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            play_store.linked_plays(self.root)
+
+    def test_viewer_serves_individual_replays_only_and_prefers_the_clean_copy(self):
+        from scripts.serve import Handler
+
+        entered(self, mock.patch.multiple(play_store, LINKED=self.plays, PLAYS=self.plays))
+        live = play_store.live(self.plays) / "match"
+        live.mkdir(parents=True)
+        (live / "replay.bbr").write_bytes(b"live")
+        (live / "settings.json").write_bytes(b"private")
+        (self.root / ".bitbath-results").write_bytes(b"private")
+        self.command("create", "star", "--model", "scripted")
+
+        def request(url, method="GET"):
+            sock = mock.Mock()
+            sock.makefile.return_value = io.BytesIO(f"{method} {url} HTTP/1.0\r\n\r\n".encode())
+            with contextlib.redirect_stderr(io.StringIO()):
+                Handler(sock, ("127.0.0.1", 1234), mock.Mock(), directory=str(self.root))
+            return b"".join(call.args[0] for call in sock.sendall.call_args_list)
+
+        url = "/plays/match/replay.bbr"
+        self.assertTrue(request(url).endswith(b"\r\n\r\nlive"))
+        (self.plays / "match").mkdir()
+        (self.plays / "match/replay.bbr").write_bytes(b"clean")
+        self.assertTrue(request(url).endswith(b"\r\n\r\nclean"))
+        for path in ("/.bitbath-results", "/plays/", "/plays/match/settings.json",
+                     "/plays/agents/star/profile.json", "/plays/%2e%2e/replay.bbr"):
+            for method in ("GET", "HEAD"):
+                self.assertIn(b" 404 ", request(path, method).splitlines()[0])
+
+
 class Schedule(Commands):
     def test_identification_budget_and_rated_rules(self):
         self.command("create", "star", "--account")
@@ -492,6 +536,37 @@ class Reflection(Commands):
 
     def create(self):
         self.command("create", "star", "--model", "gpt-6-luna")
+
+    def test_linked_profiles_and_history_survive_archive_and_fresh_checkout(self):
+        entered(self, mock.patch.object(play_store, "LINKED", self.plays))
+        self.create()
+        self.assertTrue(self.saved.with_name("profile.json").is_file())
+        self.command(*self.api, "--no-reflect")
+        first, = rated.counted("islets-9-agent")
+        live = self.tmp / ".local/plays"
+        original = live / first["id"]
+        archived = self.plays / first["id"]
+        self.assertTrue((original / "settings.json").is_file())
+        self.assertFalse(archived.exists())
+        # Simulate pulling this game on a machine with only the clean archive.
+        archived.mkdir()
+        for name in ("play.json", "replay.bbr", "workspace.json"):
+            shutil.copyfile(original / name, archived / name)
+        self.assertEqual(len(play_store.records(self.plays)), 1)
+        self.assertEqual(len(agent.archive(self.plays, "star", "islets-9")), 1)
+        original.rename(self.tmp / "other-machine")
+        self.assertEqual(play_store.game(self.plays, first["id"]), archived)
+        self.model.ask.side_effect = [Reply([self.notes, self.finish])]
+        self.assertIn("Reflection complete", self.command("reflect", "star", "--max-cost", "2"))
+        self.assertEqual(play.read_json(self.saved), {"strategy.md": "Keep scouts alive."})
+        self.assertFalse((archived / "reflection").exists())
+        self.assertTrue((original / "reflection/summary.json").is_file())
+        self.command(*self.api, "--no-reflect")
+        self.assertEqual(self.runner.played, [("trident", 1, 1001), ("trident", 2, 1001)])
+        first, second = rated.counted("islets-9-agent")
+        self.assertEqual((live / second["id"] / "workspace.json").read_bytes(), self.saved.read_bytes())
+        self.assertEqual(len(play.read_json(live / second["id"] / "history.json")), 1)
+        self.assertFalse((self.root / "plays").exists())
 
     def test_short_trial_reviews_own_notes_without_order_tools_or_private_commands(self):
         self.create()

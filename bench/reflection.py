@@ -7,12 +7,13 @@ works on a copy, under the same player lock as play, with no referee tools.
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import time
 from contextlib import ExitStack
 from dataclasses import asdict
 
-from . import agent, models, play, rated, sandbox, tracks
+from . import agent, models, play, play_store, rated, sandbox, tracks
 from .hand import tool
 from .player import FLOOR, Journal
 from .run import now
@@ -298,15 +299,20 @@ def reflect(args, setup, record, before=0.0, last=None):
     if (not setup.agent or setup.provider == "scripted" or getattr(args, "no_reflect", False)
             or record.get("void") or not record.get("finished") or not record.get("result")):
         return {}
-    directory = play.PLAYS / record["id"] / "reflection"
-    if (play.read_json(directory / "summary.json") or {}).get("status") == "complete":
+    game = play_store.game(play.PLAYS, record["id"])
+    if (play.read_json(game / "reflection/summary.json") or {}).get("status") == "complete":
         print("This game has already been reviewed.")
         return {}
+    directory = play_store.live(play.PLAYS) / record["id"] / "reflection"
     summary = dict(game=record["id"], agent=setup.agent, model=setup.model, provider=setup.provider,
                    effort=setup.effort, started=now(), limits=LIMITS, replies=0, usage=asdict(models.Usage()),
                    workspace_before=record.get("workspace_after"))
     print(f"Reviewing {record['id']} before the next game.", flush=True)
     try:
+        # A game pulled from another machine may have no local working copy.
+        # Keep all new attempts (and their model calls) out of the archive.
+        if game != directory.parent:
+            shutil.copytree(game, directory.parent)
         journal = Journal(directory)
         try:
             status, reason = attempt(args, setup, record, journal, summary, before, last)
@@ -323,7 +329,7 @@ def reflect(args, setup, record, before=0.0, last=None):
     detail = summary["reason"] or (f"Updated {changed}." if changed else "Kept the existing files.")
     print(f"Reflection {summary['status']}. {detail}")
     if summary["status"] == "complete":
-        print(f"  Read the review in plays/{record['id']}/reflection/summary.json.")
+        print(f"  Read the review in {(directory / 'summary.json').as_posix()}.")
     if summary.get("cost"):
         print(f"  Review cost about ${summary['cost']['dollars']:.4f}.")
     elif summary.get("through"):
@@ -344,7 +350,7 @@ def latest(args):
         raise BenchmarkError("--max-plan is for account reviews")
     elif args.max_cost is None:
         raise BenchmarkError("an API review needs --max-cost in dollars")
-    records = ((p, play.read_json(p)) for p in play.PLAYS.glob("*/play.json"))
+    records = ((p, play.read_json(p)) for p in play_store.records(play.PLAYS))
     record = max((r for p, r in records if r and r.get("id") == p.parent.name and r.get("agent") == args.agent
                   and r.get("finished") and r.get("result") and not r.get("void")),
                  key=lambda r: (r["finished"], r["id"]), default=None)

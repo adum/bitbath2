@@ -37,7 +37,7 @@ import threading
 import time
 from pathlib import Path, PurePosixPath
 
-from . import tracks, uploads
+from . import play_store, tracks, uploads
 from .entrant import KINDS, Entrant
 from .harnesses import KEYS_FILE, PROVIDERS, keys_file
 from .models import PRICES, ModelError, OpenAI, cost
@@ -46,7 +46,7 @@ from .run import bot_name, now, write_json
 from .sandbox import ROOT, BenchmarkError
 from .through import PROGRAMS
 
-PLAYS = ROOT / "plays"
+PLAYS = play_store.PLAYS
 # Where play builds its own copy of a reference bot that has to be built: the
 # bot as its source stands, apart from the copy in target/release/ that other
 # things run.
@@ -307,10 +307,11 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
         name = agent.player_id(setup.agent)
     play_id = play_id or (dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S-")
                           + f"{name or bot_name(setup.model)}-vs-{against}")
-    directory, again = PLAYS / play_id, 1
-    while directory.exists():       # a game begun twice within a second, as one that failed at once can be
+    working = play_store.live(PLAYS)
+    directory, again = working / play_id, 1
+    while directory.exists() or (PLAYS / directory.name).exists():
         again += 1
-        directory = PLAYS / f"{play_id}-{again}"
+        directory = working / f"{play_id}-{again}"
     play_id = directory.name
     directory.mkdir(parents=True)
     # Codex asks again by itself for a reply that stops part-way, once it has heard nothing of it for
@@ -825,7 +826,7 @@ def window(minutes, name=None):
 
 def listing():
     """The games played so far, oldest first."""
-    records = [r for r in (read_json(p) for p in sorted(PLAYS.glob("*/play.json"))) if r]
+    records = [r for r in (read_json(p) for p in play_store.records(PLAYS)) if r]
     if not records:
         print("No game has been played by hand yet.")
         return

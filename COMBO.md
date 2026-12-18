@@ -6,6 +6,8 @@ An agent plays the game itself. It can also write programs to answer questions o
 
 Use Python 3.10 or later, Rust and Docker. Build the [Islets benchmark image](README.md#the-image) once. It contains the starter kit, compilers, engine and practice bots.
 
+If you have a [separate results checkout](#private-storage), connect it before creating players. An existing player there is ready to use. Skip `combo create` for that name.
+
 ```bash
 cargo build --release -p bitbath-runner
 python benchmark.py build --track islets
@@ -68,7 +70,21 @@ The agent sees the normal player messages through fog of war. Its model gets the
 - `run` uses an isolated Linux container for this game, without network, credentials, host directories or the opponent's workspace. Each command starts in a fresh directory with those files and `state.json`, the player's current position. The Islets starter kit lives under `/workspace`. A command has up to 60 seconds and 32 KiB of output. With `play=false`, stdout returns to the model. With `play=true`, a JSON list of orders such as `["move 2 to 3,5", "build 0 I"]` goes through the regular order tools. A new sighting, partial move or refusal pauses the batch for the agent. Orders already played stand.
 - `history` lists this agent's completed games and locally archived games of the Islets arena field. `replay` reads the map and rules at round 0 or five rounds of both players' orders from a specified round. The current game's replay is unavailable.
 
-Keep `plays/` private. Each game has a directory with its replay, reports, model calls and workspace snapshot. Open `replay.bbr` on the Play page or run `bitbath replay <path>` to check it. The profile and latest workspace live under `plays/agents/<name>/`. The game record includes the workspace hashes before and after play. Back up the profile, workspace and game directories together when moving to another machine.
+## Private storage
+
+By default the runner keeps everything in the ignored `plays/` directory of the game checkout. To use a private results checkout, put its path on one line in `.bitbath-results` in the game checkout. This file is ignored by Git. A relative path starts at the game checkout. For example, with a sibling checkout called `results` that contains `plays/`, run this from the game checkout.
+
+```sh
+python -c "from pathlib import Path; Path('.bitbath-results').write_text('../results\n', encoding='utf-8')"
+```
+
+This selects the storage location for both `combo` and `play`. It does not move existing files. Finish any active game and transfer your records before switching. Use a separate checkout whose Git rules ignore `.local/`.
+
+- `plays/agents/<name>/profile.json` selects the model. `workspace.json` in that directory holds the player's programs and notes. The runner updates it after a completed game and again after a successful review.
+- `.local/plays/<game>/` holds the working record, including private model calls, settings, replay and workspace snapshots. Keep this directory out of Git.
+- `plays/<game>/` holds archived games. The runner combines both sources by game ID for history, scheduling and ratings. A local game counts only once after archiving.
+
+Open a replay in the Play page or run `bitbath replay <path>` to check it. With `python scripts/serve.py`, use `/web/play.html?replay=/plays/<game>/replay.bbr` for live and archived games. Only individual replays from the results checkout are served. Restart the viewer after changing the storage location.
 
 ## Postgame reflection
 

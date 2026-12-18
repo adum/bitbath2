@@ -5,6 +5,7 @@
 /guests/
 /arena/
 /plays/
+/.bitbath-results
 /web/bitbath_wasm.js
 /web/bot-index.js
 /web/pyodide-*/
