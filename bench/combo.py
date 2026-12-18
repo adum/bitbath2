@@ -41,7 +41,11 @@ def commands(parser):
     trial.add_argument("--seed", type=int, default=1)
     trial.add_argument("--rounds", type=int, help="use a shorter game")
     trial.add_argument("--verbose", action="store_true", help="show orders and notes")
+    trial.add_argument("--turn-seconds", type=int, help="fixed referee clock for the agent, in seconds per turn")
+    trial.add_argument("--opponent-seconds", type=int, help="fixed referee clock for the bot, in seconds per turn")
     for name, value in agent.LIMITS.items():
+        if name == "seconds":
+            continue
         trial.add_argument("--" + ("" if name == "notes" else "turn-") + name, type=int, default=value,
                            help=f"default {value}")
     game.set_defaults(track="islets", at_once=1, no_check=False, list=False, standings=False, publish=False)
@@ -81,6 +85,13 @@ def command(args):
     if args.action == "reflect":
         with rated.hold(player):
             return reflection.latest(args)
+    args.turn_clock = args.turn_seconds is not None
+    if args.rated and (args.turn_clock or args.opponent_seconds is not None):
+        raise BenchmarkError("--turn-seconds and --opponent-seconds are for trials only")
+    if not args.turn_clock:
+        args.turn_seconds = agent.LIMITS["seconds"]
+    if args.opponent_seconds is not None and args.opponent_seconds < 1:
+        raise BenchmarkError("--opponent-seconds must be at least 1")
     if args.hours is not None:
         if not args.rated or not math.isfinite(args.hours) or args.hours <= 0:
             raise BenchmarkError("--hours needs --rated and a finite positive number of hours")

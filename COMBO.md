@@ -48,6 +48,21 @@ To interrupt a game at the next usage check, add `--stop-at-max-plan` (equivalen
 
 The agent's rating starts at 1,000 Elo with a deviation of 350. It updates against each opponent's arena rating in game order. As for human accounts, a deviation below 80 resets to 80 around the latest mean so later results can reflect learning. The site shows a 90% interval and marks a deviation above 150 as provisional. The arena and by-hand results stay separate.
 
+## Fixed clocks for individual trials
+
+Give both players a minute per turn and swap sides on the same map.
+
+```bash
+python benchmark.py combo play astra --against trident --turn-seconds 60 --opponent-seconds 60 --seed 1017 --side 2 --quick-finish
+python benchmark.py combo play astra --against trident --turn-seconds 60 --opponent-seconds 60 --seed 1017 --side 1 --quick-finish
+```
+
+Each flag sets an independent referee clock with no time bank. Omit either to keep that player's normal budget. Both flags are for unrated trials only.
+
+With `--turn-seconds`, the agent sees the time left at the start of each turn and after each batch of tool results. Thinking, retries, tools and code all share that clock. The player reserves up to half a second to send `END`, even during a slow reply. Earlier orders stand and late orders are discarded. In `turns.jsonl`, `"ended": "time"` marks an automatic end. The replay records any actual referee timeout separately.
+
+The usual review runs between games on its own budget. It gets the list of turns that ran out of time.
+
 ## Timed runs and quick finishes
 
 ```bash

@@ -92,10 +92,9 @@ class Review(agent.Workspace):
             for turn in map(json.loads, turns.read_text(encoding="utf-8").splitlines()):
                 if turn.get("notes"):
                     self.notes[turn["round"]] = turn["notes"]
-                if "quick_finish" in turn:
-                    pace[turn["round"]] = {k: turn[k] for k in ("quick_finish", "seconds", "replies")}
-                    if turn.get("resume"):
-                        pace[turn["round"]]["resume"] = turn["resume"]
+                if "quick_finish" in turn or record.get("turn_clock"):
+                    pace[turn["round"]] = {k: turn[k] for k in ("quick_finish", "seconds", "replies", "ended", "resume")
+                                           if k in turn}
         self.inputs = {"_states.json": json.dumps(self.states), "_replay.txt": orders,
                        "_notes.json": json.dumps(self.notes), "_rules.txt": rules}
         if pace:
@@ -109,10 +108,15 @@ class Review(agent.Workspace):
                        f"Saved files: {', '.join(sorted(self.files)) or '(none)'}\n"
                        f"Current strategy:\n{self.strategy()}\n\n{overview}")
         if pace:
-            fast = [n for n, entry in pace.items() if entry["quick_finish"]]
+            fast = [n for n, entry in pace.items() if entry.get("quick_finish")]
             self.report += (f"\nQuick finish rounds: {fast}. The review-only file _pace.json lists mode, "
                             "seconds, replies and any reason for returning to the model. Check where more time "
                             "would or wouldn't have mattered.")
+        if record.get("turn_clock"):
+            expired = [n for n, entry in pace.items() if entry.get("ended") == "time"]
+            self.report += (f"\nYour fixed clock was {record['limits']['seconds']} seconds per turn. "
+                            f"Turns ended by the clock: {expired}. Look for useful orders to give earlier "
+                            "and calculations you could automate for the next game.")
 
     def tools(self):
         text, number = {"type": "string"}, {"type": "integer", "minimum": 1}

@@ -42,6 +42,7 @@ import threading
 import time
 
 from .models import Call, ModelError, Reply, Usage
+from .turn_clock import TurnExpired
 
 # The programs there are: what a game's settings call each, and its name.
 PROGRAMS = {"codex": "Codex", "claude-code": "Claude Code"}
@@ -97,6 +98,7 @@ class Through:
                  sleep=time.sleep):
         self.model, self.command, self.effort = model, command, effort
         self.timeout, self.patience = timeout, patience
+        self.clock = None
         self.log = log or (lambda text: None)
         self.errors, self.sleep = errors, sleep
         self.process, self.heard = None, queue.Queue()
@@ -169,12 +171,20 @@ class Through:
         asked = started = time.monotonic()
         delay = 2.0
         while True:
+            if self.clock and not self.clock.left():
+                raise TurnExpired
             if not self.running:
                 started = time.monotonic()
                 self.start(max_tokens)
+            # Progress notifications and retries must share the same deadline.
+            wait = self.clock.bound(self.timeout) if self.clock else self.timeout
             try:
-                message = self.hear(self.timeout)
+                message = self.hear(wait)
             except Silence:
+                if self.clock and (wait < self.timeout or not self.clock.left()):
+                    # Player sends END and then rest() stops the outstanding
+                    # session and drains any late replies before the next turn.
+                    raise TurnExpired from None
                 message = {**self.rest(), "is": "quiet"}
             kind = message.get("is")
             if kind == "fault":
@@ -220,7 +230,7 @@ class Through:
                 self.cut = True
                 return None
             self.log(f"{self.name}: {trouble}; trying again in {round(delay)} s")
-            self.sleep(delay)
+            self.sleep(self.clock.bound(delay) if self.clock else delay)
             delay = min(60.0, delay * 2)
 
     def trouble(self, message):

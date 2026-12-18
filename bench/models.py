@@ -114,6 +114,7 @@ class OpenAI:
                  log=None, sleep=time.sleep):
         self.model, self.key, self.effort, self.url = model, key, effort, url
         self.timeout, self.patience, self.cache_key = timeout, patience, cache_key
+        self.clock = None
         self.log = log or (lambda text: None)
         self.sleep = sleep
         self.scrub = scrubber(key)
@@ -198,7 +199,8 @@ class OpenAI:
             try:
                 request = urllib.request.Request(self.url, data=data, method="POST", headers={
                     "Authorization": f"Bearer {self.key}", "Content-Type": "application/json"})
-                with self.opener.open(request, timeout=self.timeout) as response:
+                timeout = self.clock.bound(self.timeout) if self.clock else self.timeout
+                with self.opener.open(request, timeout=timeout) as response:
                     answer = json.loads(response.read().decode("utf-8"))
                 if not isinstance(answer, dict):
                     raise ValueError("the answer isn't a JSON object")
@@ -221,7 +223,7 @@ class OpenAI:
             pause = min(120.0, wait if wait is not None else delay)
             delay = min(60.0, delay * 2)
             self.log(f"the model's API: {trouble}; trying again in {round(pause)} s")
-            self.sleep(pause)
+            self.sleep(self.clock.bound(pause) if self.clock else pause)
 
     @staticmethod
     def problem(text):

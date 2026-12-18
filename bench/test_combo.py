@@ -9,6 +9,7 @@ import json
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -19,7 +20,7 @@ from bench.hand import bb
 from bench.models import Call, Reply, Usage
 from bench.player import Player
 from bench.sandbox import BenchmarkError, ROOT
-from bench.test_play import INIT, TURN_1, TURN_7, Referee, entered, runner_built
+from bench.test_play import INIT, TURN_1, TURN_7, Model, Referee, end, entered, give, runner_built, say
 from bench.test_rated import (FakeSite, Room, Runner, SITES_RATING, as_rated, finished, kept, replay_of,
                               site_files, through)
 
@@ -42,6 +43,82 @@ class Workspace(unittest.TestCase):
         hand.start()
         hand.begin_turn(referee.read())
         return hand, referee
+
+    def test_turn_clock_keeps_orders_and_closes_the_turn_during_a_blocked_reply(self):
+        ref = Referee(INIT, TURN_1.replace("1920000", "500")).answer("OK 9")
+        ref.then(TURN_1.replace("TURN 1", "TURN 2")).then("GAMEOVER 1 army")
+        ended = threading.Event()
+
+        def write(line):
+            ref.write(line)
+            if line == "END 1":
+                ended.set()
+
+        class Slow(Model):
+            def ask(self, max_tokens):
+                if len(self.asked) == 1 and not ended.wait(3):
+                    raise AssertionError("the referee is still waiting for END")
+                return super().ask(max_tokens)
+
+        model = Slow(say(give("build 0 I")), say(give("build 0 W"), end("too late")), say(end("safe")))
+        settings = dict(self.settings, turn_clock=True, limits=dict(agent.LIMITS, seconds=60))
+        player = Player(settings, ref.read, write, model)
+        player.play()
+        self.assertIsNone(player.stopped)
+        self.assertEqual(ref.sent, ["READY", "B 0 I", "END 1", "END 2"])
+        self.assertEqual(player.notes, "safe")
+        self.assertEqual(player.totals["ended"], {"time": 1, "player": 1})
+        self.assertIn("60 seconds per turn", model.begun[0])
+        self.assertIn("seconds remaining", model.reports[0])
+        self.assertIn("seconds remaining", model.told[0][1])
+        self.assertIn("built infantry 9", model.reports[1])
+        self.assertNotIn("too late", model.reports[1])
+
+    def test_retries_tools_and_batches_share_one_deadline(self):
+        ref = Referee(INIT, TURN_1).answer("OK 9").then("GAMEOVER 1 army")
+        settings = dict(self.settings, turn_clock=True, limits=dict(agent.LIMITS, seconds=60))
+        first = say(("run", dict(command="plan", play=False)))
+        first.lost = 40
+        model = Model(first, say(give("build 0 I", "move 1 to 2,1")))
+        now = [0]
+
+        def run(*args):
+            self.assertLess(args[-1], 60)
+            now[0] = 50
+            return True, "ready"
+
+        def write(line):
+            ref.write(line)
+            if line == "B 0 I":
+                now[0] = 61
+
+        with mock.patch("time.monotonic", lambda: now[0]), mock.patch.object(agent, "execute", run):
+            player = Player(settings, ref.read, write, model)
+            player.play()
+        self.assertIsNone(player.stopped)
+        self.assertEqual(ref.sent, ["READY", "B 0 I", "END 1"])
+        self.assertEqual(player.hand.sent, 1)
+        self.assertEqual(player.totals["ended"], {"time": 1})
+        self.assertIn("9.5 seconds remaining", model.told[0][1])
+        self.assertIn("call end_turn", model.told[0][1])
+
+    def test_a_late_program_cannot_submit_its_orders(self):
+        ref = Referee(INIT, TURN_1).then("GAMEOVER 1 army")
+        model = Model(say(("run", dict(command="plan", play=True)), end("late")))
+        settings = dict(self.settings, turn_clock=True, limits=dict(agent.LIMITS, seconds=60))
+        now = [0]
+
+        def run(*args):
+            now[0] = 59.8
+            return True, '["build 0 I"]'
+
+        with mock.patch("time.monotonic", lambda: now[0]), mock.patch.object(agent, "execute", run):
+            player = Player(settings, ref.read, ref.write, model)
+            player.play()
+        self.assertIsNone(player.stopped)
+        self.assertEqual(ref.sent, ["READY", "END 1"])
+        self.assertEqual(player.notes, "")
+        self.assertEqual(player.totals["ended"], {"time": 1})
 
     def test_agent_writes_runs_and_plays_through_the_referee(self):
         ref = Referee(INIT, TURN_1).answer("OK 9").then("GAMEOVER 1 army")
@@ -334,6 +411,25 @@ class PrivateStorage(Commands):
 
 
 class Schedule(Commands):
+    def test_fixed_clocks_follow_the_seats_and_are_trial_only(self):
+        self.command("create", "star", "--model", "scripted")
+        for side in (1, 2):
+            with mock.patch.object(play, "runner", return_value="runner"), \
+                    mock.patch.object(play, "follow_game", return_value={}) as follow:
+                self.command("play", "star", "--against", "trident", "--side", str(side),
+                             "--turn-seconds", "60", "--opponent-seconds", "45")
+            game = follow.call_args.args[2]
+            self.assertTrue(play.read_json(game.directory / "settings.json")["turn_clock"])
+            self.assertEqual(game.record["opponent_turn_seconds"], 45)
+            self.assertEqual(game.record["limits"]["seconds"], 60)
+            for seat, seconds in [(side, "60"), (3 - side, "45")]:
+                self.assertEqual(game.command[game.command.index(f"--time{seat}") + 1], seconds)
+        for flag in ("--turn-seconds", "--opponent-seconds"):
+            with self.assertRaisesRegex(BenchmarkError, "trials only"):
+                self.command("play", "star", "--rated", flag, "60")
+            with self.assertRaisesRegex(BenchmarkError, "at least 1"):
+                self.command("play", "star", "--against", "trident", flag, "0")
+
     def test_identification_budget_and_rated_rules(self):
         self.command("create", "star", "--account")
         with self.assertRaisesRegex(BenchmarkError, "already exists"):
@@ -567,6 +663,24 @@ class Reflection(Commands):
         self.assertEqual((live / second["id"] / "workspace.json").read_bytes(), self.saved.read_bytes())
         self.assertEqual(len(play.read_json(live / second["id"] / "history.json")), 1)
         self.assertFalse((self.root / "plays").exists())
+
+    def test_timed_review_sees_expiries_without_quick_finish_and_keeps_review_budget(self):
+        self.create()
+
+        def trial(command, directory, *args):
+            (directory / "replay.bbr").write_bytes(replay_of(("trident", "agent-star"), 2))
+            (directory / "summary.json").write_text('{"round":300}')
+            (directory / "turns.jsonl").write_text(json.dumps(dict(round=1, ended="time", replies=3, seconds=59.5)))
+
+        self.model.ask.side_effect = [Reply([self.finish])]
+        with mock.patch.object(play, "follow", trial):
+            output = self.command("play", "star", "--against", "trident", "--side", "2", "--turn-seconds", "60")
+        self.assertIn("Reflection complete", output)
+        report = self.model.turn.call_args.args[0]
+        self.assertIn("60 seconds per turn", report)
+        self.assertIn("Turns ended by the clock: [1]", report)
+        review, = self.plays.glob("*/reflection/summary.json")
+        self.assertEqual(play.read_json(review)["limits"], reflection.LIMITS)
 
     def test_short_trial_reviews_own_notes_without_order_tools_or_private_commands(self):
         self.create()

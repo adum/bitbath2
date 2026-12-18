@@ -285,9 +285,9 @@ class Hand(bb.Bot):
         """Sends an order and reads its reply, noting what it reveals. The
         kit's own stops sending when a bot's clock runs low, which is no
         concern of a player off the clock."""
-        self.sent += 1
         self.revealed = []
         self._send(line)
+        self.sent += 1
         while True:
             reply = self.read()
             kind = reply.split(None, 1)[0] if reply.strip() else ""

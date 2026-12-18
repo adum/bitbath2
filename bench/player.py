@@ -29,6 +29,7 @@ from pathlib import Path
 
 from .hand import Hand, bb
 from .models import ModelError, Usage, cost, make
+from .turn_clock import TurnClock, TurnExpired
 
 # What a turn may use, unless the settings say otherwise: the model's
 # replies, their tokens of output with the reasoning counted, seconds, and
@@ -152,7 +153,12 @@ class Player:
 
     def turn(self):
         hand, limits = self.hand, self.limits
+        clock = None
         started = time.monotonic()
+        if self.settings.get("turn_clock"):
+            started = hand._turn_start
+            clock = TurnClock(hand, limits["seconds"])
+            hand.clock = self.model.clock = clock
         quick = getattr(hand, "quick", False)
         replies, spent, used = 0, 0, Usage()
         notes, refused, report, ended, resume = None, hand.refused, "", None, None
@@ -169,14 +175,19 @@ class Player:
             else:
                 resume = getattr(hand, "resume", None)
                 report = hand.report(self.notes, self.cut_short, self.last_orders, limits["replies"], limits["tokens"])
+                if clock:
+                    report += "\n\n" + self.remaining(limits["replies"], limits["tokens"], clock)
                 self.model.turn(report)
                 ended = self.out_of(0, 0, started)
             while ended is None:
+                if clock and not clock.left():
+                    raise TurnExpired
                 reply = self.model.ask(limits["tokens"] - spent)
                 if reply is None:
                     ended = "unanswered"    # none is coming: the orders given so far stand
                     break
-                started += reply.lost       # a turn that had to begin again has its whole time from there
+                if not clock:
+                    started += reply.lost   # Only an untimed seat can refund retries.
                 replies += 1
                 spent += reply.usage.output
                 used += reply.usage
@@ -184,7 +195,8 @@ class Player:
                 results, done = [], []
                 try:
                     for call in reply.calls:
-                        if self.settings.get("agent") and time.monotonic() - started >= limits["seconds"]:
+                        if self.settings.get("agent") and time.monotonic() >= (
+                                clock.deadline if clock else started + limits["seconds"]):
                             ended = "time"
                         if ended is not None or hand.won:
                             text = "Not done: your turn was already over."
@@ -207,17 +219,27 @@ class Player:
                 self.afford()
                 if hand.won:
                     ended = "won"
+                elif clock and not clock.left():
+                    ended = "time"
                 elif ended is None and not reply.complete:
                     ended = "tokens"
                 elif ended is None and not reply.calls:
                     ended = "silent"
                 ended = ended or self.out_of(replies, spent, started)
                 if ended is None:
-                    self.model.tell(results, self.remaining(limits["replies"] - replies, limits["tokens"] - spent))
+                    self.model.tell(results, self.remaining(limits["replies"] - replies, limits["tokens"] - spent, clock))
+        except TurnExpired:
+            ended = "time"
         finally:
+            if clock:
+                # Send END before disk writes and provider teardown. If the
+                # timer already sent it, this is a no-op.
+                clock.end()
+                if clock.ended >= clock.deadline and not hand.won:
+                    ended = "time"
             # A turn is recorded whatever cut it short: the game ending, or the model going away.
             how = ended or ("over" if hand.over else "stopped")
-            seconds = time.monotonic() - started
+            seconds = (clock.ended if clock else time.monotonic()) - started
             self.journal.append("turns.jsonl", {
                 "round": hand.state.round, "at": round(time.time(), 3), "ended": how, "replies": replies,
                 **({"quick_finish": quick} if self.settings.get("quick_finish") else {}),
@@ -258,10 +280,14 @@ class Player:
         return None
 
     @staticmethod
-    def remaining(replies, tokens):
-        text = f"[This turn you have {replies} repl{'y' if replies == 1 else 'ies'} and about {tokens:,} tokens left."
-        if replies == 1:
+    def remaining(replies, tokens, clock=None):
+        left = clock.left() if clock else None
+        text = f"[{left:.1f} seconds remaining. " if clock else "["
+        text += f"This turn you have {replies} repl{'y' if replies == 1 else 'ies'} and about {tokens:,} tokens left."
+        if replies == 1 or (clock and left <= 12):
             text += " Give any orders you still have, and call end_turn, in that reply."
+        elif clock and left <= 25:
+            text += " Play the remaining moves now. Avoid further analysis."
         return text + "]"
 
     def afford(self):

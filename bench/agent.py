@@ -214,6 +214,16 @@ order strings to execute with play=true. Inspect each result and adapt.
         self.opponent = settings["opponent"]
         self.container = settings.get("code_container")
         self.seconds = settings["limits"]["seconds"]
+        self.clock = None
+        if settings.get("turn_clock"):
+            self.memory += f"""
+== Turn clock ==
+You have {self.seconds} seconds per turn, including thinking, tool calls and code execution.
+The countdown includes a small safety margin. Time keeps running while you think. Play useful
+orders immediately, in batches. Prioritize moves that matter most. Save deep analysis and
+program improvements for postgame review. Leave time for end_turn with short notes.
+At the deadline the turn ends automatically. Orders already played stand. Late replies are discarded.
+"""
         self.allow_quick = settings.get("quick_finish", False)
         self.quick = False
         self.quick_cities = None
@@ -223,6 +233,11 @@ order strings to execute with play=true. Inspect each result and adapt.
             if "finish.py" not in self.files:
                 source = Path(__file__).with_name("finish.py").read_text(encoding="utf-8")
                 self.file_tool("write_file", {"name": "finish.py", "content": source})
+
+    def _send(self, line):
+        if self.clock:
+            return self.clock.send(line)
+        super()._send(line)
 
     def begin_turn(self, first):
         super().begin_turn(first)
@@ -250,6 +265,8 @@ order strings to execute with play=true. Inspect each result and adapt.
         the visible board, including after a partial move or new sighting."""
         before = {c.id: (c.owner, c.progress) for c in self.state.cities}
         deadline = self._turn_start + min(30, self.seconds)
+        if self.clock:
+            deadline = min(deadline, self.clock.deadline - 1)
         for _ in range(24):
             left = int(deadline - time.monotonic())
             if left < 2 or not self.container or "finish.py" not in self.files:
@@ -360,13 +377,14 @@ order strings to execute with play=true. Inspect each result and adapt.
             return "Code execution unavailable for the scripted test player."
         if not isinstance(command, str) or type(play) is not bool:
             return "Expected a shell command and a boolean play flag."
-        left = int(self.seconds - (time.monotonic() - self._turn_start))
+        # Leave time to terminate a command and process its output.
+        left = int(self.clock.left() - 1 if self.clock else self.seconds - (time.monotonic() - self._turn_start))
         if left < 2:
             return "No time left to run a program."
         ok, output = execute(self.container, command, self.files, self.position(), min(left, 60))
         if not ok or not play:
             return output or "(no output)"
-        if time.monotonic() - self._turn_start >= self.seconds:
+        if (self.clock and not self.clock.left()) or time.monotonic() - self._turn_start >= self.seconds:
             return "The turn expired. No orders issued."
         orders = parse_orders(output)
         if orders is None:

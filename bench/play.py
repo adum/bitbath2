@@ -209,6 +209,8 @@ class Setup:
     key: str
     agent: str = None
     quick_finish: bool = False
+    turn_clock: bool = False
+    opponent_seconds: int = None
 
 
 @dataclasses.dataclass
@@ -289,7 +291,8 @@ def ready(args, opponents, limits=None):
                 raise BenchmarkError(f"{args.model} can't be played: {e}") from None
             print(f"{args.model} answers: the check used {used.input:,} tokens in and {used.output:,} out.")
     return Setup(track, args.model, provider, effort, limits, prices, binary, others, key, getattr(args, "agent", None),
-                 getattr(args, "quick_finish", False))
+                 getattr(args, "quick_finish", False), getattr(args, "turn_clock", False),
+                 getattr(args, "opponent_seconds", None))
 
 
 def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, play_id=None, rated=None, room=None,
@@ -301,6 +304,8 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
     `other` the opened `Entrant` that the game is against, if it isn't among
     the command's opponents."""
     track, limits, other = setup.track, setup.limits, other or setup.opponents[against]
+    if rated and (setup.turn_clock or setup.opponent_seconds is not None):
+        raise BenchmarkError("custom clocks are for trials only")
     opponent_command, entrant = (other, None) if isinstance(other, str) else (other.command, other.about)
     if setup.agent:
         from . import agent
@@ -331,6 +336,10 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
               "commit": commit(), "started": now()}
     if rated:
         record["rated"] = rated
+    if setup.turn_clock:
+        settings["turn_clock"] = record["turn_clock"] = True
+    if setup.opponent_seconds is not None:
+        record["opponent_turn_seconds"] = setup.opponent_seconds
     if entrant:
         record["entrant"] = entrant
     if room:
@@ -368,10 +377,14 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
     seat_seconds = limits["seconds"] + 2 * timeout + PATIENCE + 180
     if setup.provider == "claude-code":
         seat_seconds += limits["tokens"] // SLOWEST
+    if setup.turn_clock:
+        seat_seconds = limits["seconds"]
     command = [str(setup.binary), "play", "--p1", players[0][0], "--p2", players[1][0],
                "--name1", players[0][1], "--name2", players[1][1],
                "--map", f"seed:{seed}", "--config", track["check_config"],
                f"--time{side}", str(seat_seconds), "--replay", str(directory / "replay.bbr")]
+    if setup.opponent_seconds is not None:
+        command += [f"--time{3-side}", str(setup.opponent_seconds)]
     if rounds:
         command += ["--set", f"round_limit={rounds}"]
     return Game(directory, record, command, environment("OPENAI_API_KEY", setup.key), room, other if entrant else None, code)
@@ -500,6 +513,10 @@ def follow_game(args, setup, game):
           + (f", in a game cut to {args.rounds} rounds." if args.rounds else "."))
     print(f"  A turn: {limits['replies']} replies, {limits['tokens']:,} tokens, {limits['seconds']} seconds."
           + (f" Effort: {setup.effort}." if setup.effort else ""))
+    if setup.turn_clock or setup.opponent_seconds:
+        mine = f"{limits['seconds']} seconds" if setup.turn_clock else "normal agent budget"
+        theirs = f"{setup.opponent_seconds} seconds" if setup.opponent_seconds else "tournament clock"
+        print(f"  Trial clocks per turn: {setup.agent} {mine}, {args.against} {theirs}.")
     print("  Once a minute it says how the game stands, with the model's numbers before the bot's.")
 
     def status():

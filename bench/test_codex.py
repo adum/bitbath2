@@ -29,6 +29,7 @@ from bench.models import ModelError, Usage, make
 from bench.player import LIMITS, Journal, Player
 from bench.sandbox import ROOT, BenchmarkError, Docker
 from bench.test_play import INIT, TURN_1, TURN_2, Model, Referee, arguments, end, give, no_containers, say
+from bench.turn_clock import TurnClock, TurnExpired
 
 TOOLS = [{"name": name, "description": f"The {name} tool.",
           "parameters": {"type": "object", "properties": {}, "additionalProperties": True}}
@@ -372,6 +373,26 @@ class ThroughTheSeat(unittest.TestCase):
                                                 r"Write to \[address\] about it"):
             model.ask(32000)
         self.assertEqual(self.logged, [])
+
+    def test_fixed_clock_cancels_a_silent_session_and_starts_fresh(self):
+        model = self.model({"quiet": True}, {"responses": [{"calls": [["end_turn", {}]], "usage": USED}]})
+        model.turn("First")
+        model.start(32000)
+        pid = self.pid(0)
+        sent = []
+        hand = SimpleNamespace(write=sent.append, state=SimpleNamespace(time_ms=250, round=1),
+                               _turn_start=time.monotonic())
+        model.clock = TurnClock(hand, 60)
+        with self.assertRaises(TurnExpired):
+            model.ask(32000)
+        model.clock.end()
+        model.rest()
+        self.assertEqual(sent, ["END 1"])
+        self.assertFalse(alive(pid))
+        model.clock = None
+        model.turn("Second")
+        self.assertEqual(model.ask(32000).calls[0].name, "end_turn")
+        self.assertEqual(model.sessions, 2)
 
     def test_a_turn_that_goes_quiet_begins_again(self):
         model = self.model({"quiet": "Reconnecting... 1/5 for someone@example.com"},
