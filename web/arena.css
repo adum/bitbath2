@@ -420,6 +420,13 @@ body { margin: 0; }
   .turn-line, .sel-title, #pilot-head, .pilot-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   #play-status, .sel-title strong { font-size: 16px; font-weight: 600; letter-spacing: -.2px; overflow-wrap: anywhere; }
   #play-round { font-size: 13px; color: var(--muted); white-space: nowrap; }
+  #agent-clock:not([hidden]) {
+    display: grid; grid-template-columns: auto auto; justify-content: space-between; gap: 5px;
+    margin-top: 8px; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--muted);
+  }
+  #agent-time { color: var(--text); font-weight: 500; }
+  #agent-clock .bank-track { grid-column: 1 / -1; background: var(--border); height: 4px; border-radius: 2px; overflow: hidden; }
+  #bank-fill { background: var(--accent); height: 100%; }
   #play-status.flash { animation: status-flash 1.6s ease-out; }
   @keyframes status-flash {
     0%, 25% { background: color-mix(in srgb, var(--accent) 22%, transparent); }

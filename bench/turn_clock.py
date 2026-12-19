@@ -1,9 +1,16 @@
-"""A fixed turn clock for agent trials. Only the referee can grant time."""
+"""A fixed or banked clock for agent trials. Only the referee can grant time."""
 
 import threading
 import time
 
 from .hand import bb
+
+
+def bank_rules(bank):
+    return (f"Each turn has {bank['time_increment_ms'] / 1000:g} fresh seconds plus your bank. "
+            f"The bank starts at {bank['time_bank_ms'] / 1000:g} seconds and holds up to "
+            f"{bank['time_bank_cap_ms'] / 1000:g}. Save {bank['time_keep_pct']}% of unused fresh time. "
+            "Going over the fresh allowance costs one bank second per second.")
 
 
 class TurnExpired(Exception):

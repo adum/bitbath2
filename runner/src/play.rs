@@ -9,6 +9,8 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod human;
+
 /// Debug annotations kept per turn (SPEC §8).
 const MAX_DEBUG_PER_TURN: usize = 1000;
 /// Bytes of stderr kept per turn.
@@ -64,6 +66,7 @@ impl Stats {
 }
 
 struct Seat {
+    human: bool,
     bot: Option<Bot>,
     /// The player's own time for a turn, if it has one (`Player::turn_ms`).
     turn_ms: Option<u64>,
@@ -76,6 +79,7 @@ struct Seat {
 }
 
 /// What happened during one turn, as written to the replay.
+#[derive(Default)]
 struct TurnRecord {
     round: u32,
     player: u8,
@@ -144,7 +148,17 @@ pub struct Finished {
 }
 
 /// Plays a game to the end and writes its replay.
-pub fn play(mut game: Game, opts: &Options) -> Result<Finished, String> {
+pub fn play(game: Game, opts: &Options) -> Result<Finished, String> {
+    run(game, opts, None)
+}
+
+/// Only the local CLI can attach a human. Bot commands, tournaments and
+/// replay redos can never select the runner's own stdin as a player.
+pub fn interactive(game: Game, opts: &Options, seat: u8) -> Result<Finished, String> {
+    run(game, opts, Some(seat))
+}
+
+fn run(mut game: Game, opts: &Options, human: Option<u8>) -> Result<Finished, String> {
     let c = game.rules.c.clone();
     let mut replay = ReplayWriter::create(&opts.replay)?;
     replay.write(&json!({
@@ -169,16 +183,22 @@ pub fn play(mut game: Game, opts: &Options) -> Result<Finished, String> {
     for (i, p) in opts.players.iter().enumerate() {
         let dir = opts.run_dir.join(format!("p{}", i + 1));
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let bot = Bot::spawn(
-            &p.command,
-            &dir,
-            opts.memory_mb,
-            c.max_line_bytes as usize,
-            MAX_STDERR_PER_TURN,
-        )
-        .map_err(|e| eprintln!("player {} ({}): {e}", i + 1, p.name))
-        .ok();
+        let is_human = human == Some(i as u8 + 1);
+        let bot = if is_human {
+            None
+        } else {
+            Bot::spawn(
+                &p.command,
+                &dir,
+                opts.memory_mb,
+                c.max_line_bytes as usize,
+                MAX_STDERR_PER_TURN,
+            )
+            .map_err(|e| eprintln!("player {} ({}): {e}", i + 1, p.name))
+            .ok()
+        };
         seats.push(Seat {
+            human: is_human,
             bot,
             turn_ms: p.turn_ms,
             bank_ms: if p.turn_ms.is_some() { 0 } else { c.time_bank_ms as u64 },
@@ -193,8 +213,20 @@ pub fn play(mut game: Game, opts: &Options) -> Result<Finished, String> {
     while game.outcome.is_none() {
         for player in [1u8, 2] {
             game.begin_turn(player);
-            let seat = &mut seats[player as usize - 1];
-            let (record, forfeit) = run_turn(&mut game, seat, &c);
+            let i = player as usize - 1;
+            let (record, forfeit) = if let Some(p) = human {
+                let opponent = &seats[(2 - p) as usize];
+                let bank = opponent.bank_ms;
+                let time = bank + increment_of(opponent.turn_ms, &c);
+                if player == p {
+                    human::turn(&mut game, &mut seats[i].stats, time, bank)?
+                } else {
+                    human::show(&game, p, time, bank, &[])?;
+                    run_turn(&mut game, &mut seats[i], &c)
+                }
+            } else {
+                run_turn(&mut game, &mut seats[i], &c)
+            };
             replay.write(&record.to_json())?;
             if let Some(reason) = forfeit {
                 if !opts.quiet {
@@ -283,6 +315,9 @@ fn init(game: &mut Game, seats: &mut [Seat], c: &Constants, replay: &mut ReplayW
     let mut failed: [Option<&'static str>; 2] = [None, None];
     let mut notes = [String::new(), String::new()];
     for (i, seat) in seats.iter_mut().enumerate() {
+        if seat.human {
+            continue;
+        }
         let Some(bot) = seat.bot.as_mut() else {
             failed[i] = Some("crash");
             notes[i] = "didn't start".into();
@@ -358,15 +393,7 @@ fn run_turn(game: &mut Game, seat: &mut Seat, c: &Constants) -> (TurnRecord, Opt
         player: game.player,
         time_ms: available,
         bank_ms: seat.bank_ms,
-        used_ms: 0,
-        orders: Vec::new(),
-        rejected: 0,
-        late: Vec::new(),
-        debug: Vec::new(),
-        stderr: String::new(),
-        timeout: false,
-        skipped: false,
-        note: String::new(),
+        ..TurnRecord::default()
     };
     seat.stats.turns += 1;
     let Some(bot) = seat.bot.as_mut() else {

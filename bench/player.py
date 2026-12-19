@@ -175,6 +175,8 @@ class Player:
             else:
                 resume = getattr(hand, "resume", None)
                 report = hand.report(self.notes, self.cut_short, self.last_orders, limits["replies"], limits["tokens"])
+                if self.settings.get("bank"):
+                    report += f"\n\nBank at turn start: {hand.state.bank_ms / 1000:.1f} seconds."
                 if clock:
                     report += "\n\n" + self.remaining(limits["replies"], limits["tokens"], clock)
                 self.model.turn(report)
@@ -242,6 +244,7 @@ class Player:
             seconds = (clock.ended if clock else time.monotonic()) - started
             self.journal.append("turns.jsonl", {
                 "round": hand.state.round, "at": round(time.time(), 3), "ended": how, "replies": replies,
+                **({"bank_ms": hand.state.bank_ms, "time_ms": hand.state.time_ms} if self.settings.get("bank") else {}),
                 **({"quick_finish": quick} if self.settings.get("quick_finish") else {}),
                 **({"resume": resume} if resume else {}),
                 "orders": hand.given, "refused": hand.refused - refused, "usage": asdict(used),

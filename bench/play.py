@@ -296,15 +296,16 @@ def ready(args, opponents, limits=None):
 
 
 def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, play_id=None, rated=None, room=None,
-          other=None):
+          other=None, human_clock=None):
     """Begins a game's record in a new directory of PLAYS, and returns the
     game ready for the runner. `name` is what the model's side is called in
     the replay, and `rated` what makes the game one of a player's rated ones.
     `room` is the container that a game on an account has its program in, and
     `other` the opened `Entrant` that the game is against, if it isn't among
-    the command's opponents."""
+    the command's opponents. For a local human opponent, human_clock gives
+    the rules for the agent's bank. The person plays without a deadline."""
     track, limits, other = setup.track, setup.limits, other or setup.opponents[against]
-    if rated and (setup.turn_clock or setup.opponent_seconds is not None):
+    if rated and (setup.turn_clock or setup.opponent_seconds is not None or human_clock):
         raise BenchmarkError("custom clocks are for trials only")
     opponent_command, entrant = (other, None) if isinstance(other, str) else (other.command, other.about)
     if setup.agent:
@@ -336,8 +337,10 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
               "commit": commit(), "started": now()}
     if rated:
         record["rated"] = rated
-    if setup.turn_clock:
+    if setup.turn_clock or human_clock:
         settings["turn_clock"] = record["turn_clock"] = True
+    if human_clock:
+        settings["bank"] = record["bank"] = human_clock
     if setup.opponent_seconds is not None:
         record["opponent_turn_seconds"] = setup.opponent_seconds
     if entrant:
@@ -379,10 +382,16 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
         seat_seconds += limits["tokens"] // SLOWEST
     if setup.turn_clock:
         seat_seconds = limits["seconds"]
-    command = [str(setup.binary), "play", "--p1", players[0][0], "--p2", players[1][0],
-               "--name1", players[0][1], "--name2", players[1][1],
-               "--map", f"seed:{seed}", "--config", track["check_config"],
-               f"--time{side}", str(seat_seconds), "--replay", str(directory / "replay.bbr")]
+    command = [str(setup.binary), "play"]
+    if human_clock:
+        command += ["--human", str(3-side), f"--p{side}", mine]
+        for key, value in human_clock.items():
+            command += ["--set", f"{key}={value}"]
+    else:
+        command += ["--p1", players[0][0], "--p2", players[1][0], f"--time{side}", str(seat_seconds)]
+    command += ["--name1", players[0][1], "--name2", players[1][1],
+                "--map", f"seed:{seed}", "--config", track["check_config"],
+                "--replay", str(directory / "replay.bbr")]
     if setup.opponent_seconds is not None:
         command += [f"--time{3-side}", str(setup.opponent_seconds)]
     if rounds:

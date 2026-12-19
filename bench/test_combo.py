@@ -12,10 +12,12 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
 from pathlib import Path
 from unittest import mock
 
-from bench import agent, combo, finish, play, play_store, rated, reflection
+from bench import agent, combo, finish, manual, play, play_store, rated, reflection
 from bench.hand import bb
 from bench.models import Call, Reply, Usage
 from bench.player import Player
@@ -73,6 +75,22 @@ class Workspace(unittest.TestCase):
         self.assertIn("seconds remaining", model.told[0][1])
         self.assertIn("built infantry 9", model.reports[1])
         self.assertNotIn("too late", model.reports[1])
+
+    def test_banked_prompt_and_countdown_use_the_referees_actual_grant(self):
+        ref = Referee(INIT, TURN_1.replace("1920000 0", "74000 14000")).then("GAMEOVER 1 army")
+        bank = dict(time_bank_ms=60000, time_increment_ms=60000, time_bank_cap_ms=120000, time_keep_pct=50)
+        settings = dict(self.settings, turn_clock=True, bank=bank, limits=dict(agent.LIMITS, seconds=180))
+        model = Model(say(end()))
+        player = Player(settings, ref.read, ref.write, model)
+        player.play()
+        self.assertIsNone(player.stopped)
+        self.assertIn("60 fresh seconds", model.begun[0])
+        self.assertIn("50%", model.begun[0])
+        self.assertNotIn("180 seconds per turn", model.begun[0])
+        self.assertIn("14.0 seconds", model.reports[0])
+        self.assertRegex(model.reports[0], r"\[73\.\d seconds remaining")
+        turn = play.read_json(self.game / "turns.jsonl")
+        self.assertEqual((turn["time_ms"], turn["bank_ms"]), (74000, 14000))
 
     def test_retries_tools_and_batches_share_one_deadline(self):
         ref = Referee(INIT, TURN_1).answer("OK 9").then("GAMEOVER 1 army")
@@ -408,6 +426,112 @@ class PrivateStorage(Commands):
                      "/plays/agents/star/profile.json", "/plays/%2e%2e/replay.bbr"):
             for method in ("GET", "HEAD"):
                 self.assertIn(b" 404 ", request(path, method).splitlines()[0])
+
+
+class Manual(Commands):
+    def setUp(self):
+        super().setUp()
+        web = self.tmp / "web"
+        web.mkdir()
+        (web / "bitbath_wasm.js").touch()
+        entered(self, mock.patch.object(manual, "WEB", web))
+
+    def test_bad_settings_fail_before_starting(self):
+        self.command("create", "star", "--model", "scripted")
+        for args in [("--increment", "0"), ("--bank", "121"), ("--bank", "-1"), ("--port", "65536"),
+                     ("--max-plan", "80"), ("--seed", "-1")]:
+            with self.assertRaises(BenchmarkError):
+                self.command("human", "star", *args)
+
+    def test_usage_cap_prevents_launch_and_releases_the_room(self):
+        self.command("create", "star", "--account")
+        room = mock.Mock(spent=None, limits={"weekly": {"window_minutes": 10080, "used_percent": 80}})
+        with mock.patch.object(play, "runner"), mock.patch.object(play, "room_for", return_value=room), \
+                mock.patch.object(play, "begin") as begin, self.assertRaisesRegex(BenchmarkError, "80% used"):
+            self.command("human", "star", "--port", "0", "--max-plan", "80")
+        begin.assert_not_called()
+        room.close.assert_called_once()
+
+    @unittest.skipUnless(runner_built(), "needs the release runner")
+    def test_local_match_banks_time_and_only_releases_a_clean_replay_at_the_end(self):
+        self.command("create", "star", "--model", "scripted")
+        run = manual.run
+
+        def exercise(server, setup, game):
+            match = server.match
+            api = "/api/matches/" + match.id
+            replay = "/api/games/" + match.id + "/replay"
+            self.assertNotIn("--time2", game.command)
+            self.assertNotIn("--p1", game.command)
+            self.assertNotIn("rated", game.record)
+            game.command += ["--set", "round_limit=2"]
+
+            def request(path, post=None, status=200, **headers):
+                with contextlib.closing(HTTPConnection(*server.server_address, timeout=5)) as client:
+                    if post is None:
+                        client.request("GET", path, headers=headers)
+                    else:
+                        headers["Content-Type"] = "application/json"
+                        client.request("POST", path, json.dumps(post), headers=headers)
+                    response = client.getresponse()
+                    data = response.read()
+                    self.assertEqual(response.status, status, data[:100])
+                    return data
+
+            def wait_for(round_number):
+                with match.changed:
+                    self.assertTrue(match.changed.wait_for(lambda: match.result or (match.frame and
+                        match.frame["board"]["player"] == 1 and match.frame["board"]["round"] == round_number), 10))
+
+            with ThreadPoolExecutor(1) as pool:
+                runner = pool.submit(run, server, setup, game)
+                try:
+                    wait_for(1)
+                    state = json.loads(request(api))
+                    self.assertTrue(state["game"]["yourTurn"])
+                    self.assertEqual(state["game"]["clock"]["turnMs"], 120000)
+                    self.assertEqual(set(state["board"]["vis"]), {"0", "1"})
+                    self.assertEqual({u[1] for u in state["board"]["units"]}, {1})
+                    self.assertEqual(state["board"]["bread"][1], 0)
+                    self.assertEqual(state["board"]["cities"][1][4], 0)
+                    self.assertNotIn(b"settings.json", request(api))
+                    request(api + "?since=1", status=204)
+                    request(api, status=403, Host="elsewhere.invalid")
+                    request("/settings.json", status=404)
+                    request(replay, status=404)
+                    move = dict(revision=1, orders=["M 3 0"], endTurn=False)
+                    request(api + "/turns", move, 403, Origin="https://elsewhere.invalid")
+                    request(api + "/turns", dict(move, orders=["M 3 0\nEND"]), 400)
+                    reply = json.loads(request(api + "/turns", move))
+                    self.assertEqual(reply["game"]["revision"], 2)
+                    self.assertEqual(reply["board"], json.loads(request(api))["board"])
+                    request(api + "/turns", move, 409)
+                    request(api + "/turns", dict(revision=2, orders=[], endTurn=True))
+                    wait_for(2)
+                    state = json.loads(request(api))
+                    self.assertTrue(state["game"]["yourTurn"])
+                    self.assertEqual(state["game"]["revision"], 4)
+                    self.assertGreater(state["game"]["clock"]["bankMs"], 60000)
+                    request(api + "/turns", dict(revision=4, orders=[], endTurn=True))
+                    record = runner.result(timeout=10)
+                    self.assertIsNone(record["void"])
+                    public = request(replay)
+                    self.assertNotIn(b"settings.json", public)
+                    turns = [t for t in map(json.loads, public.splitlines()) if t["type"] == "turn"]
+                    self.assertEqual(turns[0]["time_ms"], 0)
+                    self.assertEqual(turns[1]["time_ms"], 120000)
+                    self.assertEqual(turns[3]["bank_ms"], 60000 + (60000 - turns[1]["used_ms"]) // 2)
+                    self.assertEqual(state["game"]["clock"]["turnMs"], turns[3]["time_ms"])
+                    path = self.tmp / "public.bbr"
+                    path.write_bytes(public)
+                    reflection.replay(setup.binary, path, "--text")
+                    return record
+                finally:
+                    if not runner.done() and hasattr(match, "pipe"):
+                        match.pipe.close()
+
+        with mock.patch.object(manual, "run", exercise), mock.patch.object(manual, "REPLAY_SECONDS", 0):
+            self.command("human", "star", "--port", "0", "--seed", "1019")
 
 
 class Schedule(Commands):

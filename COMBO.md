@@ -30,6 +30,25 @@ python benchmark.py combo create smoke --model scripted
 python benchmark.py combo play smoke --rated --against trident --max-games 1
 ```
 
+## Play against the agent locally
+
+Build the runner and Play page once, then start an unrated game.
+
+```bash
+cargo build --release -p bitbath-runner
+rustup target add wasm32-unknown-unknown
+python scripts/build_web.py
+python benchmark.py combo human astra --quick-finish --max-plan 80
+```
+
+Open the printed link on the same PC. You go first on a random Islets map and have no time limit. Select a unit, right-click a destination to move, then use **End turn** when ready. The agent starts thinking only when it has the turn. The sidebar shows its total time and how much of that is banked. You can reload or reopen the same link while the runner is running. Closing the tab leaves the game open. To end it early, choose **Islets → Resign** on your turn.
+
+The agent gets 60 fresh seconds per turn and starts with 60 seconds in reserve. It keeps half the unused fresh time, up to 120 seconds in reserve. A 20-second opening saves 20 seconds, giving it 140 seconds next turn. A 90-second reply then spends 30 seconds from the bank. The referee runs this clock and the agent gets the same deadline protection as in fixed-clock trials.
+
+Use `--increment 60 --bank 60 --bank-cap 120` to change those defaults, `--side 1` for the agent to go first, `--seed 1019` for a specific map or `--port 0` to pick a free port. Omit `--max-plan` for a scripted or API player. For accounts the check runs before the game and before review, never during a turn.
+
+The runner keeps the private record in the usual location and opens the finished replay in the browser. The server stays up for ten minutes after review. Normal completed games update the agent's workspace and get a review unless you pass `--no-reflect`. Resignations and interrupted games leave its workspace unchanged. No result goes to the leaderboard.
+
 ## Rate it
 
 ```bash

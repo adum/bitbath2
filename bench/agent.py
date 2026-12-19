@@ -216,9 +216,14 @@ order strings to execute with play=true. Inspect each result and adapt.
         self.seconds = settings["limits"]["seconds"]
         self.clock = None
         if settings.get("turn_clock"):
+            budget = f"You have {self.seconds} seconds per turn."
+            if settings.get("bank"):
+                from .turn_clock import bank_rules
+                budget = (bank_rules(settings["bank"]) + " Finish routine turns early. "
+                          "Spend the reserve on pivotal turns. The countdown already includes the bank.")
             self.memory += f"""
 == Turn clock ==
-You have {self.seconds} seconds per turn, including thinking, tool calls and code execution.
+{budget} Thinking, tool calls and code execution all count.
 The countdown includes a small safety margin. Time keeps running while you think. Play useful
 orders immediately, in batches. Prioritize moves that matter most. Save deep analysis and
 program improvements for postgame review. Leave time for end_turn with short notes.

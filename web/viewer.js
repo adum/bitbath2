@@ -1644,7 +1644,8 @@
     $("orders-box").hidden = !!fog && !orders.childElementCount;
     if (fog) {
       const total = turn && !secretTurn ? turn.orders?.length || 0 : 0;
-      const label = v.play.position ? "Online match" : secretTurn ? "Opponent moving" : total ? count(total, "order") : "No orders yet";
+      const label = v.play.agentClock ? "Local match" : v.play.position ? "Online match"
+        : secretTurn ? "Opponent moving" : total ? count(total, "order") : "No orders yet";
       $("order-count").textContent = label;
       $("turn-info").textContent = v.play.position ? "Order history is available in the finished replay." : label;
     }

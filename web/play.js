@@ -3726,6 +3726,42 @@
   // A human match receives only this seat's visible position. Its full replay
   // becomes available when the game ends.
   class HumanGame extends ServerGame {
+    readReport(report) {
+      if (!report) return;
+      this.hps.clear();
+      this.carriers.clear();
+      for (const u of report.before) {
+        this.types.set(u[0], u[2]);
+        this.hps.set(u[0], u[5]);
+        if (u[12]) this.carriers.set(u[0], u[12]);
+      }
+      const view = Kit.View.fromState(this.world, {...this.position, units:report.after}, this.human);
+      this.log = this.describe(report.logs).concat(this.hunger(view, report.logs));
+      this.tally = this.count(report.logs);
+    }
+    setClock(game) {
+      if (!game.clock) return;
+      this.agentClock = game.clock;
+      this.agentDeadline = game.yourTurn ? null : performance.now() + game.clock.leftMs;
+      const c = game.clock;
+      $("agent-clock").title = this.botName + " gets " + (c.turnMs - c.bankMs) / 1000 +
+        " seconds each turn and banks " + c.keepPct + "% of unused time. You have no time limit.";
+      $("agent-clock").hidden = false;
+      this.tick();
+    }
+    tick() {
+      const c = this.agentClock;
+      const idle = this.agentDeadline === null;
+      const left = idle ? c.turnMs : Math.max(0, this.agentDeadline - performance.now());
+      const bank = Math.min(left, c.bankMs);
+      const format = ms => {
+        const seconds = Math.ceil(ms / 1000);
+        return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+      };
+      $("agent-time").textContent = this.botName + (idle ? " next " : " ") + format(left);
+      $("agent-bank").textContent = "Bank " + format(bank) + " / " + format(c.capMs);
+      $("bank-fill").style.width = (c.capMs ? 100 * bank / c.capMs : 0) + "%";
+    }
     async request(suffix, body) {
       const response = await fetch("/api/matches/" + this.recording.id + suffix, {
         method:body === undefined ? "GET" : "POST", cache:"no-store",
@@ -3746,11 +3782,13 @@
         return;
       }
       // The turn has come back to this seat.
-      const back = data.game.yourTurn && this.position?.player !== this.human;
+      const back = data.game.yourTurn && (this.position?.player !== this.human || this.position.round !== data.board.round);
       this.revision = data.game.revision;
       this.drawOffer = data.game.drawOffer;
       this.position = data.board;
       this.busy = !data.game.yourTurn;
+      this.setClock(data.game);
+      if (back) this.readReport(data.report);
       this.problem = (data.replies || []).map(r=>r.reply.at(-1)).filter(s=>/^ERR|^PART/.test(s)).join(" ");
       V.setPos(0);
       if (back) {
@@ -3809,11 +3847,12 @@
     render() {
       super.render();
       // A hosted bot can't offer or take a draw.
-      $("draw-match").hidden = !!this.hosted;
+      $("draw-match").hidden = !!this.hosted || !!this.agentClock;
       $("decline-draw").hidden = !this.drawOffer || this.drawOffer === this.human;
       $("draw-alert").hidden = $("decline-draw").hidden;
       $("draw-match").textContent = !this.drawOffer ? "Offer draw" : this.drawOffer === this.human ? "Withdraw draw offer" : "Accept draw";
       $("draw-match").disabled = $("decline-draw").disabled = $("resign-match").disabled = !!this.sending;
+      if (this.agentClock && this.busy) $("resign-match").disabled = true;
       if (!this.myTurn() && !this.piloting && !this.marching) $("play-status").textContent = this.sending ? "Saving…"
         : this.hosted && this.hostOnline === false ? "Waiting for " + this.botName + ": the PC it runs on is off, and the game goes on when it's back"
         : "Waiting for " + this.botName;
@@ -3821,6 +3860,8 @@
     close() {
       clearInterval(this.timer);
       clearInterval(this.hostTimer);
+      clearInterval(this.clockTimer);
+      if (this.agentClock) $("agent-clock").hidden = true;
       window.removeEventListener("focus",this.onFocus);
       document.removeEventListener("visibilitychange",this.onFocus);
       $("draw-alert").hidden = $("draw-match").hidden = $("decline-draw").hidden = $("resign-match").hidden = $("notify-turns-label").hidden = true;
@@ -3830,7 +3871,7 @@
 
   async function openMatch(id) {
     const session = await PlayerAccount.requireUser();
-    if (session.local) throw new Error("Human matches are available on the hosted site.");
+    if (session.local && !/^[a-f0-9]{24}$/.test(id)) throw new Error("Open the game link from the local agent runner.");
     const game = new HumanGame(1, {}, "");
     game.session = session;
     game.recording = {id,owner:session.user.id};
@@ -3846,10 +3887,13 @@
     game.hosted = data.game.source === "hosted";
     game.position = data.board; game.revision=data.game.revision; game.busy=!data.game.yourTurn;
     game.drawOffer=data.game.drawOffer;
+    game.setClock(data.game);
+    game.readReport(data.report);
     if (!await V.openLive(data.header,game)) throw new Error($("error").textContent);
     current=game;
     game.onFocus=()=>game.refresh();
-    game.timer=setInterval(game.onFocus,game.hosted ? 2000 : 4000);
+    game.timer=setInterval(game.onFocus,game.agentClock ? 1000 : game.hosted ? 2000 : 4000);
+    if (game.agentClock) game.clockTimer=setInterval(()=>{ if (game.agentDeadline !== null) game.tick(); },250);
     if (game.hosted) {
       const check=()=>fetch("/api/hosted",{cache:"no-store"}).then(r=>r.ok ? r.json() : null).then(d=>{
         if (d && !game.closed) { game.hostOnline=d.online; game.update(); }
@@ -4701,7 +4745,8 @@
     $("seed").value = "";
     pickedSeed = Math.floor(Math.random() * 1e6);
     $("seed").placeholder = String(pickedSeed);
-    abandonNote.textContent = PlayerAccount.local ? "Starting a new game ends the one you are playing. It can't be resumed." : "You can resume this game later from Your games.";
+    abandonNote.textContent = current?.agentClock ? "You can return to this game with its local link while the runner is open."
+      : PlayerAccount.local ? "Starting a new game ends the one you are playing. It can't be resumed." : "You can resume this game later from Your games.";
     abandonNote.hidden = !(current && !current.over && !current.closed);
     if (!choosing()) titleBefore = document.title;
     $("new-game").hidden = false;

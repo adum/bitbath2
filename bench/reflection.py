@@ -93,7 +93,8 @@ class Review(agent.Workspace):
                 if turn.get("notes"):
                     self.notes[turn["round"]] = turn["notes"]
                 if "quick_finish" in turn or record.get("turn_clock"):
-                    pace[turn["round"]] = {k: turn[k] for k in ("quick_finish", "seconds", "replies", "ended", "resume")
+                    pace[turn["round"]] = {k: turn[k] for k in ("quick_finish", "seconds", "replies", "ended", "resume",
+                                                                "bank_ms", "time_ms")
                                            if k in turn}
         self.inputs = {"_states.json": json.dumps(self.states), "_replay.txt": orders,
                        "_notes.json": json.dumps(self.notes), "_rules.txt": rules}
@@ -114,7 +115,11 @@ class Review(agent.Workspace):
                             "would or wouldn't have mattered.")
         if record.get("turn_clock"):
             expired = [n for n, entry in pace.items() if entry.get("ended") == "time"]
-            self.report += (f"\nYour fixed clock was {record['limits']['seconds']} seconds per turn. "
+            budget = f"Your fixed clock was {record['limits']['seconds']} seconds per turn."
+            if record.get("bank"):
+                from .turn_clock import bank_rules
+                budget = bank_rules(record["bank"])
+            self.report += (f"\n{budget} "
                             f"Turns ended by the clock: {expired}. Look for useful orders to give earlier "
                             "and calculations you could automate for the next game.")
 

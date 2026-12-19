@@ -21,6 +21,8 @@ Usage:
       --config <file>                  rule overrides, one 'key = value' per line
       --set <key>=<value>              one rule override; repeatable
       --replay <file>                  where to write the replay (default: in runs/)
+      --human <1|2>                    untimed local seat instead of that bot, JSON boards
+                                       on stdout and one order, END or RESIGN per stdin line
       --memory-mb <n>                  memory cap per bot, 0 for none (default: 2048)
       --time1 <secs>, --time2 <secs>   seconds that player gets for every turn, with no
                                        bank, in place of the rules' clock: for a player
@@ -286,14 +288,31 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
             "--memory-mb",
             "--time1",
             "--time2",
+            "--human",
         ],
         &["--quiet"],
     )?;
     if let Some(extra) = a.positional.first() {
         return Err(format!("unexpected argument '{extra}'"));
     }
-    let p1 = a.get("--p1").ok_or("missing --p1 <command>")?;
-    let p2 = a.get("--p2").ok_or("missing --p2 <command>")?;
+    let human = match a.get("--human") {
+        None => None,
+        Some("1") => Some(1),
+        Some("2") => Some(2),
+        _ => return Err("--human needs a seat, 1 or 2".into()),
+    };
+    let command = |seat, option: &str| {
+        if human == Some(seat) {
+            if a.has(option) || a.has(&format!("--time{seat}")) {
+                return Err(format!("the human seat takes neither {option} nor --time{seat}"));
+            }
+            Ok("human")
+        } else {
+            a.get(option).ok_or_else(|| format!("missing {option} <command>"))
+        }
+    };
+    let p1 = command(1, "--p1")?;
+    let p2 = command(2, "--p2")?;
     let turn_ms = |option: &str| a.get(option).map(|s| turn_time(option, s)).transpose();
     let (time1, time2) = (turn_ms("--time1")?, turn_ms("--time2")?);
     let rules = load_rules(a.get("--config"), &a.all("--set"))?;
@@ -325,8 +344,12 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
         replay,
         run_dir,
         memory_mb,
-        quiet: a.has("--quiet"),
+        quiet: human.is_some() || a.has("--quiet"),
     };
+    if let Some(seat) = human {
+        play::interactive(game, &opts, seat)?;
+        return Ok(());
+    }
     if !opts.quiet {
         println!(
             "{} vs {} on {} ({}x{}, {} cities)",
