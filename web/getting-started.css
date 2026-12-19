@@ -1,0 +1,49 @@
+.guide { color: #c8cfc6; padding-bottom: 3rem; }
+.guide h1, .guide h2 {
+  margin: 0; color: var(--paper); font: 680 1.4rem/1.2 var(--display); letter-spacing: -.025em;
+}
+.guide h1 { font-size: clamp(2rem, 4vw, 2.6rem); letter-spacing: -.04em; }
+.guide h2 { display: flex; align-items: center; gap: .6rem; }
+.guide h2 svg {
+  width: 1.1em; height: 1.1em; flex: none; stroke: var(--flame); fill: none;
+  stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
+.guide p { margin: .65rem 0 0; }
+.guide strong { color: var(--paper); }
+.guide a:not(.play-map) { text-underline-offset: .2em; text-decoration-color: #7f9187; }
+.guide a:not(.play-map):hover { color: var(--paper); text-decoration-color: var(--flame); }
+
+.intro { display: grid; grid-template-columns: 2fr 3fr; gap: 2rem; align-items: center; padding-block: 1.25rem 1.7rem; }
+.intro p { font-size: 1.075rem; line-height: 1.55; }
+.maps { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
+.maps a { text-decoration: none; text-align: center; }
+.maps img { display: block; width: 100%; height: auto; }
+.maps span { margin-left: .4rem; font-size: .875rem; color: var(--soft); }
+.maps a:is(:hover, :focus-visible) strong { color: var(--flame); text-decoration: underline; }
+.maps a:is(:hover, :focus-visible) img { filter: brightness(1.12); }
+
+.paths, .more {
+  border-top: 1px solid var(--line); padding-block: 1.85rem;
+  display: grid; grid-template-columns: 1fr 1fr; gap: 2rem clamp(2rem, 6vw, 5rem);
+}
+.paths section { display: flex; flex-direction: column; align-items: flex-start; }
+.paths ol { margin: 1.1rem 0 1.5rem; padding-left: 1.35rem; }
+.paths li { padding-left: .4rem; }
+.paths li + li { margin-top: .8rem; }
+.paths li::marker { font: 600 .9rem var(--mono); color: var(--flame); }
+.paths code, .paths kbd { font: .9em var(--mono); color: var(--paper); }
+.paths kbd { border-radius: 4px; background: var(--surface); border: 1px solid #4c5952; padding: 1px 5px; }
+.actions { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem 1.25rem; margin-top: auto; }
+.actions a { font-size: .95rem; }
+.actions .play-map { padding: .6rem 1rem; }
+.more h2 { font-size: 1.15rem; }
+
+@media (max-width: 51rem) {
+  .intro { grid-template-columns: 1fr; gap: .4rem; padding-top: 2rem; }
+  .maps { width: min(100%, 36rem); justify-self: center; }
+}
+@media (max-width: 45rem) {
+  .paths, .more { grid-template-columns: 1fr; padding-block: 1.5rem; }
+  .maps span { display: block; margin: 0; }
+  .paths ol { margin-block: .85rem 1.1rem; }
+}

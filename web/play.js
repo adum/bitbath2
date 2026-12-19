@@ -4802,7 +4802,8 @@
     return [String(r.rating), text + "." + elsewhere];
   }
 
-  let preferRated = true;
+  // Practice links from Getting Started open an unrated game setup.
+  let preferRated = query.get("rated") !== "0";
   function describeRating() {
     const map = pickedMap();
     // A page that plays without an account has no ratings: the choice goes, and the maps' Ranked marks with it.
