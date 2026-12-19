@@ -18,55 +18,54 @@ async function test() {
   const $ = id => doc.getElementById(id);
   const press = (key, options) => doc.body.dispatchEvent(new page.KeyboardEvent("keydown", { key, bubbles: true, ...options }));
   const dialog = $("action-dialog");
-  const start = () => page.bitbathPlay.start({ map: "micro", bot: "greedy", human: 1, seed: 42, rated: false });
+  const build = code => doc.querySelector(`.sel-build button[aria-keyshortcuts="${code}"]`);
   $("new-game-close").click();
 
-  for (const instant of [true, false]) {
-    const game = await start();
-    const untouched = () => !dialog.open && !game.turn.orders.length && game.kit.view.gold === 385;
-    const selectCity = () => doc.querySelector(".sel-place button").click();
-    press("n");
-    check(game.sel.unit === 1, "Expected Infantry 1 on City 0");
-    press("a");
-    check(untouched(), "N then A must not buy an archer or open a build dialog");
-    selectCity();
-    const option = doc.querySelector(".sel-build input");
-    check(!option.checked, "Instant keys must reset in each new game");
-    if (instant) option.click();
-
-    press("n");
-    for (const key of "ipkas") {
-      press(key);
-      check(untouched() && game.sel.unit === 1, key + " acted on a garrisoned unit");
-    }
-    selectCity();
-    for (const flag of ["repeat", "isComposing", "ctrlKey", "metaKey", "altKey"]) {
-      press("a", { [flag]: true });
-      check(untouched(), "Build triggered with " + flag);
-    }
-    doc.querySelector('.sel-build button[aria-keyshortcuts="A"]').click();
-    const review = $("action-info").textContent;
-    check(dialog.open && review.includes("City 0 · 200 gold · 185 left"), "Incorrect archer review");
-    $("action-cancel").click();
-    check(untouched(), "Cancelling spent gold");
-
-    press("a");
-    if (!instant) {
-      check(dialog.open && $("action-info").textContent === review, "Click and key reviews differ");
-      check(!game.turn.orders.length && game.kit.view.gold === 385, "Charged before confirmation");
-      $("action-confirm").click();
-    }
-    press("i");
-    check(!dialog.open && game.turn.orders.join() === "B 0 A" && game.kit.view.gold === 185,
-      "Expected exactly one archer and no more builds from the spent city");
+  const game = await page.bitbathPlay.start({ map: "micro", bot: "greedy", human: 1, seed: 42, rated: false });
+  const untouched = () => !dialog.open && !game.turn.orders.length && game.kit.view.gold === 385;
+  press("n");
+  check(game.sel.unit === 1, "Expected Infantry 1 on City 0");
+  for (const key of "aipks") {
+    press(key);
+    check(untouched() && game.sel.unit === 1, key + " acted on a garrisoned unit");
   }
+  doc.querySelector(".sel-place button").click();
+  check(!doc.querySelector(".sel-build input") && !build("A").hasAttribute("aria-haspopup"),
+    "Build controls still offer a confirmation dialog");
+  check(build("A").title.includes("200 gold · 185 left"), "Incorrect archer cost or remaining balance");
+  for (const flag of ["repeat", "isComposing", "ctrlKey", "metaKey", "altKey"]) {
+    press("a", { [flag]: true });
+    check(untouched(), "Build triggered with " + flag);
+  }
+  for (const buy of [() => build("A").click(), () => press("a")]) {
+    buy();
+    check(!dialog.open && game.turn.orders.join() === "B 0 A" && game.kit.view.gold === 185,
+      "Expected an immediate archer purchase");
+    press("i");
+    check(!dialog.open && game.turn.orders.length === 1, "Spent city accepted a second build");
+    $("undo").click();
+    check(untouched() && build("A") && !game.kit.view.units.has(7), "Undo should refund gold and reopen the city");
+  }
+
+  const islands = await page.bitbathPlay.start({ map: "islets", bot: "naval", human: 1, seed: 42, rated: false });
+  const home = () => islands.kit.view.myCities()[0];
+  islands.inspect(home().hex, null);
+  press("i");
+  check(!dialog.open && !islands.turn.orders.length, "Full city accepted a build key");
+  islands.order("M 1 0");
+  islands.inspect(home().hex, null);
+  check(build("I").title.includes("100 bread · 202 left"), "Expected the city’s bread balance");
+  press("i");
+  check(!dialog.open && islands.turn.orders.at(-1) === "B 0 I" && home().bread === 202, "Expected an immediate bread purchase");
+  press("z", {ctrlKey:true});
+  check(home().bread === 302 && islands.turn.orders.join() === "M 1 0" && build("I"), "Undo should refund the city’s bread");
 }
 
 window.addEventListener("load", async () => {
   const result = document.getElementById("result");
   try {
     await test();
-    result.textContent = "PASS — build shortcuts with and without confirmation";
+    result.textContent = "PASS — immediate builds by click and key, city limits and Undo for gold and bread";
   } catch (error) {
     result.textContent = "FAIL — " + error.message;
     throw error;

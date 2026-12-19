@@ -54,8 +54,9 @@ async function test() {
   $("end-turn").click();
   row("City 0").click();
   check(!dialog.open && game.sel.unit === null && doc.querySelector(".sel-build"), "City row didn't open building");
-  press("a");
-  check(dialog.open && !info.querySelector(".end-summary") && !$("action-confirm").ariaKeyShortcuts, "Build inherited end-turn controls");
+  $("pilot-turn").click();
+  check(dialog.open && $("action-confirm").textContent === "Play turn" && !info.querySelector(".end-summary") &&
+    !$("action-confirm").ariaKeyShortcuts, "Autopilot inherited end-turn controls");
   cancel.click();
   press("e");
   row("Infantry 1").click();

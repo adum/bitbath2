@@ -563,7 +563,7 @@ body { margin: 0; }
   .landing-order + .sel-hint { margin-bottom: 10px; }
   .city-icon { display: grid; place-items: center; width: 23px; height: 23px; border-radius: 50%; color: white; font: 600 17px/1 system-ui; }
   .sel-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-  .sel-row button, .sel-amount, .sel-build label { display: flex; align-items: center; gap: 5px; min-height: 30px; }
+  .sel-row button, .sel-amount { display: flex; align-items: center; gap: 5px; min-height: 30px; }
   .sel-amount { color: var(--muted); font-size: 12px; }
   #carry-amount { width: 5em; padding: 4px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel); color: var(--text); font: inherit; }
   .route { margin-top: 4px; }
@@ -625,7 +625,6 @@ body { margin: 0; }
   #play-tally .bad b { color: var(--p1); }
   #play-tally .good b { color: #2f9e44; }
   #play-log { display: grid; gap: 4px; }
-  #action-info small { display: block; margin-top: 6px; font-size: 13px; }
   /* Keep both decisions in reach when the list of units fills the screen. */
   #action-dialog[open]:has(.end-summary) {
     display: grid; grid-template-rows: auto minmax(0, 1fr);

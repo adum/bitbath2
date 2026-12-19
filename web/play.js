@@ -326,7 +326,6 @@
        * @type {ReturnType<Game["transportSelection"]>} */ this.manifest = null;
       /** The spot that started a run of clicks, even after cycling off that token.
        * @type {{x: number, y: number, target: number | null} | null} */ this.stackClick = null;
-      /** Skip the cost review for build letters only, until this game closes. */ this.instantBuildKeys = false;
       /** Destinations, never blind orders for later turns. @type {Map<number, {to: number[], after: number}>} */
       this.routes = new Map();
       /** Shortest paths for the current view only. @type {any} */ this.paths = null;
@@ -1338,11 +1337,10 @@
       else if (key === "L" && unit && this.kit.loadable(unit)) this.carry("L", amountAsked());
       else if (key === "U" && unit && this.kit.unloadable(unit)) this.carry("U", amountAsked());
       else if (city?.owner === this.human && this.world.unitTypes[key] && !e.repeat && !e.isComposing) {
-        // Only available builds have buttons. Use the same review as a click by default.
+        // Only available builds have buttons.
         const button = $("selection").querySelector(`.sel-build button[aria-keyshortcuts="${key}"]`);
         if (!button) return;
-        if (this.instantBuildKeys) this.build(city, key);
-        else button.click();
+        button.click();
       }
       else return;
       e.preventDefault();
@@ -3787,6 +3785,7 @@
       const summary = el("summary", "");
       other.append(summary);
       const currency = this.world.supply ? "bread" : "gold";
+      const balance = this.world.supply ? city.bread : this.kit.view.gold;
       for (const type of types) {
         const why = this.cantBuild(city, type);
         const name = V.capitalize(type.name);
@@ -3798,34 +3797,21 @@
           continue;
         }
         const button = el("button", "", "sel-tile");
-        button.setAttribute("aria-haspopup", "dialog");
         button.setAttribute("aria-keyshortcuts", type.code);
         const range = type.range_min === type.range_max ? type.range_max : type.range_min + "–" + type.range_max;
         const specs = "Move " + type.move + " · Vision " + type.vision + " · Range " + range;
-        button.title = specs + " · Key " + type.code;
+        button.title = cost + " · " + (balance - type.cost) + " left\n" + specs + " · Key " + type.code;
         button.append(el("span", name), el("span", String(type.cost)), el("kbd", type.code));
         button.onclick = () => {
-          const balance = this.world.supply ? city.bread : this.kit.view.gold;
-          this.confirmAction("Build " + name + "?", "City " + city.id + " · " + cost + " · " + (balance - type.cost) + " left", specs, "Build", () => {
-            const live = this.kit.view.cityAt(city.hex);
-            if (live?.owner === this.human) this.build(live, type.code);
-          });
+          const live = this.kit.view.cityAt(city.hex);
+          if (live?.owner === this.human) this.build(live, type.code);
         };
         available.append(button);
       }
       const title = el("div", "", "sel-title");
       title.append(el("b", "Build"), el("span", "Cost in " + currency, "muted"));
       section.append(title);
-      if (available.childElementCount) {
-        const label = el("label", "", "sel-hint");
-        const instant = /** @type {HTMLInputElement} */ (el("input", ""));
-        instant.type = "checkbox";
-        instant.checked = this.instantBuildKeys;
-        instant.onchange = () => { this.instantBuildKeys = instant.checked; };
-        label.append(instant, "Skip review for build keys");
-        label.title = "For all your cities in this game. Clicking a build still asks for confirmation.";
-        section.append(available, label);
-      }
+      if (available.childElementCount) section.append(available);
       const blocked = types.length - available.childElementCount;
       if (!blocked) return;
       const cheapest = types.reduce((a, b) => b.cost < a.cost ? b : a);
@@ -3933,15 +3919,14 @@
       return box;
     }
 
-    /** @param {string} title @param {string | HTMLElement} message @param {string} detail
+    /** @param {string} title @param {string | HTMLElement} message
      * @param {string} label @param {() => void} run @param {boolean} [endTurn] */
-    confirmAction(title, message, detail, label, run, endTurn = false) {
+    confirmAction(title, message, label, run, endTurn = false) {
       if (!this.myTurn()) return;
       const dialog = $("action-dialog");
       $("action-title").textContent = title;
       const info = $("action-info");
       info.replaceChildren(typeof message === "string" ? el("div", message) : message);
-      if (detail) info.append(el("small", detail, "muted"));
       info.scrollTop = 0;
       const button = $("action-confirm");
       button.textContent = label;
@@ -3968,7 +3953,7 @@
 
     requestEnd() {
       if (!this.ready.length) return this.finishTurn();
-      this.confirmAction("End turn?", this.endSummary(), "", "End turn", () => this.finishTurn(), true);
+      this.confirmAction("End turn?", this.endSummary(), "End turn", () => this.finishTurn(), true);
     }
   }
 
@@ -5283,7 +5268,7 @@
   $("next-unit").onclick = () => current && current.nextUnit();
   $("pilot-suggest").onclick = () => current && current.suggest();
   $("pilot-accept").onclick = () => current && current.accept();
-  $("pilot-turn").onclick = () => current?.confirmAction("Play turn?", "Autopilot will give the remaining orders and end your turn.", "", "Play turn", () => current?.playTurn());
+  $("pilot-turn").onclick = () => current?.confirmAction("Play turn?", "Autopilot will give the remaining orders and end your turn.", "Play turn", () => current?.playTurn());
   $("pilot-run").onclick = $("pilot-pause").onclick = () => current && current.toggleAuto();
   $("pilot-dismiss").onclick = () => current && current.plan && current.dismiss();
   // An order of the autopilot's list stops being shown alone once the pointer leaves the card.
