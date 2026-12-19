@@ -36,6 +36,7 @@ Then open `web/play.html` in a browser and choose a replay file, or drop one on 
 - **All orders**, in the side panel, lists the turn's orders as the bot sent them. Hover over one to read it in plain words, with what came of it.
 - **↑ / ↓** jump between turns.
 - **Scroll** to zoom, and **drag** to pan.
+- When there is space beside the map, each player's name appears next to their original home city.
 
 ## Playing by hand
 
@@ -538,6 +539,8 @@ The last plays the Play page's autopilot through whole games, and needs the web 
 To test city build shortcuts in a browser, open [the build shortcut test](http://localhost:8000/tests/build-shortcuts.html) with `python scripts/serve.py` running. It checks immediate purchases by click and keyboard, city limits and refunding gold or bread with Undo.
 
 The [board selection test](http://localhost:8000/tests/board-selection.html) checks clicks, taps, cycling, city access, zoom and group selection on Micro and Islets. It compares movement ranges with the route planner and checks passenger selection, cancellation, individual landings and group landings.
+
+The [home city lettering test](http://localhost:8000/tests/home-labels.html) checks both map edges, panning, zooming, long names, and the switch from live play to a replay.
 
 The [undo test](http://localhost:8000/tests/undo.html) checks the button and keyboard shortcuts, replay and recording consistency, combat, group moves, supply and routes, and the limits at new visibility and turn changes.
 

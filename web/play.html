@@ -59,6 +59,18 @@
 </div>
 <div class="game-layout">
   <div id="board">
+    <div id="home-labels" aria-hidden="true"></div>
+    <template id="home-label">
+      <div class="home-label">
+        <span></span>
+        <div class="home-rule">
+          <svg viewBox="0 0 20 20" fill="none">
+            <path d="M10 1.5 17.36 5.75V14.25L10 18.5 2.64 14.25V5.75Z" stroke="currentColor" stroke-width="1.8"/>
+            <circle cx="10" cy="10" r="2.5" fill="currentColor"/>
+          </svg>
+        </div>
+      </div>
+    </template>
     <canvas id="canvas" tabindex="0" aria-label="Game board"></canvas>
     <div id="unit-ring-layer" aria-hidden="true"><div id="unit-ring" hidden></div></div>
     <div id="landing-layer"></div>

@@ -453,6 +453,7 @@ impl Server {
             "css" => "text/css; charset=utf-8",
             "json" => "application/json",
             "wasm" => "application/wasm",
+            "woff2" => "font/woff2",
             "svg" => "image/svg+xml",
             "png" => "image/png",
             "bbr" | "jsonl" | "txt" | "md" | "toml" | "py" | "rs" => "text/plain; charset=utf-8",

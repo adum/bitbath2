@@ -1,0 +1,86 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Bitbath home city lettering</title>
+<p id="result">Testing home city lettering…</p>
+<iframe src="../web/play.html?map=micro" title="Test game" width="1180" height="730"></iframe>
+<script>
+"use strict";
+
+function check(ok, message) {
+  if (!ok) throw new Error(message);
+}
+
+async function test() {
+  check(location.protocol === "http:" && (await fetch("/api/account/me")).status === 404,
+    "Run this test on the local server without an account service.");
+  const page = document.querySelector("iframe").contentWindow;
+  const doc = page.document;
+  const viewer = page.bitbathViewer, v = viewer.state;
+  const layer = doc.getElementById("home-labels"), canvas = doc.getElementById("canvas");
+  const start = (map, bot) => page.bitbathPlay.start({ map, bot, human: 1, seed: 42, rated: false });
+  const label = p => layer.querySelector(".p" + p);
+  const home = p => v.info.cities.find(c => c[2] === p);
+  function checkHome(p, left) {
+    const board = canvas.getBoundingClientRect(), box = label(p).getBoundingClientRect();
+    const [q, r] = home(p);
+    const [x, y] = viewer.center(q, r);
+    const col = q + Math.floor(r / 2);
+    const edge = board.left + x + ((left ? 0 : v.info.width) - col - .5) * Math.sqrt(3) * v.geo.size;
+    const gap = left ? edge - box.right : box.left - edge;
+    check(label(p).querySelector("span").textContent === v.replay.header.players[p - 1].name, "Wrong player name");
+    check(gap > 0 && gap < box.height, "Name should sit just outside its edge of the map");
+    check(Math.abs(box.top + .56 * box.height - board.top - y) < 1, "Name drifted off its home city row");
+  }
+
+  doc.getElementById("new-game-close").click();
+  await start("micro", "greedy");
+  check((await doc.fonts.load("400 55px Cinzel", "ADUM")).length, "Missing local lettering font");
+  checkHome(1, false);
+  checkHome(2, true);
+  check(page.getComputedStyle(label(1)).color !== page.getComputedStyle(label(2)).color, "Missing player colors");
+  const initialSize = label(1).getBoundingClientRect().height;
+  v.zoom = .7;
+  v.pan = [35, -20];
+  viewer.redrawAll();
+  checkHome(1, false);
+  checkHome(2, true);
+  check(label(1).getBoundingClientRect().height < initialSize, "Lettering should scale with the map");
+
+  await start("islets", "naval");
+  const header = { ...v.replay.header, players: [{ name: "adum" }, { name: "Astra of the Western Isles" }] };
+  await viewer.open(JSON.stringify(header));
+  check(!v.play && layer.children.length === 2, "Replay should replace the live names");
+  v.zoom = 49 / v.geo.size;
+  viewer.redrawAll();
+  const { ox, size, w, h } = v.geo;
+  const y1 = viewer.center(...home(1))[1], y2 = viewer.center(...home(2))[1];
+  v.pan = [w - 180 - ox - (v.info.width + .5) * Math.sqrt(3) * size, h - 180 - y2];
+  viewer.redrawAll();
+  checkHome(2, false);
+  const board = canvas.getBoundingClientRect(), long = label(2).getBoundingClientRect();
+  check(long.left < board.right && long.right > board.right && page.getComputedStyle(layer).overflow === "clip",
+    "Long names should clip at the board boundary");
+  check(doc.elementFromPoint(long.left + 10, long.top + 10) === canvas, "Lettering should pass input to the board");
+
+  // Simulate a capture. The original player still belongs beside this starting city.
+  const city = v.state.cities[v.info.cities.indexOf(home(1))];
+  city[0] = 2;
+  v.pan = [303 - ox, 180 - y1];
+  viewer.redrawAll();
+  checkHome(1, true);
+  checkHome(2, false);
+  city[0] = 1;
+  viewer.redrawAll();
+}
+
+window.addEventListener("load", async () => {
+  const result = document.getElementById("result");
+  try {
+    await test();
+    result.textContent = "PASS — Home city lettering in live games and replays";
+  } catch (error) {
+    result.textContent = "FAIL — " + error.message;
+    throw error;
+  }
+});
+</script>

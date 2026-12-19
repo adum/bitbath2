@@ -42,6 +42,7 @@
     timer: 0,
     /** @type {[number, number] | null} */ hover: null,
     /** @type {any} */ geo: null,
+    /** @type {{label: HTMLElement, row: number, left: boolean}[]} */ homeLabels: [],
     /** @type {HTMLCanvasElement | null} */ terrain: null,
     zoom: 1,
     pan: [0, 0],
@@ -83,6 +84,27 @@
 
   // Geometry: pointy-top hexes, odd rows shifted right (SPEC §3.1).
 
+  function setHomeLabels() {
+    const layer = $("home-labels");
+    layer.replaceChildren();
+    v.homeLabels = [];
+    // The first city each player owned at setup is their home, even after a capture.
+    const homes = [1, 2].map(p => v.info.cities.find((/** @type {number[]} */ c) => c[2] === p));
+    homes.forEach((home, i) => {
+      if (!home) return;
+      const [q, row] = home;
+      const other = homes[1 - i];
+      // Use the nearer map edge. For two homes on one row, give each its own side.
+      const left = other?.[1] === row ? q < other[0] : q + row / 2 + .5 < (v.info.width + .5) / 2;
+      const label = $("home-label").content.firstElementChild.cloneNode(true);
+      label.classList.add("p" + (i + 1));
+      label.classList.toggle("left", left);
+      label.querySelector("span").textContent = playerName(i + 1);
+      layer.append(label);
+      v.homeLabels.push({ label, row, left });
+    });
+  }
+
   function computeGeo() {
     const cv = $("canvas");
     const rect = cv.getBoundingClientRect();
@@ -97,6 +119,12 @@
     const ox = (rect.width - SQ3 * size * (W + 0.5)) / 2 + v.pan[0];
     const oy = (rect.height - size * (1.5 * H + 0.5)) / 2 + v.pan[1];
     v.geo = { size, ox, oy, w: rect.width, h: rect.height, dpr };
+    $("home-labels").style.fontSize = Math.min(64, Math.max(18, size * 1.12)) + "px";
+    for (const { label, row, left } of v.homeLabels) {
+      const [x, y] = center((left ? 0 : W - 1) - Math.floor(row / 2), row);
+      label.style.left = (x + (left ? -.5 : .5) * SQ3 * size) + "px";
+      label.style.top = y + "px";
+    }
   }
 
   /** @param {number} q @param {number} r @returns {[number, number]} */
@@ -2420,6 +2448,7 @@
       v.play = play || null;
       v.replay = replay;
       v.info = info;
+      setHomeLabels();
       v.steps = steps;
       v.ends = [0].concat(replay.turnStart.slice(1), replay.turns.length ? [steps] : []);
       v.zoom = 1;
