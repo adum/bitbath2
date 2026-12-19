@@ -2498,9 +2498,8 @@
       $("match-rating").textContent = typeof rated === "boolean" ? (rated ? "Rated" : "Unrated") : "";
       for (const p of [1, 2]) {
         const name = $(p === fog ? "score-you" : "score-foe");
-        const sw = el("span", "", "swatch");
-        sw.style.background = playerColor(p);
-        name.replaceChildren(sw, p === fog ? "You" : playerName(p));
+        name.style.setProperty("--player-color", "var(--p" + p + ")");
+        name.replaceChildren(el("span", "", "swatch"), p === fog ? "You" : playerName(p));
       }
     } else {
       for (const dialog of document.querySelectorAll("dialog.live-dialog[open]")) /** @type {HTMLDialogElement} */ (dialog).close();

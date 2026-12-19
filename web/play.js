@@ -2881,6 +2881,12 @@
     announce() {
       const turns = v.replay ? v.replay.turns : [];
       const last = turns[turns.length - 1];
+      // Matches send a position directly. Against a local bot the turn starts
+      // before the board catches up, and Autopilot still plays on your side.
+      const active = this.over || this.closed ? 0 : v.play?.position?.player ?? last?.player;
+      $("score-you").ariaCurrent = active === this.human ? "true" : null;
+      $("score-foe").ariaCurrent = active === 3 - this.human ? "true" : null;
+
       const key = !last || this.over || this.closed ? "" : turns.length + ":" + last.player;
       if (key === this.announced) return;
       this.announced = key;

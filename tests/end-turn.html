@@ -24,12 +24,22 @@ async function test() {
   const press = (key, options) => (dialog.open ? dialog : doc.body).dispatchEvent(
     new page.KeyboardEvent("keydown", { key, bubbles: true, ...options }));
   const row = name => [...info.querySelectorAll("button")].find(b => b.querySelector(".unit-text span").textContent === name);
+  const checkTurn = id => {
+    const current = $("live-score").querySelectorAll('[aria-current="true"]');
+    check(current.length === 1 && current[0].id === id, "Expected the score to highlight " + id);
+  };
   const nextRound = () => {
+    checkTurn("score-you");
+    const x = $("city-count").getBoundingClientRect().left;
     game.end();
     game.begin(2);
+    game.update(); // The bot starts thinking before its moves appear on the board.
+    checkTurn("score-foe");
+    check($("city-count").getBoundingClientRect().left === x, "Score shifted on turn change");
     game.end();
     game.begin(1);
     viewer.setPos(state.steps);
+    checkTurn("score-you");
   };
   $("new-game-close").click();
   let game = await page.bitbathPlay.start({ map: "micro", bot: "greedy", human: 1, seed: 42, rated: false });
@@ -106,6 +116,10 @@ async function test() {
   frame.width = 320;
   frame.height = 350;
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const score = $("city-count").getBoundingClientRect();
+  check($("score-you").getBoundingClientRect().right < score.left &&
+    score.right < $("score-foe").getBoundingClientRect().left &&
+    $("score-foe").scrollWidth <= $("score-foe").clientWidth, "Small screen clipped the score or turn highlight");
   check(info.scrollHeight > info.clientHeight && info.scrollWidth <= info.clientWidth &&
     $("action-confirm").getBoundingClientRect().bottom <= page.innerHeight, "Small screen clipped the summary or controls");
   frame.width = 1024;
@@ -134,13 +148,32 @@ async function test() {
   cancel.click();
   nextRound();
   check(game.kit.view.cities[2].owner === 1, "The port wasn't captured as forecast");
+
+  // A match against a person or agent reports the active seat in the position.
+  game.position = { ...state.state, player: 2 };
+  game.update();
+  checkTurn("score-foe");
+  game.position.player = 1;
+  game.piloting = true;
+  game.update();
+  checkTurn("score-you");
+  game.piloting = false;
+  delete game.position;
+  game.update();
+
+  // The human stays on the left of the score when playing blue.
+  game = await page.bitbathPlay.start({ map: "micro", bot: "greedy", human: 2, seed: 42, rated: false });
+  checkTurn("score-foe");
+  const deadline = performance.now() + 5000;
+  while (game.busy && performance.now() < deadline) await new Promise(requestAnimationFrame);
+  checkTurn("score-you");
 }
 
 window.addEventListener("load", async () => {
   const result = document.getElementById("result");
   try {
     await test();
-    result.textContent = "PASS — end-turn summary, selection, Cancel and keyboard confirmation";
+    result.textContent = "PASS — turn highlight, end-turn summary, selection, Cancel and keyboard confirmation";
   } catch (error) {
     result.textContent = "FAIL — " + error.message;
     throw error;

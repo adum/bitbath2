@@ -137,6 +137,13 @@ body { margin: 0; }
   #live-score b { font-size: 15px; font-weight: 600; }
   #live-score:hover :is(#city-count, #resources b) { color: var(--accent); }
   #live-score .city-score, #resources { display: inline-flex; gap: 12px; align-items: baseline; white-space: nowrap; }
+  /* Reserve the same space on both turns so the score stays put. */
+  #live-score .city-score > span { padding: 3px 8px; margin: -3px -4px; border-radius: 999px; font-weight: 600; }
+  #live-score .swatch { background: var(--player-color); }
+  #live-score [aria-current="true"] {
+    background: color-mix(in srgb, var(--player-color) 16%, var(--panel));
+    box-shadow: inset 0 0 0 1px var(--player-color);
+  }
   #resources { margin-left: auto; gap: 18px; }
   #score-foe { max-width: 12em; overflow: hidden; text-overflow: ellipsis; }
   #match-rating { order: -1; }
@@ -675,6 +682,7 @@ body { margin: 0; }
     :scope.live:not(.choosing) header { gap: 2px 9px; flex-wrap: wrap; }
     :scope.live:not(.choosing) :is(.header-main, #live-score) { display: contents; }
     #live-score .city-score { flex: 1; min-width: 0; justify-content: flex-end; gap: 6px; align-items: center; }
+    #live-score .city-score > span { padding-inline: 5px; margin-inline: -1px; }
     #draw-alert, #recording-status, #rating-result { order: 2; }
     #live-score .city-score > b { font-size: 14px; }
     #live-score #score-foe { max-width: 24vw; }
