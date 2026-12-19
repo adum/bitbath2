@@ -172,6 +172,23 @@ async function test() {
   checkRanges(units.map(u => u.id), [1, 2, 4]);
   check(!game.turn.orders.length, "Selection issued an order");
 
+  const passengerRows = () => [...doc.querySelectorAll(".passenger-row:not(.ship-row)")];
+  const buttons = text => [...doc.querySelectorAll("#selection button")].find(b => b.textContent === text);
+  const tag = () => doc.querySelector(".passenger-tag");
+  const markers = () => [...doc.querySelectorAll(".landing-marker")];
+  const rightClick = hex => canvas.dispatchEvent(new page.MouseEvent("contextmenu", point(viewer.center(...hex))));
+  async function finishOrders() {
+    const until = performance.now() + 3000;
+    while (game.marching && performance.now() < until) await new Promise(resolve => page.requestAnimationFrame(resolve));
+    check(!game.marching && !game.turn.rejected && !game.problem, "Landing failed: " + game.problem);
+  }
+  function passTurn() {
+    game.end();
+    game.begin(2);
+    game.end();
+    game.begin(1);
+  }
+
   // Capture the port, supply it and board both infantry. The opponent passes.
   for (const orders of [
     ["L 4 200", "M 1 05", "M 2 05"],
@@ -182,16 +199,28 @@ async function test() {
   ]) {
     for (const order of orders) game.send(order);
     check(!game.turn.rejected, "Failed to prepare the transport");
-    game.end();
-    game.begin(2);
-    game.end();
-    game.begin(1);
+    if (orders.includes("B 2 T")) {
+      viewer.setPos(state.steps);
+      click(token(9));
+      const rows = passengerRows();
+      check(rows.length === 2 && rows.every(row => row.querySelector("input").disabled), "Freshly boarded passengers can’t land");
+      rows[1].querySelector("button").click();
+      expect(2, "Inspect a spent passenger");
+      check(!markers().length && doc.querySelector(".landing-order")?.textContent.includes("No MP"), "Explain why landing is unavailable");
+      const count = game.turn.orders.length;
+      rightClick(game.kit.view.units.get(4).hex);
+      check(game.turn.orders.length === count && !game.routes.size, "A blocked landing queued an order");
+    }
+    passTurn();
   }
   viewer.setPos(state.steps);
   click(token(9));
   expect(9, "Transport before passengers");
   click(token(9));
   expect(1, "Cycle to a passenger");
+  check(!rings().length && tag()?.textContent === "Infantry 1", "Passenger selection should leave the ship unmarked");
+  const portrait = tag().querySelector(".passenger-portrait");
+  check(portrait?.querySelector("canvas") && page.getComputedStyle(portrait, "::before").maskImage.includes("conic-gradient"), "Missing passenger portrait ring");
   function selectShip() {
     const [x, y] = token(9);
     game.selectGroup(game.unitsInBox(x - 2, y - 2, x + 2, y + 2));
@@ -212,6 +241,84 @@ async function test() {
   const landing = game.inRange.get(game.world.index(shore));
   check(landing?.size === 2 && landing.has(1) && landing.has(2), "Only passengers can land");
   check(game.moveOptions(shore).moves.length === 2, "Landing preview differs from the order");
+  const ship = game.kit.view.units.get(9);
+  const orders = game.turn.orders.length;
+  buttons("Select ship").click();
+  expect(9, "Select ship");
+  check(!markers().length && buttons("Land passengers (2)"), "An exhausted ship should still offer landing");
+  buttons("Land passengers (2)").click();
+  check(game.selectedIds().join() === "1,2" && tag()?.textContent.trim() === "2 passengers", "Select all ready passengers");
+  check(markers().some(m => +m.dataset.index === game.world.index(shore)), "Missing landing marker");
+  canvas.dispatchEvent(new page.WheelEvent("wheel", { ...point(token(9)), deltaY: -700 }));
+  const marker = markers().find(m => +m.dataset.index === game.world.index(shore));
+  const rect = marker.getBoundingClientRect(), center = point(viewer.center(...shore));
+  check(Math.hypot(rect.left + rect.width / 2 - center.clientX, rect.top + rect.height / 2 - center.clientY) < 1, "Zoom displaced a landing arrow");
+  check(marker.querySelector(".land-label").offsetWidth, "Zoom should reveal the Land label");
+  canvas.dispatchEvent(new page.WheelEvent("wheel", { ...point(token(9)), deltaY: 800 }));
+  buttons("Cancel").click();
+  expect(9, "Cancel landing");
+  rightClick(shore);
+  check(game.selectedIds().join() === "1,2", "Shore order on a ship should offer passengers first");
+  passengerRows()[0].querySelector("input").click();
+  expect(2, "Remove a passenger with the checkbox");
+  buttons("Select ready (2)").click();
+  passengerRows()[0].querySelector("button").click();
+  expect(1, "Pick one passenger by name");
+  passengerRows()[1].querySelector("button").dispatchEvent(new page.MouseEvent("click", { shiftKey: true }));
+  check(passengerRows().every(r => r.querySelector("input").checked), "Shift-click should include both passengers");
+  canvas.dispatchEvent(new page.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(9, "Escape from landing");
+  passengerRows()[1].querySelector("input").click();
+  expect(2, "Choose a passenger with a checkbox");
+  check(game.turn.orders.length === orders, "Selecting passengers issued an order");
+  click(viewer.center(...shore), "touch");
+  await finishOrders();
+  expect(2, "Keep the landed passenger selected");
+  const unit = id => game.kit.view.units.get(id);
+  check(unit(1).carrier === 9 && !unit(2).carrier && unit(2).hex.join() === shore.join() && !unit(2).mp, "Only Infantry 2 should have landed");
+  check(!markers().length && doc.querySelector(".ashore-title") && passengerRows().length === 2, "Keep aboard and landed units in the same list");
+  passengerRows()[0].querySelector("button").click();
+  const occupied = markers().find(m => m.classList.contains("occupied"));
+  check(occupied && +occupied.dataset.index === game.world.index(shore), "A partly occupied shore has room");
+  occupied.click();
+  await finishOrders();
+  check(!unit(1).carrier && !unit(1).mp && !game.routes.size, "A second passenger should land on the same shore");
+
+  // Board again next turn, then exercise the box-and-right-click shortcut.
+  game.selectGroup([1, 2]);
+  const beforeBoarding = game.turn.orders.length;
+  buttons("Board next turn").click();
+  await finishOrders();
+  check(game.routes.size === 2 && game.turn.orders.length === beforeBoarding, "Boarding after landing must wait until next turn");
+  buttons("Cancel routes").click();
+  check(!game.routes.size && buttons("Board next turn"), "Reboarding should be cancellable");
+  passengerRows()[0].querySelector("button").click();
+  expect(1, "Select a unit on shore");
+  buttons("Board next turn").click();
+  await finishOrders();
+  passTurn();
+  viewer.setPos(state.steps);
+  await game.continueRoutes();
+  check(!game.turn.rejected && !game.routes.size && unit(1).carrier === 9 && !unit(2).carrier, "Could not board one unit next turn");
+  passTurn();
+  viewer.setPos(state.steps);
+  game.inspect(shore, 2);
+  rightClick(ship.hex);
+  viewer.setPos(state.steps);
+  check(unit(2).carrier === 9 && !unit(2).mp, "Second passenger should just have boarded");
+  buttons("Select ship").click();
+  const inputs = passengerRows().map(r => r.querySelector("input"));
+  check(!inputs[0].disabled && inputs[1].disabled, "Only the newly boarded unit should be disabled");
+  buttons("Land passengers (1)").click();
+  expect(1, "Select ready should skip a spent passenger");
+  check(markers().length && markers().every(m => !m.ariaLabel.includes("Infantry 2")), "A spent passenger appeared in a landing order");
+  passTurn();
+  viewer.setPos(state.steps);
+  selectShip();
+  rightClick(shore);
+  await finishOrders();
+  check(game.turn.orders.length === 2 && [1, 2].every(id => !unit(id).carrier && unit(id).hex.join() === shore.join()), "Box landing should move both passengers");
+  check(game.selectedIds().join() === "1,2" && !game.routes.size && unit(9).hex.join() === ship.hex.join(), "Ship should stay behind after a group landing");
 }
 
 window.addEventListener("load", async () => {

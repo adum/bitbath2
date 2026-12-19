@@ -108,7 +108,10 @@ The maps marked **ships and food** play the strategic ruleset ([STRATEGIC.md](ST
 - **Bread** is kept by each city. The number at the foot of a city's hex is its bread, and a site's is its wheat, for every city and site you can see. Selecting a city shows what it can build with its own bread; only a port, a city next to water, builds ships.
 - **Sites** have no owners, so nothing captures them. Any wagon on a site can load its wheat, and a unit standing on one keeps the enemy's wagons off it.
 - **A wagon** on a site, or on one of your cities, gets **Load (L)** and **Unload (U)**. The field beside them takes an amount, and empty moves everything. A wagon can't move after either. A wagon has a gauge around the top of its rim that fills from left to right as it loads: yellow for wheat, then brown for bread, and all the way round when it is full.
-- **Boarding and landing.** With a land unit selected, right-click one of your transports to board. Drag a box around a transport to select it and its passengers. Right-click adjacent land to disembark the passengers or water to sail. To land just one passenger, select it from the transport's hex first.
+- **Boarding and landing.** With a land unit selected, right-click one of your transports to board. Boarding and landing each use the passenger's remaining movement. The ship can still unload after spending its own movement.
+  - Select the ship. Click a passenger's name to pick one unit, check several, or choose **Land passengers** to select everyone ready. Click a landing arrow or right-click a marked shore. Esc returns to the ship.
+  - You can also box-select the ship and passengers together, then right-click adjacent land to disembark or water to sail.
+  - **Board next turn** queues a return to the transport's hex. Leave it there for the passengers to board, or cancel the route.
 - **Rations** are listed with each unit. A unit running short gets an amber mark, and a red one when it has none left; the turn's report says which units are starving.
 
 When the game ends, it becomes a replay: you can step through it with both sides in view, and save it as a `.bbr` file.
@@ -530,7 +533,7 @@ The last plays the Play page's autopilot through whole games, and needs the web 
 
 To test city build shortcuts in a browser, open [the build shortcut test](http://localhost:8000/tests/build-shortcuts.html) with `python scripts/serve.py` running. It plays two local Micro openings and checks the orders and gold balance with confirmation on and off.
 
-The [board selection test](http://localhost:8000/tests/board-selection.html) checks clicks, taps, cycling, city access, zoom and group selection on Micro and Islets. It compares movement ranges with the route planner and checks passengers before and after their ship moves.
+The [board selection test](http://localhost:8000/tests/board-selection.html) checks clicks, taps, cycling, city access, zoom and group selection on Micro and Islets. It compares movement ranges with the route planner and checks passenger selection, cancellation, individual landings and group landings.
 
 The [end-turn test](http://localhost:8000/tests/end-turn.html) checks remaining actions, automatic orders, capture progress, optional builds, row selection, cancellation and keyboard confirmation.
 

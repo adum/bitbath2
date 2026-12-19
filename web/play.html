@@ -61,6 +61,17 @@
   <div id="board">
     <canvas id="canvas" tabindex="0" aria-label="Game board"></canvas>
     <div id="unit-ring-layer" aria-hidden="true"><div id="unit-ring" hidden></div></div>
+    <div id="landing-layer"></div>
+    <template id="passenger-group">
+      <svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="8" cy="8" r="3.3"/><circle cx="16" cy="8" r="3.3"/><path d="M2 19q0-7 6-7t6 7m-1 0q0-7 4-7t5 7"/>
+      </svg>
+    </template>
+    <template id="landing-arrow">
+      <svg width="1.2em" height="1.2em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+        <path d="M12 2v13m-5-5 5 5 5-5M4 17v4h16v-4"/>
+      </svg>
+    </template>
     <div id="selection-box" aria-hidden="true" hidden></div>
     <div id="menu" hidden></div>
     <div id="turn-banner" aria-hidden="true"><b></b><span></span></div>
@@ -266,8 +277,9 @@
       <h3>Supply and transport</h3>
       <dl>
         <dt><kbd>L</kbd> / <kbd>U</kbd></dt><dd>Load / unload a wagon</dd>
-        <dt>Transport</dt><dd>Drag a box around a transport to include its passengers. Right-click adjacent land to disembark or water to sail.</dd>
-        <dt>Transport</dt><dd>Right-click a friendly transport to board. Select a passenger, then right-click an outlined land hex to disembark.</dd>
+        <dt>Board</dt><dd>Right-click a friendly transport with a land unit selected. Boarding ends its movement for the turn.</dd>
+        <dt>Land</dt><dd>Select a transport. Click a passenger’s name, check several, or choose Land passengers. Click or right-click a marked shore to land. Esc returns to the ship.</dd>
+        <dt>Sail</dt><dd>Drag a box around a transport to include its passengers. Right-click adjacent land to disembark or water to sail.</dd>
       </dl>
     </section>
     <h3>Autopilot</h3>

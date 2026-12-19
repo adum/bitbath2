@@ -1860,7 +1860,8 @@
       y = fc.offsetTop + fc.offsetHeight + 6;
       if (y + h > bh - 4) y = fc.offsetTop - h - 6;
     } else {
-      const picked = v.play && v.play.sel && v.play.sel.unit !== null ? v.unitPos.get(v.play.sel.unit) : null;
+      const unit = v.play?.unit();
+      const picked = unit && v.unitPos.get(unit.carrier || unit.id);
       const right = !picked || pointer[0] >= picked[0];
       const below = !picked || pointer[1] >= picked[1];
       x = right ? pointer[0] + 18 : pointer[0] - 18 - w;

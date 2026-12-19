@@ -317,6 +317,8 @@
       /** The human's view of the state shown, and the helpers on it. @type {any} */ this.kit = null;
       /** The first unit anchors the selection when several are picked.
        * @type {{hex: number[], unit: number | null, group?: number[]} | null} */ this.sel = null;
+      /** The selected transport, its passengers and their immediate landing orders.
+       * @type {ReturnType<Game["transportSelection"]>} */ this.manifest = null;
       /** The spot that started a run of clicks, even after cycling off that token.
        * @type {{x: number, y: number, target: number | null} | null} */ this.stackClick = null;
       /** Skip the cost review for build letters only, until this game closes. */ this.instantBuildKeys = false;
@@ -330,7 +332,7 @@
        * @type {Map<number, Set<number>>} */ this.inRange = new Map();
       /** The enemy units the picked unit can attack. @type {any[]} */ this.targets = [];
       /** The enemy units it can attack this turn after a move, each with the hex to attack from. @type {{t: any, from: number[]}[]} */ this.chase = [];
-      /** Selected tokens on the board. Passengers share their transport's ring. @type {Set<number>} */
+      /** Selected tokens on the board. @type {Set<number>} */
       this.ringIds = new Set();
       this.selectionKey = "";
       this.selectionStart = 0;
@@ -673,6 +675,76 @@
       this.select(first ? { hex: first.hex, unit: first.id, group: group.length > 1 ? group : undefined } : null);
     }
 
+    /** Keep the same list while picking a ship, its passengers, or the units
+     * just landed from it. Unrelated groups use the ordinary group inspector.
+     * @param {number[]} ids @param {boolean} mine */
+    transportSelection(ids, mine) {
+      const kit = this.kit, view = kit.view;
+      const first = view.units.get(ids[0]);
+      if (!first) return null;
+      const prev = this.manifest;
+      const ship = view.units.get(first.carrier || (kit.unitType(first).transport ? first.id : prev?.ship.id));
+      if (!ship || ship.owner !== this.human) return null;
+      const aboard = view.passengers(ship).sort((a, b) => a.id - b.id);
+      // Remember only the identities. Positions and movement always come from the current view.
+      const round = v.state.round;
+      /** @type {any[]} */
+      const ashore = prev?.ship.id === ship.id && prev.round === round ? [...prev.ashore, ...prev.aboard]
+        .map(u => view.units.get(u.id))
+        .filter(u => u?.owner === this.human && !u.carrier && Kit.distance(ship.hex, u.hex) === 1)
+        .sort((a, b) => a.id - b.id) : [];
+      if (!aboard.length && !ashore.length) return null;
+      const sailing = ids.includes(ship.id);
+      const picked = aboard.filter(u => ids.includes(u.id));
+      const landed = ashore.filter(u => ids.includes(u.id));
+      if (picked.length + landed.length + Number(sailing) !== ids.length) return null;
+      if (landed.length && landed.length !== ids.length && !this.marching) return null;
+
+      // The ship's MP never limits its riders. Check each one's movement
+      // first, then let the route planner reserve the remaining shore spaces.
+      const candidates = new Map();
+      const ready = [];
+      if (mine) for (const u of aboard) {
+        const reach = kit.reachable(u, this.zoc);
+        if (reach.size) ready.push(u.id);
+        if (landed.length || (picked.length && !ids.includes(u.id))) continue;
+        for (const i of reach.keys()) {
+          if (!candidates.has(i)) candidates.set(i, []);
+          candidates.get(i).push(u);
+        }
+      }
+      const sites = new Map();
+      for (const [i, units] of candidates) {
+        const moves = this.paths.group(units, this.world.hex(i), this.routes);
+        if (moves.length) sites.set(i, moves);
+      }
+      return { ship, round, aboard, ashore, sailing, picked, landed, ready, sites };
+    }
+
+    /** @param {number[]} hex */
+    blockedLanding(hex) {
+      const m = this.manifest;
+      if (!m?.aboard.length || m.landed.length || Kit.distance(m.ship.hex, hex) !== 1 ||
+          !this.world.passable(hex) || this.kit.view.enemyAt(hex) || m.sites.has(this.world.index(hex))) return "";
+      if (this.kit.view.friendsAt(hex) >= this.world.c.stack_limit) return "This shore is full.";
+      const cost = this.world.terrain(hex).move_cost;
+      const units = m.picked.length ? m.picked : m.aboard;
+      if (!units.some(u => this.kit.canAct(u) && u.mp >= cost)) return "Landing here requires " + cost + " MP per passenger.";
+      return "Other units have orders to fill this shore.";
+    }
+
+    /** @param {number} i */
+    landAt(i) {
+      const m = this.manifest;
+      if (!m || !this.myTurn() || this.picking || this.marking) return;
+      const moves = m.sites.get(i);
+      if (!moves) return;
+      // A shore order on the ship alone opens the choice without moving anyone.
+      if (!m.picked.length) return this.selectGroup(m.ready);
+      if (moves.length !== this.selectedIds().length) this.selectGroup(moves.map(move => move.id));
+      return this.issue(moves);
+    }
+
     /**
      * Whether a unit of the human's has anything left to do this turn. A
      * capture is no reason where the turn's end makes it anyway (SPEC §3.5).
@@ -865,6 +937,20 @@
       if (input === "order" && (this.picking || this.marking)) return this.stopPointing();
       if (this.picking) return this.pickAt(hex);
       if (this.marking) return this.markAt(hex);
+      const m = this.manifest;
+      if (m && hex && !m.landed.length && input !== "toggle" && this.myTurn()) {
+        const i = this.world.index(hex);
+        // Keep occupied shores selectable. Their arrow is a separate target.
+        const free = !this.kit.view.friendsAt(hex);
+        const order = input === "order" || (input === "tap" && free);
+        if (m.sites.has(i) && (order || (m.picked.length && free))) return this.landAt(i);
+        const blocked = order && this.blockedLanding(hex);
+        if (blocked) {
+          this.problem = blocked;
+          this.render();
+          return;
+        }
+      }
       if (input === "select" || input === "toggle") return this.selectHex(hex, x, y, input === "toggle");
       const unit = this.unit();
       if (unit && hex && this.myTurn()) {
@@ -1101,6 +1187,7 @@
       else if (key === "Y" && this.plan) this.accept();
       else if (key === " " && this.auto) this.toggleAuto();
       else if (key === "Escape" && this.plan && !this.piloting) this.dismiss();
+      else if (key === "Escape" && this.manifest?.picked.length) this.selectGroup([this.manifest.ship.id]);
       else if (key === "Escape") this.select(null);
       else if (this.sel?.group) return;
       else if (key === "C" && unit && this.kit.canCapture(unit)) this.capture();
@@ -2198,6 +2285,7 @@
       $("forecast").hidden = true;
       $("unit-ring").hidden = true;
       $("unit-ring-layer").replaceChildren($("unit-ring"));
+      $("landing-layer").replaceChildren();
       if (current === this) { current = null; $("rating-result").textContent = ""; }
     }
 
@@ -2225,6 +2313,7 @@
         if (this.sel?.unit != null) this.sel = ids.length ? {
           hex: kit.view.units.get(ids[0]).hex, unit: ids[0], group: ids.length > 1 ? ids : undefined,
         } : null;
+        this.manifest = this.transportSelection(ids, mine);
         const unit = this.unit();
         // Keep the paths for orders separate from the ranges for the map.
         this.reach = new Map();
@@ -2275,7 +2364,9 @@
       const unit = this.unit();
       if (!unit || this.over || !this.myTurn()) return false;
       const on = (/** @type {any} */ t) => t.q === q && t.r === r;
-      return !this.inRange.has(this.world.index([q, r])) && !this.targets.some(on) && !this.chase.some((p) => on(p.t));
+      const i = this.world.index([q, r]);
+      if (this.blockedLanding([q, r])) return true;
+      return !this.manifest?.sites.has(i) && !this.inRange.has(i) && !this.targets.some(on) && !this.chase.some((p) => on(p.t));
     }
 
     /** Movement hint and cost for the hex under the pointer. @param {number} q @param {number} r @returns {string[]} */
@@ -2283,6 +2374,14 @@
       const unit = this.unit();
       if (!unit || !this.myTurn() || this.picking || this.marking) return [];
       const i = this.world.index([q, r]);
+      const landing = this.manifest?.sites.get(i);
+      if (landing) {
+        if (!this.manifest.picked.length) return ["Right-click to select passengers for landing."];
+        const names = landing.map(move => this.unitName(move.id)).join(" · ");
+        return ["Click the arrow or right-click to land.", names, "Landing uses all remaining movement."];
+      }
+      const blocked = this.blockedLanding([q, r]);
+      if (blocked) return [blocked];
       const dirs = this.reach.get(i);
       const group = this.sel?.group;
       if (this.kit.view.enemyAt([q, r])) {
@@ -2625,17 +2724,29 @@
       this.ringIds.clear();
       if (!this.over) for (const id of this.selectedIds()) {
         const u = this.kit.view.units.get(id);
-        if (u) this.ringIds.add(u.carrier || id);
+        if (u && !(u.carrier && this.manifest)) this.ringIds.add(u.carrier || id);
       }
       const t = reducedMotion.matches ? 1 : Math.min(1, (performance.now() - this.selectionStart) / SELECT_MS);
       this.lift = t === 1 ? 1 : 1 - Math.exp(-6 * t) * Math.cos(8 * t);
       const unit = this.unit();
       if (this.over || !this.myTurn() || !this.kit || this.picking) return;
       const s = v.geo.size;
-      if (unit && this.reach.size) this.drawReach(ctx, t);
-      const hover = unit && !this.marking ? v.hover : null;
+      if (unit && this.reach.size && !(this.manifest?.picked.length && !this.manifest.sailing)) this.drawReach(ctx, t);
+      if (this.manifest?.picked.length && !this.marking) {
+        ctx.save();
+        ctx.strokeStyle = V.cssVar("--selection");
+        ctx.lineWidth = Math.max(2, s * .07);
+        for (const i of this.manifest.sites.keys()) {
+          const [x, y] = V.center(...this.world.hex(i));
+          V.hexPath(ctx, x, y, s * .89);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+      const hover = unit && !this.marking && v.hover && !this.blockedLanding(v.hover) ? v.hover : null;
       const direct = hover && !this.sel?.group && this.reach.has(this.world.index(hover));
-      const preview = hover && !direct && !this.kit.view.enemyAt(hover) ? this.moveOptions(hover).moves : [];
+      const preview = hover && !direct && !this.kit.view.enemyAt(hover) ?
+        this.manifest?.sites.get(this.world.index(hover)) || this.moveOptions(hover).moves : [];
       this.drawRoutes(ctx, preview, !!direct);
       if (!hover || this.sel?.group) return;
       ctx.save();
@@ -2801,6 +2912,72 @@
       ctx.restore();
     }
 
+    /** Build the label and landing controls once per selection. */
+    renderLandings() {
+      const layer = $("landing-layer");
+      layer.replaceChildren();
+      const m = this.manifest;
+      if (!m || !this.sel || m.landed.length || this.picking || this.marking) return;
+      const tag = el("div", "", "passenger-tag");
+      const n = m.picked.length;
+      if (m.sailing) {
+        tag.textContent = this.unitName(m.ship.id) + (n ? " + " + n : "");
+      } else {
+        const portrait = el("span", "", "passenger-portrait");
+        if (n === 1) portrait.append(this.token(m.picked[0], 22));
+        else {
+          portrait.style.setProperty("--owner", V.playerColor(m.ship.owner));
+          portrait.append($("passenger-group").content.cloneNode(true));
+        }
+        tag.append(portrait, n === 1 ? this.unitName(m.picked[0].id) : n + " passengers");
+      }
+      layer.append(tag);
+      if (n && this.myTurn()) for (const [i, moves] of m.sites) {
+        const hex = this.world.hex(i);
+        const marker = el("button", "", "landing-marker");
+        marker.dataset.index = i;
+        marker.classList.toggle("occupied", !!this.kit.view.friendsAt(hex));
+        marker.title = "Land " + moves.map(move => this.unitName(move.id)).join(" and ") + " at " + hex.join(", ");
+        marker.setAttribute("aria-label", marker.title);
+        marker.append($("landing-arrow").content.cloneNode(true), el("span", "Land", "land-label"));
+        if (moves.length < n) marker.append(String(moves.length));
+        marker.onclick = e => { if (!e.shiftKey) this.landAt(i); };
+        marker.oncontextmenu = e => { e.preventDefault(); this.landAt(i); };
+        layer.append(marker);
+      }
+      this.positionLandings();
+    }
+
+    /** Follow the ship through zooming, panning and movement. Keep the name
+     * clear of the highlighted shores. */
+    positionLandings() {
+      const layer = $("landing-layer");
+      const tag = layer.firstElementChild;
+      if (!tag) return;
+      const at = this.manifest && v.unitPos.get(this.manifest.ship.id);
+      layer.hidden = !at || this.over || !this.sel;
+      if (layer.hidden) return;
+      const [x, y, radius] = at;
+      const { w, h, size } = v.geo;
+      let above = radius * 1.6 + 8, below = above;
+      layer.classList.toggle("compact", size < 38);
+      layer.style.setProperty("--hex", size + "px");
+      for (const marker of layer.querySelectorAll(".landing-marker")) {
+        const [cx, cy] = V.center(...this.world.hex(Number(marker.dataset.index)));
+        marker.style.left = cx + "px";
+        marker.style.top = cy + "px";
+        if (cy < y - size) above = Math.max(above, y - cy + size * .8 + 6);
+        if (cy > y + size) below = Math.max(below, cy - y + size * .8 + 6);
+      }
+      const flip = y < above + 40 && y + below + 40 < h;
+      tag.classList.toggle("below", flip);
+      const shift = Math.max(68 - x, Math.min(0, w - 68 - x));
+      tag.hidden = x < 0 || x > w || y < 0 || y > h;
+      tag.style.setProperty("--shift", shift + "px");
+      tag.style.left = x + shift + "px";
+      tag.style.top = (flip ? y + below : y - above) + "px";
+    }
+
     /** Over the units: a ring on the picked unit or hex, and on each enemy the unit can attack. @param {CanvasRenderingContext2D} ctx */
     drawOver(ctx) {
       this.showForecast();
@@ -2808,6 +2985,7 @@
       this.drawSupply(ctx);
       this.drawTasks(ctx);
       this.drawPlan(ctx);
+      this.positionLandings();
       const layer = $("unit-ring-layer");
       const shown = this.ringIds;
       while (layer.children.length > Math.max(1, shown.size)) layer.lastElementChild.remove();
@@ -2846,7 +3024,7 @@
         ring.style.width = 2 * size + width + "px";
         ring.style.setProperty("--band", width + "px");
       }
-      if (!shown.size) {
+      if (!shown.size && !this.manifest?.picked.length) {
         const [x, y] = V.center(this.sel.hex[0], this.sel.hex[1]);
         ctx.strokeStyle = V.cssVar("--text");
         ctx.lineWidth = Math.max(2, s * 0.1);
@@ -3022,15 +3200,17 @@
       const focused = box.contains(document.activeElement);
       box.inert = !!this.picking || this.marching;
       box.replaceChildren();
+      this.renderLandings();
       if (!this.kit) return;
       if (!this.sel && this.plan?.length) {
         this.fillPlan(box);
       } else if (!this.sel) {
         this.fillRoster(box, mine);
-      } else if (this.sel.group) {
-        this.fillGroup(box, this.sel.group);
       } else {
-        this.fillSelection(box, mine);
+        if (this.manifest) this.fillManifest(box, mine);
+        if (!this.sel.group) this.fillSelection(box, mine);
+        else if (this.manifest) this.fillRoutes(box, this.sel.group);
+        else this.fillGroup(box, this.sel.group);
       }
       if (focused) $("canvas").focus({ preventScroll: true });
     }
@@ -3039,6 +3219,102 @@
     token(unit, size = 23) {
       const type = this.kit.unitType(unit);
       return BitbathPieces.icon({ code: type.code, name: type.name, naval: type.naval }, V.playerColor(unit.owner), size);
+    }
+
+    /** @param {HTMLElement} box @param {boolean} mine */
+    fillManifest(box, mine) {
+      const { ship, aboard, ashore, sailing, picked, landed, ready, sites } = this.manifest;
+      const selectShip = () => this.inspect(ship.hex, ship.id);
+      const selectReady = () => this.selectGroup(ready);
+      const selected = this.selectedIds();
+      const row = (u, status, active, toggle = null) => {
+        const line = el("div", "", "passenger-row" + (active ? " chosen" : ""));
+        const name = el("button", "");
+        name.setAttribute("aria-pressed", String(active));
+        name.append(this.token(u), el("span", this.unitName(u.id)), el("small", status));
+        name.onclick = e => e.shiftKey && toggle ? toggle() : this.inspect(u.hex, u.id);
+        line.append(name);
+        return line;
+      };
+      const header = row(ship, ship.mp + " MP" + (ship.fresh ? " · New" : ship.mp ? "" : " · Moved"), sailing);
+      header.classList.add("ship-row");
+      const link = el("button", sailing && !picked.length ? "All units" : "Select ship", "sel-link");
+      link.onclick = sailing && !picked.length ? () => this.showRoster() : selectShip;
+      header.append(link);
+      box.append(header);
+
+      const title = el("div", "", "sel-title aboard-title");
+      title.append(el("b", "Aboard · " + aboard.length));
+      if (mine && !sailing && ready.length && !ready.every(id => selected.includes(id))) {
+        const all = el("button", "Select ready (" + ready.length + ")", "sel-link");
+        all.onclick = selectReady;
+        title.append(all);
+      }
+      box.append(title);
+      for (const u of aboard) {
+        const active = selected.includes(u.id);
+        const label = el("label", "");
+        const check = document.createElement("input");
+        check.type = "checkbox";
+        check.setAttribute("aria-label", "Include " + this.unitName(u.id) + " in landing");
+        check.disabled = !mine || !ready.includes(u.id);
+        check.checked = active && !check.disabled;
+        const toggle = () => {
+          const ids = ready.filter(id => id === u.id ? !active : selected.includes(id));
+          if (ids.length) this.selectGroup(ids);
+          else selectShip();
+        };
+        check.onchange = toggle;
+        const line = row(u, u.mp + " MP", active, check.disabled ? null : toggle);
+        if (check.disabled) line.classList.add("waiting");
+        label.append(check);
+        line.append(label);
+        box.append(line);
+      }
+      if (ashore.length) {
+        box.append(el("b", "On shore", "ashore-title"));
+        for (const u of ashore) {
+          const active = selected.includes(u.id);
+          box.append(row(u, active ? "Selected" : "Landed", active));
+        }
+      }
+      if (!mine) return;
+      const order = el("div", "", "landing-order");
+      if (landed.length) {
+        order.append(el("span", landed.length === 1 ? "Landed" : landed.length + " units landed"));
+        // Landing spends the passenger's movement. A return trip is an
+        // ordinary cancellable route, only offered if everyone can board.
+        if (!this.routes.has(ship.id) && landed.every(u => !this.routes.has(u.id)) &&
+            this.kit.transportWithRoom(ship.hex)?.id === ship.id && aboard.length + landed.length <= this.world.c.passengers_max) {
+          const moves = this.paths.group(landed, ship.hex, this.routes);
+          if (moves.length === landed.length) {
+            const board = el("button", "Board next turn", "sel-link");
+            board.title = "Queue a return to (" + ship.hex.join(", ") + "). Leave the transport here to board.";
+            board.onclick = () => this.issue(moves);
+            order.append(board);
+          }
+        }
+      } else if (!picked.length && sites.size) {
+        const land = el("button", "Land passengers (" + ready.length + ")", "primary");
+        land.onclick = selectReady;
+        order.append(land);
+      } else if (aboard.length) {
+        const remaining = (picked.length ? picked : aboard).some(u => u.mp && this.kit.canAct(u));
+        const hint = sites.size ? "Choose a landing hex" : remaining ? "No available shore nearby" :
+          picked.length ? "No MP left this turn" : "Passengers have no MP left this turn";
+        order.append(el("span", hint));
+        if (picked.length) {
+          const cancel = el("button", "Cancel", "sel-link");
+          cancel.onclick = selectShip;
+          order.append(cancel);
+        }
+      }
+      if (order.childElementCount) box.append(order);
+      if (picked.length && sites.size) {
+        const partial = [...sites.values()].some(moves => moves.length < picked.length);
+        box.append(el("div", (partial ? "Numbers show how many can land. " : "") +
+          (sailing && ship.mp ? "Right-click water to sail." : "Landing uses all remaining movement."), "sel-hint"));
+      }
     }
 
     /** @param {any} u */
@@ -3219,14 +3495,16 @@
         return b;
       };
 
-      const title = el("div", "", "sel-title");
-      const name = el("strong", unit ? this.unitName(unit.id) : place);
-      if (unit) title.append(this.token(unit, 25));
-      else if (city) title.append(this.cityIcon(city.owner));
-      const back = el("button", "All units", "sel-link");
-      back.onclick = () => this.showRoster();
-      title.append(name, back);
-      box.append(title);
+      if (!this.manifest?.sailing) {
+        const title = el("div", "", "sel-title");
+        const name = el("strong", unit ? this.unitName(unit.id) : place);
+        if (unit) title.append(this.token(unit, 25));
+        else if (city) title.append(this.cityIcon(city.owner));
+        const back = el("button", "All units", "sel-link");
+        back.onclick = () => this.showRoster();
+        title.append(name, back);
+        box.append(title);
+      }
       if (unit) this.fillRoutes(box, [unit.id]);
 
       const metrics = el("div", "", "sel-metrics");
@@ -3340,7 +3618,7 @@
       if (info.length) context.append(el("div", info.join(" · "), "sel-hint"));
       // Keep passengers grouped with their ship, including when the ship itself is selected.
       for (const u of here) {
-        if (u.carrier) continue;
+        if (u.carrier || u === this.manifest?.ship || this.manifest?.ashore.includes(u)) continue;
         if (u !== unit) context.append(this.unitRow(u, true));
         if (kit.unitType(u).transport) for (const passenger of view.passengers(u)) {
           if (passenger !== unit) context.append(this.unitRow(passenger, true));
