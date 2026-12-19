@@ -314,18 +314,18 @@ export default {
         if (!user) return unauthorized();
         if (route === "challenges") return await challengeApi(env,user,request,url,bodyOf);
         if (uuid.test(id) && !suffix && request.method === "GET") return await humanGame(env,user,id,url.searchParams);
-        if (uuid.test(id) && ["turns","resign","draw"].includes(suffix) && request.method === "POST")
-          return await humanGame(env,user,id,null,await bodyOf(request),suffix);
+        if (uuid.test(id) && ["turns","undo","resign","draw"].includes(suffix) && request.method === "POST")
+          return await humanGame(env,user,id,null,await bodyOf(request),suffix,true);
         return json({error:"Unknown match endpoint."},404);
       }
       if (route === "players" && !suffix && uuid.test(id) && request.method === "GET")
         return await profile(env.DB, id, await currentUser(env.DB, request), url.searchParams);
       if (route === "account" && !suffix) return await account(env.DB, id, request);
       if (route === "games" && uuid.test(id)) {
-        if ((suffix === "resume" || suffix === "turns") && request.method === "POST") {
+        if (["resume","turns","undo"].includes(suffix) && request.method === "POST") {
           const user = await currentUser(env.DB, request);
           if (!user) return unauthorized();
-          return suffix === "resume" ? await resume(env.DB, id, user) : await playAccountTurn(env, user, id, request);
+          return suffix === "resume" ? await resume(env.DB, id, user) : await playAccountTurn(env, user, id, request, suffix);
         }
         if (!suffix && request.method === "POST") {
           const user = await currentUser(env.DB, request);

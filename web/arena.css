@@ -478,6 +478,11 @@ body { margin: 0; }
   :scope.live :is(#play-buttons, #pilot-body, .action-buttons) button {
     flex: 1; min-height: 33px; font-weight: 500; padding-inline: 4px; white-space: nowrap;
   }
+  :scope.live #play-buttons #undo { display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex: 0 0 68px; }
+  :scope.live #play-buttons #undo:enabled { color: light-dark(#1556ac,#92bcff); }
+  @media (max-width: 860px) {
+    #play-buttons kbd { display: none; }
+  }
   kbd {
     font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace; padding: 0 4px;
     border: 1px solid var(--border); border-radius: 4px; background: var(--bg);

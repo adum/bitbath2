@@ -121,19 +121,22 @@ async function create(env, user, body) {
   ]);
   return json({ game: details(created.results[0]) }, 201);
 }
-async function advance(env, user, row, body, includeTurns = false) {
+async function advance(env, user, row, body, browserAction = "") {
   if (row.revision == null) return error("This match is played in the browser. Create an API game to submit orders.", 409);
   if (row.outcome) return error("This game has finished.", 409);
   const { revision, orders, endTurn = true } = body;
-  if (!Number.isSafeInteger(revision) || revision < 0 || typeof endTurn !== "boolean" || !Array.isArray(orders) ||
+  const undo = browserAction === "undo";
+  if (!undo && (typeof endTurn !== "boolean" || !Array.isArray(orders) ||
       orders.length > 64 || orders.some(s => typeof s !== "string" || !s.trim() || s.length > 256 || /[\r\n\x00]/.test(s)) ||
-      (!endTurn && !orders.length)) return error("Supply revision, up to 64 single-line orders, and optionally endTurn.", 400);
+      (!endTurn && !orders.length))) return error("Supply revision, up to 64 single-line orders, and optionally endTurn.", 400);
+  if (!Number.isSafeInteger(revision) || revision < 0) return error("Supply a valid revision.", 400);
   if (revision !== row.revision) return error("Revision changed. Fetch the game before sending more orders.", 409);
   const state = JSON.parse(row.api_state);
-  if (state.turn.orders.length + orders.length > 256) return error("A turn allows 256 orders. End the turn with an empty orders list.", 400);
+  if (!undo && state.turn.orders.length + orders.length > 256) return error("A turn allows 256 orders. End the turn with an empty orders list.", 400);
   const match = new Match(env.runtime);
   match.restore(JSON.parse(row.header), state);
-  const replies = match.play(orders, endTurn);
+  if (undo && !match.undo(body.count)) return error("That action cannot be undone.", 409);
+  const replies = undo ? [] : match.play(orders, endTurn, browserAction === "turns" && body.manual === true);
   const next = match.snapshot(), result = match.result, writeId = crypto.randomUUID();
   const outcome = result ? ["draw", "win", "loss"][result.winner] : null;
   // The write ID makes every replay write depend on this specific CAS winning,
@@ -152,13 +155,13 @@ async function advance(env, user, row, body, includeTurns = false) {
   const updated = saved[0].results[0];
   if (!updated) return error("Revision changed. Fetch the game again.", 409);
   if (result && row.opponentElo != null) Object.assign(updated, saved.at(-1).results[0]);
-  return json({ game: details(updated), replies, ...(includeTurns ? { turns: [...match.turns].map(([seq, turn]) => ({ seq, turn })) } : {}) });
+  return json({ game: details(updated), replies, ...(browserAction ? { turns: [...match.turns].map(([seq, turn]) => ({ seq, turn })) } : {}) });
 }
-export async function playAccountTurn(env, user, id, request) {
+export async function playAccountTurn(env, user, id, request, action) {
   const row = await env.DB.prepare(full + " AND id = ?").bind(user.id, id).first();
   if (!row) return error("Game not found.", 404);
   const body = await bodyOf(request);
-  return body ? advance(env, user, row, body, true) : error("Invalid turn.", 400);
+  return body ? advance(env, user, row, body, action) : error("Invalid turn.", 400);
 }
 export async function playerApi(env, request, url) {
   const user = await authenticate(env, request);

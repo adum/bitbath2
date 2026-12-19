@@ -1,4 +1,6 @@
-// One engine instance per request. Only the private checkpoint and bot memory
+import Engine from "../web/engine.js";
+
+// One engine instance per request. Only private checkpoints and bot memory
 // cross request boundaries. Replay records keep the browser's existing format.
 const blankTurn = (round, player) => ({
   type: "turn", round, player, orders: [], rejected: 0, time_ms: 0, used_ms: 0, bank_ms: 0,
@@ -57,13 +59,23 @@ export class Match {
   endTurn() {
     if (this.engine.end()) this.checkResult();
   }
-  play(orders, endTurn) {
+  // Only the authenticated Play page opts into undo. Keep one private
+  // checkpoint for the reversible part of the turn, never one per order.
+  play(orders, endTurn, manual = false) {
+    const { turn, checkpoint } = this.state;
+    const before = manual && !endTurn && checkpoint ? this.engine.seek(this.steps).vis : null;
+    const start = this.state.undo || { checkpoint, offset: turn.orders.length };
+    delete this.state.undo;
     const replies = [];
     for (const order of orders) {
       if (this.result) break;
       replies.push({ order, reply: this.order(order) });
     }
-    if (!endTurn || this.result) return replies;
+    if (!endTurn || this.result) {
+      if (before && !this.result && replies.every(({reply}) => reply.length === 1 && reply[0].startsWith("OK")) &&
+          Engine.sameSight(before, this.engine.seek(this.steps).vis, turn.player)) this.state.undo = start;
+      return replies;
+    }
     this.endTurn();
     if (this.result) return replies;
     if (this.state.bot === null) {
@@ -84,6 +96,19 @@ export class Match {
     if (!this.result) this.endTurn();
     if (!this.result) this.begin(1);
     return replies;
+  }
+  // Called on a freshly restored match. Reapply the retained orders so the
+  // referee, replay, next unit id and opponent's eventual report all agree.
+  undo(count) {
+    const { undo, turn, seq } = this.state;
+    if (!undo || !Number.isSafeInteger(count) || count < 1 || count > turn.orders.length - undo.offset) return false;
+    this.engine.call("bb_restore", undo.checkpoint);
+    const keep = turn.orders.slice(undo.offset, -count);
+    turn.orders.length = undo.offset;
+    for (const line of keep) this.order(line);
+    if (!keep.length) delete this.state.undo;
+    this.turns.set(seq, turn);
+    return true;
   }
   snapshot() {
     if (this.result) return null;

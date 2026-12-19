@@ -61,7 +61,11 @@ To run locally with Node 22.13 or newer, run `npm ci` in `site/`, then `python s
 
 The header shows your city count first, then your opponent's, followed by your units, bread or gold, and army value. Click the score to compare players. The map name opens the game menu, including the seed, rules, and **New game**. Press **?** for shortcuts.
 
-The inspector keeps **Next unit** and **End turn** at the top, with **Autopilot** and turn history at the bottom. Only the middle scrolls. **All units** lists ready units first, followed by units on tasks, the rest of your army, and your cities. Select a row to find it on the map. Click **This turn** for your orders or the opponent's name for the last turn's visible events.
+The inspector keeps **Undo**, **Next unit** and **End turn** at the top, with **Autopilot** and turn history at the bottom. Only the middle scrolls. **All units** lists ready units first, followed by units on tasks, the rest of your army, and your cities. Select a row to find it on the map. Click **This turn** for your orders or the opponent's name for the last turn's visible events.
+
+**Undo** (Ctrl+Z or ⌘Z) takes back your last action. A group move or a move followed by an attack counts as one action. You can undo combat, builds, captures, supply orders and route changes. An action that uncovers any fog, even empty terrain, clears earlier undo history. You can still undo safe actions you take afterward. Hover over Undo for details.
+
+Undo is for manual play on the current page. Automated orders, ending the turn, finishing the game or reloading the page clear the history. In a match between people, the opponent sees your changes once they become final. Bots and the player API cannot undo orders.
 
 You see the game through your own fog of war:
 
@@ -534,6 +538,8 @@ The last plays the Play page's autopilot through whole games, and needs the web 
 To test city build shortcuts in a browser, open [the build shortcut test](http://localhost:8000/tests/build-shortcuts.html) with `python scripts/serve.py` running. It plays two local Micro openings and checks the orders and gold balance with confirmation on and off.
 
 The [board selection test](http://localhost:8000/tests/board-selection.html) checks clicks, taps, cycling, city access, zoom and group selection on Micro and Islets. It compares movement ranges with the route planner and checks passenger selection, cancellation, individual landings and group landings.
+
+The [undo test](http://localhost:8000/tests/undo.html) checks the button and keyboard shortcuts, replay and recording consistency, combat, group moves, supply and routes, and the limits at new visibility and turn changes.
 
 The [end-turn test](http://localhost:8000/tests/end-turn.html) checks remaining actions, automatic orders, capture progress, optional builds, row selection, cancellation and keyboard confirmation.
 

@@ -210,6 +210,16 @@ pub extern "C" fn bb_end() -> i32 {
     with_viewer(|viewer| Ok(viewer.end() as i32))
 }
 
+/// Discard orders from an open browser turn. Seeking alone would leave the
+/// next live order playing from the old tip.
+#[no_mangle]
+pub extern "C" fn bb_undo_to(step: u32) -> i32 {
+    with_viewer(|viewer| {
+        viewer.undo_to(step as usize)?;
+        Ok(0)
+    })
+}
+
 /// Outputs the init message for `player` (SPEC §6.2). Returns 0, or -1 if no
 /// game is loaded.
 #[no_mangle]
@@ -440,6 +450,30 @@ fn info_json(game: &Game) -> String {
 }
 
 impl Viewer {
+    /// Replay just the current turn from its existing snapshot. Sight only
+    /// grows within a turn, so this catches even an empty hex seen en route.
+    fn undo_to(&mut self, step: usize) -> Result<(), String> {
+        let (start, snapshot) = self.snapshots.last().ok_or("no turn to undo")?;
+        if !self.open
+            || self.tip.outcome.is_some()
+            || step <= *start
+            || step >= self.steps.len()
+            || !matches!(self.steps.get(*start), Some(Step::Turn(_)))
+        {
+            return Err("undo must stay inside the active turn".into());
+        }
+        let mut game = snapshot.clone();
+        for s in &self.steps[*start..step] {
+            apply(&mut game, s);
+        }
+        if game.player != self.tip.player || game.visible_hexes() != self.tip.visible_hexes() {
+            return Err("cannot undo a change in visibility".into());
+        }
+        self.steps.truncate(step);
+        self.tip = game;
+        Ok(())
+    }
+
     /// Adds a step to a live game and returns its reply lines.
     fn push(&mut self, step: Step) -> Vec<String> {
         if matches!(step, Step::Turn(_)) && !self.steps.is_empty() {
@@ -690,6 +724,35 @@ mod tests {
             assert_eq!(list(&old.state_json(k), "auto"), "\"auto\":[]");
             assert_eq!(city(&old.state_json(k)), "0,0,0,0");
         }
+    }
+
+    #[test]
+    fn undo_restores_the_live_tip_and_stays_inside_known_terrain_and_the_turn() {
+        let setup = Game::from_setup(NEIGHBOURS.lines())
+            .unwrap()
+            .setup_lines(true)
+            .join("\n");
+        let (mut live, _) = load(&setup, "T 1\nO B 0 I", true).unwrap();
+        let built = live.state_json(2);
+        assert!(built.contains("\"OK "), "{built}");
+        live.undo_to(1).unwrap();
+        assert_eq!(live.steps.len(), 1);
+        live.push(Step::Order("B 0 I".into()));
+        assert_eq!(live.state_json(2), built);
+        assert!(live.undo_to(0).is_err());
+        live.push(Step::Order("M 3 00".into()));
+        let explored = live.state_json(3);
+        assert!(explored.contains("\"OK "), "{explored}");
+        assert!(live.undo_to(2).is_err());
+        assert_eq!(live.state_json(3), explored);
+        live.push(Step::Order("M 1 0".into()));
+        live.undo_to(3).unwrap();
+        assert_eq!(live.state_json(3), explored);
+        live.push(Step::Turn(2));
+        assert!(live.undo_to(3).is_err());
+        live.push(Step::Order("B 2 I".into()));
+        live.end();
+        assert!(live.undo_to(4).is_err());
     }
 
     #[test]

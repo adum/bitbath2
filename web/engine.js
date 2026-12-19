@@ -110,6 +110,21 @@ class BitbathEngine {
     return out ? out.split("\n") : [];
   }
 
+  /** Compare only the active seat's bit. Enemy sight can change in combat.
+   * @param {string} before @param {string} after @param {number} seat */
+  static sameSight(before, after, seat) {
+    if (!before || before.length !== after?.length) return false;
+    for (let i = 0; i < before.length; i++) {
+      if ((Number(before[i]) ^ Number(after[i])) & seat) return false;
+    }
+    return true;
+  }
+
+  /** @param {number} step */
+  undoTo(step) {
+    if (this.ex.bb_undo_to(step) < 0) throw new Error(this.out());
+  }
+
   /** Ends the turn being played. Returns whether that ended the game. */
   end() {
     return this.ex.bb_end() === 1;

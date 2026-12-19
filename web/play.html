@@ -95,6 +95,11 @@
           <div class="bank-track"><div id="bank-fill"></div></div>
         </div>
         <div id="play-buttons">
+          <button id="undo" disabled aria-keyshortcuts="Control+z Meta+z">
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M7 3 2.5 7.5 7 12M3 7.5h9a5 5 0 0 1 0 10H8"/>
+            </svg>Undo
+          </button>
           <button id="next-unit" title="Select the next unit with something left to do (N or Tab)">Next unit <kbd aria-hidden="true">N</kbd></button>
           <button id="end-turn" class="primary" title="End your turn (E or Enter)">End turn <kbd aria-hidden="true">E</kbd></button>
           <button id="save-replay" title="Download this game as a replay file">Save replay</button>
@@ -265,6 +270,7 @@
     <p>Click the city border, the gold <b>+</b> or the city name in the inspector to see its garrison and builds. Click a build or press its letter to review the cost. Choose <strong>Skip review for build keys</strong> for instant keyboard purchases in this game.</p>
     <p>Use the gear at the top right for piece styles and sound. Open the map menu for rules or a new game.</p>
     <dl>
+      <dt><kbd>Ctrl</kbd> + <kbd>Z</kbd> or <kbd>⌘Z</kbd></dt><dd>Undo your last action, including combat or an entire group order. Uncovering a new hex, running Autopilot or ending your turn clears the undo history.</dd>
       <dt><kbd>N</kbd> or <kbd>Tab</kbd></dt><dd>Next ready unit</dd>
       <dt><kbd>E</kbd> or <kbd>Enter</kbd></dt><dd>End turn. If units can still act, select a row in the summary to return to the map, choose Cancel to keep your selection, or press <kbd>E</kbd> again to confirm.</dd>
       <dt><kbd>Esc</kbd></dt><dd>Stop a drag or a group order in progress, or deselect</dd>

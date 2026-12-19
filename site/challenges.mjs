@@ -61,7 +61,7 @@ export async function saveMatch(db, row, header, match) {
  * against another person, or a game against a bot the arena's PC hosts. Each
  * seat sees only its own view of the board.
  */
-export async function humanGame(env, user, id, params, body, action = "turns") {
+export async function humanGame(env, user, id, params, body, action = "turns", browser = false) {
   const db = env.DB;
   const row = await db.prepare(`SELECT * FROM games WHERE id=? AND (second_account_id IS NOT NULL OR hosted_bot IS NOT NULL)
     AND (account_id=? OR second_account_id=?)`).bind(id,user.id,user.id).first();
@@ -81,7 +81,17 @@ export async function humanGame(env, user, id, params, body, action = "turns") {
   if (row.outcome) return body === undefined ? json({game:describe()}) : error("This game has finished.",409);
   const match = new Match(env.runtime);
   match.restore(header, state);
-  if (body === undefined) return json({game:describe(), header, board:visibleBoard(match,header.setup,seat)});
+  const board = () => {
+    // An opponent polling during the turn must not see a tentative attack
+    // or movement that the active player can still take back.
+    if (state.undo && seat !== row.active_seat) {
+      const committed = new Match(env.runtime);
+      committed.restore(header, {checkpoint: state.undo.checkpoint});
+      return visibleBoard(committed,header.setup,seat);
+    }
+    return visibleBoard(match,header.setup,seat);
+  };
+  if (body === undefined) return json({game:describe(), header, board:board()});
   if (!body || body.revision !== row.api_revision) return error("The game has changed. Refresh the board.",409);
   let replies = [];
   if (action === "draw" && hosted) return error("A hosted bot can't offer or take a draw.",409);
@@ -97,6 +107,8 @@ export async function humanGame(env, user, id, params, body, action = "turns") {
     match.result = {type:"result",winner:action === "resign" ? 3-seat : 0,
       reason:action === "resign" ? "resignation" : "agreement",round:row.round,stderr:["",""],
       cities:[1,2].map(p=>tip.cities.filter(c=>c[0]===p).length),units:[1,2].map(p=>tip.units.filter(u=>u[1]===p).length)};
+  } else if (action === "undo") {
+    if (!browser || seat !== row.active_seat || !match.undo(body.count)) return error("That action cannot be undone.",409);
   } else if (action === "turns") {
     if (seat !== row.active_seat) return error("It is your opponent's turn.",409);
     const {orders, endTurn=true} = body;
@@ -104,10 +116,10 @@ export async function humanGame(env, user, id, params, body, action = "turns") {
         orders.some(s => typeof s !== "string" || !s.trim() || s.length > 256 || /[\r\n\x00]/.test(s)))
       return error("Supply up to 64 single-line orders and an optional endTurn flag.",400);
     if (orders.length + match.state.turn.orders.length > 256) return error("End this turn before sending more orders.",400);
-    replies = match.play(orders,endTurn);
+    replies = match.play(orders,endTurn,browser && body.manual === true);
   }
   if (!await saveMatch(db,row,header,match)) return error("The game has changed. Refresh the board.",409);
-  return json({game:describe(),replies,board:row.outcome ? null : visibleBoard(match,header.setup,seat)});
+  return json({game:describe(),replies,board:row.outcome ? null : board()});
 }
 
 async function accept(env, user, id) {

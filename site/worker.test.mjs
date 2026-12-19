@@ -144,6 +144,67 @@ test("human invitations, private turns and two-sided map ratings", async () => {
 });
 
 
+test("only the active browser seat can undo its own non-revealing orders", async () => {
+  const module = new WebAssembly.Module(readFileSync(new URL("../dist/server/engine.wasm", import.meta.url)));
+  const configs = {micro: readFileSync(new URL("../configs/micro.toml", import.meta.url), "utf8")};
+  const env = {DB: localDatabase(), BITBATH_KEY_SECRET: crypto.randomUUID(),
+    runtime: {engine: () => new Engine(new WebAssembly.Instance(module).exports), configs, bots}};
+  const req = (path, token, body) => worker.fetch(new Request("https://game.test/api/" + path, {
+    method: body === undefined ? "GET" : "POST", headers: {Authorization: "Bearer " + token},
+    body: JSON.stringify(body),
+  }), env);
+  const register = async name => (await req("account/register", "", {name, email:name+"@example.test", password:"x"})).json();
+  const a = await register("Alpha"), b = await register("Bravo");
+  const {id} = await (await req("challenges", a.token, {recipient:b.user.id, map:"micro", rated:false})).json();
+  await req("challenges/" + id + "/accept", b.token, {});
+  const path = "matches/" + id;
+  const get = async who => (await req(path, who.token)).json();
+  const [first, second] = (await get(a)).game.yourTurn ? [a, b] : [b, a];
+  const before = await get(first), other = await get(second);
+  const city = before.board.cities.findIndex(c => c[0] === 1);
+  const move = await (await req(path+"/turns", first.token,
+    {revision:0, orders:["B "+city+" I"], endTurn:false, manual:true})).json();
+  assert.equal(move.board.units.length, before.board.units.length + 1);
+  assert.deepEqual((await get(second)).board, other.board);
+  const undo = (who, revision, count=1) => req(path+"/undo", who.token, {revision, count});
+  assert.equal((await undo(second, 1)).status, 409);
+  assert.equal((await undo(first, 0)).status, 409);
+  assert.equal((await undo(first, 1, 2)).status, 409);
+  const restored = await (await undo(first, 1)).json();
+  assert.deepEqual(restored.board, before.board);
+  assert.equal(restored.game.revision, 2);
+  assert.ok(!JSON.stringify(restored).includes("checkpoint"));
+  await req(path+"/turns", first.token, {revision:2, orders:["B "+city+" I"], endTurn:true, manual:true});
+  assert.equal((await undo(first, 3)).status, 409);
+  assert.equal((await undo(second, 3)).status, 409);
+
+  // Resume an API game in Play. The API key itself never receives undo,
+  // and a client flag on API orders cannot make them reversible.
+  const {key} = await (await req("account/key", a.token)).json();
+  const {game} = await (await req("v1/games", key, {map:"micro", seed:42, rated:false})).json();
+  const url = "games/" + game.id;
+  const order = (revision, line, api = false) => req((api ? "v1/" : "") + url + "/turns", api ? key : a.token,
+    {revision, orders:[line], endTurn:false, manual:true});
+  const back = (revision, count = 1) => req(url+"/undo", a.token, {revision, count});
+  const one = await (await order(0, "B 0 I")).json();
+  await order(1, "M 1 3");
+  assert.equal((await req("v1/"+url+"/undo", key, {revision:2, count:1})).status, 404);
+  const partial = await (await back(2)).json();
+  assert.deepEqual(partial.game.view, one.game.view);
+  assert.deepEqual(partial.turns[0].turn.orders, ["B 0 I"]);
+  const scout = await (await order(3, "M 3 0")).json();
+  assert.equal(scout.replies[0].reply.length, 1); // Empty terrain, no SEE.
+  assert.equal((await back(4)).status, 409);
+  await order(4, "M 1 3");
+  await order(5, "M 2 3");
+  assert.equal((await back(6, 3)).status, 409);
+  const group = await (await back(6, 2)).json();
+  assert.deepEqual(group.game.view, scout.game.view);
+  assert.deepEqual((await (await req(url+"/resume", a.token, {})).json()).turns[0].orders, ["B 0 I", "M 3 0"]);
+  assert.equal((await order(7, "M 1 3", true)).status, 200);
+  assert.equal((await back(8)).status, 409);
+});
+
 // Exercise the Worker's D1 statements and transactions against SQLite.
 function localDatabase(withGuests = false, wanted = () => true) {
   const db = new DatabaseSync(":memory:");

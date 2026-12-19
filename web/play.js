@@ -314,6 +314,11 @@
       /** The same in numbers, as [label, count, whether it is the human's loss]. @type {[string, number, boolean][]} */ this.tally = [];
       /** The hit points of the human's units as the opponent's turn began, by id. @type {Map<number, number>} */ this.hps = new Map();
       /** @type {any} */ this.world = null;
+      /** One entry per human action, even when it sends several orders.
+       * @type {ReturnType<Game["undoPoint"]>[]} */ this.undoStack = [];
+      /** @type {ReturnType<Game["undoPoint"]> | null} */ this.pendingUndo = null;
+      this.undoing = false;
+      this.undoReason = "";
       /** The human's view of the state shown, and the helpers on it. @type {any} */ this.kit = null;
       /** The first unit anchors the selection when several are picked.
        * @type {{hex: number[], unit: number | null, group?: number[]} | null} */ this.sel = null;
@@ -380,6 +385,7 @@
      * @returns {string[]}
      */
     begin(player, clock) {
+      this.clearUndo();
       this.turn = { type: "turn", round: 0, player, time_ms: 0, bank_ms: 0, used_ms: 0, orders: [], rejected: 0 };
       V.append("T " + player, this.turn);
       this.turnStart = performance.now();
@@ -398,6 +404,7 @@
     /** Runs an order of the current turn and returns its reply lines. @param {string} line @returns {string[]} */
     send(line) {
       const reply = V.append("O " + line);
+      if (this.turn.player === this.human) this.trackReply(reply);
       const stats = this.stats[this.turn.player - 1];
       stats.orders++;
       if ((reply[reply.length - 1] || "").startsWith("ERR")) {
@@ -410,6 +417,7 @@
 
     /** Ends the current turn. Returns whether that ended the game. */
     end() {
+      this.clearUndo();
       const turn = this.turn;
       const stats = this.stats[turn.player - 1];
       turn.used_ms = Math.round(performance.now() - this.turnStart);
@@ -510,6 +518,7 @@
 
     /** The autopilot starts a turn of the human's afresh, and plays it if it is running, or else the units with tasks, if they act at the start. */
     freshTurn() {
+      this.clearUndo();
       this.plan = null;
       $("inspector").scrollTop = 0;
       this.balked.clear();
@@ -643,7 +652,120 @@
     // The human's orders.
 
     myTurn() {
-      return !this.busy && !this.over && !this.closed && !this.piloting && !this.marching;
+      return !this.busy && !this.over && !this.closed && !this.piloting && !this.marching && !this.undoing;
+    }
+
+    // Undo history belongs to this page and this human turn. The engine
+    // owns all game state. These snapshots cover the player's UI orders.
+    /** @param {string} label */
+    undoPoint(label) {
+      return {
+        label, count: 0, blocked: "", round: v.state.round, sel: this.sel,
+        routes: new Map(this.routes), handled: new Set(this.handled),
+        tasks: structuredClone(this.tasks), taskStatus: new Map(this.taskStatus),
+        handedBack: new Map(this.handedBack), tasksDone: new Set(this.tasksDone),
+      };
+    }
+
+    clearUndo(reason = "") {
+      this.undoStack.length = 0;
+      this.pendingUndo = null;
+      this.undoReason = reason;
+    }
+
+    /** @param {string[]} reply */
+    trackReply(reply) {
+      const point = this.pendingUndo;
+      if (!point) return this.clearUndo("Automated orders can’t be undone.");
+      // Keep the action open until its last order. Even a later safe attack
+      // belongs to the same click as a move that uncovered an enemy.
+      if (reply.some(line => /^(SEE|PART)\b/.test(line))) point.blocked = "That action revealed new information.";
+      else if (!reply.at(-1)?.startsWith("OK")) point.blocked = "The order was interrupted.";
+      point.count++;
+    }
+
+    /** Compound actions may include a move and attack, or orders for a whole
+     * group. Wait for all of them and the new board before testing sight.
+     * @param {string} label @param {() => any} run */
+    manual(label, run) {
+      if (this.pendingUndo || this.auto || !this.myTurn()) return run();
+      const point = this.pendingUndo = this.undoPoint(label);
+      const sight = v.state.vis;
+      const finish = () => {
+        if (this.pendingUndo !== point) return;
+        this.pendingUndo = null;
+        if (!this.myTurn() || point.round !== v.state.round || v.state.player !== this.human) this.clearUndo();
+        else if (point.blocked) this.clearUndo(point.blocked);
+        else if (!BitbathEngine.sameSight(sight, v.state.vis, this.human)) this.clearUndo("That action revealed new terrain.");
+        else if (point.count || point.routes.size !== this.routes.size ||
+            [...point.routes].some(([id, route]) => route !== this.routes.get(id))) this.undoStack.push(point);
+        if (!this.closed) this.renderUndo();
+      };
+      try {
+        const result = run();
+        if (result?.then) return result.finally(finish);
+        finish();
+        return result;
+      } catch (error) {
+        this.clearUndo();
+        throw error;
+      }
+    }
+
+    renderUndo() {
+      const button = $("undo");
+      button.hidden = this.over;
+      const point = this.undoStack.at(-1);
+      button.disabled = !point || !this.myTurn() || !!this.pendingUndo || !!this.picking || !!this.auto;
+      button.title = point ? "Undo " + point.label + " (Ctrl+Z or ⌘Z)" :
+        this.undoReason || "No actions to undo this turn.";
+      button.setAttribute("aria-description", button.title);
+    }
+
+    /** @param {number} count @returns {boolean | Promise<boolean>} */
+    rewind(count) {
+      V.undoOrders(count);
+      this.stats[this.human - 1].orders -= count;
+      this.recording?.turn(this.turnNumber, this.turn);
+      return true;
+    }
+
+    async undo() {
+      const point = this.undoStack.at(-1);
+      if (!this.myTurn() || this.auto || this.picking || this.pendingUndo || !point ||
+          point.round !== v.state.round || v.state.player !== this.human) return;
+      closeMenu();
+      this.undoing = true;
+      try {
+        if (point.count) {
+          const restored = this.rewind(point.count);
+          if (restored !== true && !(await restored)) return this.clearUndo();
+        }
+        if (this.closed || this.over || this.undoStack.pop() !== point) return;
+        this.sel = point.sel;
+        this.stackClick = null;
+        this.forecastKey = "";
+        this.routes = point.routes;
+        this.handled = point.handled;
+        this.tasks = point.tasks;
+        this.taskStatus = point.taskStatus;
+        this.handedBack = point.handedBack;
+        this.tasksDone = point.tasksDone;
+        this.problem = "";
+        this.plan = null;
+        this.marking = "";
+        this.saveTasks();
+      } catch (error) {
+        this.clearUndo();
+        this.problem = error.message || "Could not undo that action.";
+      } finally {
+        this.undoing = false;
+        if (!this.closed && !this.over) {
+          $("inspector").scrollTop = 0;
+          V.setPos(v.steps);
+          $("canvas").focus({ preventScroll: true });
+        }
+      }
     }
 
     /** The unit picked, if it is still there. */
@@ -741,8 +863,10 @@
       if (!moves) return;
       // A shore order on the ship alone opens the choice without moving anyone.
       if (!m.picked.length) return this.selectGroup(m.ready);
-      if (moves.length !== this.selectedIds().length) this.selectGroup(moves.map(move => move.id));
-      return this.issue(moves);
+      return this.manual("landing", () => {
+        if (moves.length !== this.selectedIds().length) this.selectGroup(moves.map(move => move.id));
+        return this.issue(moves);
+      });
     }
 
     /**
@@ -774,7 +898,15 @@
       closeMenu();
       // What the autopilot suggested was for the turn as it stood.
       this.plan = null;
-      this.handle(line);
+      const labels = { M: "move", A: "attack", B: "build", C: "capture", L: "load", U: "unload" };
+      return this.manual(labels[line[0]] || "order", () => {
+        this.handle(line);
+        return this.playOrder(line);
+      });
+    }
+
+    /** @param {string} line @returns {void | Promise<any>} */
+    playOrder(line) {
       this.show(line, this.send(line));
     }
 
@@ -971,9 +1103,10 @@
         }
         // An enemy it can attack after a move: it goes into range and attacks.
         const chase = this.chase.filter((p) => p.t.q === hex[0] && p.t.r === hex[1]);
-        if (chase.length === 1) return this.advance(unit, chase[0]);
+        const advance = p => this.manual("move and attack", () => this.advance(unit, p));
+        if (chase.length === 1) return advance(chase[0]);
         if (chase.length > 1) {
-          return openMenu(x, y, chase.map((p) => ({ label: "Move and attack the " + this.kit.unitType(p.t).name + " · " + p.t.hp + " hp" + this.cargoNote(p.t), run: () => this.advance(unit, p) })));
+          return openMenu(x, y, chase.map((p) => ({ label: "Move and attack the " + this.kit.unitType(p.t).name + " · " + p.t.hp + " hp" + this.cargoNote(p.t), run: () => advance(p) })));
         }
         const dirs = this.reach.get(this.world.index(hex));
         if (!this.sel?.group && dirs !== undefined) return this.order("M " + unit.id + " " + dirs);
@@ -1008,7 +1141,8 @@
 
     /** @param {number[]} ids */
     cancelRoutes(ids) {
-      if (this.marching) return;
+      if (!this.myTurn() || !ids.some(id => this.routes.has(id))) return;
+      this.undoStack.push(this.undoPoint("route cancellation"));
       for (const id of ids) if (this.routes.delete(id)) this.handled.add(id);
       this.plan = null;
       this.problem = "";
@@ -1036,7 +1170,12 @@
      * @param {{id:number, to?:number[], target?:number}[]} orders
      * @param {number} [skipped]
      */
-    async issue(orders, skipped = 0) {
+    issue(orders, skipped = 0) {
+      return this.manual(orders.length > 1 ? "group order" : "move", () => this.issueOrders(orders, skipped));
+    }
+
+    /** @param {{id:number, to?:number[], target?:number}[]} orders @param {number} skipped */
+    async issueOrders(orders, skipped) {
       if (!this.myTurn() || !orders.length) return false;
       closeMenu();
       this.plan = null;
@@ -1167,6 +1306,11 @@
 
     /** @param {KeyboardEvent} e */
     key(e) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (!e.repeat) this.undo();
+        return;
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const key = e.key.length === 1 ? e.key.toUpperCase() : e.key;
       const city = this.sel?.unit === null && this.kit ? this.kit.view.cityAt(this.sel.hex) : null;
@@ -1431,6 +1575,9 @@
       if (task) {
         const choices = this.taskChoices(id, task);
         if (choices && Object.keys(Pilot.MANIFEST.tasks[task].slots).some(name => choices[name](slots[name]).error)) return false;
+      }
+      if (this.myTurn()) this.undoStack.push(this.undoPoint("task change"));
+      if (task) {
         this.routes.delete(id);
         this.tasks.assignments[id] = { task, slots };
       } else delete this.tasks.assignments[id];
@@ -1495,6 +1642,7 @@
     /** A click on the map while markers are being put: one goes on the hex, or the one there comes off. @param {number[] | null} hex */
     markAt(hex) {
       if (!hex) return this.stopPointing();
+      if (this.myTurn()) this.undoStack.push(this.undoPoint("marker change"));
       const kind = this.marking;
       const markers = this.tasks.markers;
       const at = markers.findIndex((m) => m.kind === kind && m.q === hex[0] && m.r === hex[1]);
@@ -1880,6 +2028,7 @@
      * @returns {Promise<string>} "done" if every order was given, "changed" or "paused" if it stopped for that, "failed" if an order didn't reach the server, "over" if the game ended or was closed
      */
     async pilot(steps, auto) {
+      this.clearUndo("Autopilot orders can’t be undone.");
       const speed = pilotSpeed();
       this.piloting = true;
       this.sel = null;
@@ -3100,12 +3249,14 @@
       $("map-info").textContent = this.mapName + " · " + this.world.width + " × " + this.world.height + " · " + v.replay.header.map;
       let status = this.botName + " is moving…";
       if (this.over && result) status = !result.winner ? "Draw" : (result.winner === this.human ? "You won by " : "You lost by ") + result.reason;
+      else if (this.undoing) status = "Undoing…";
       else if (this.marching) status = "Giving orders…";
       else if (this.piloting) status = this.auto ? "Autopilot playing" : "Giving orders…";
       else if (mine) status = "Your turn";
       $("play-status").textContent = status;
       $("play-round").textContent = this.over ? "" : "Round " + v.state.round + " / " + this.world.c.round_limit;
       this.announce();
+      this.renderUndo();
       $("end-turn").hidden = $("next-unit").hidden = this.over;
       $("save-replay").hidden = $("play-again").hidden = !this.over;
       $("end-turn").disabled = !mine || !!this.picking;
@@ -3893,19 +4044,24 @@
   // The API remains the referee for its games. Apply only the steps the server
   // accepted, so a browser and an API client can alternate on the same board.
   class ServerGame extends Game {
-    async submit(orders, endTurn) {
+    async rewind(count) {
+      return !!await this.submit([], false, "undo", count);
+    }
+    async submit(orders, endTurn, action = "turns", count) {
       // The autopilot's orders come this way too, while it gives them.
       if (this.busy || this.over || this.closed) return;
       this.busy = true;
       this.update();
       try {
-        const response = await fetch("/api/games/" + this.recording.id + "/turns", {
+        const response = await fetch("/api/games/" + this.recording.id + "/" + action, {
           method: "POST", headers: { Authorization: "Bearer " + PlayerAccount.session.token, "Content-Type": "application/json" },
-          body: JSON.stringify({ revision: this.revision, orders, endTurn }),
+          body: JSON.stringify({ revision: this.revision, orders, endTurn, count, manual: !!this.pendingUndo }),
         });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error);
         if (this.closed) return;
+        if (action === "undo") V.undoOrders(count);
+        else for (const r of data.replies) this.trackReply(r.reply);
         for (const {seq, turn} of data.turns) {
           if (seq === v.replay.turns.length + 1) V.append("T " + turn.player, { ...turn, orders: [] });
           const local = v.replay.turns[seq - 1];
@@ -3934,16 +4090,13 @@
         this.update();
       }
     }
-    order(line) {
-      if (!this.myTurn()) return;
-      closeMenu();
-      this.plan = null;
-      this.handle(line);
+    playOrder(line) {
       return this.submit([line], false);
     }
     endTurn() {
       if (!this.myTurn()) return;
       this.plan = null;
+      this.clearUndo();
       return this.submit([], true);
     }
     async give(line) {
@@ -4102,7 +4255,10 @@
       this.polling = true;
       try {
         const data = await this.request("?since="+this.revision);
-        if (!this.closed && !this.sending && data) this.apply(data);
+        if (!this.closed && !this.sending && data) {
+          if (data.game.revision > this.revision) this.clearUndo();
+          this.apply(data);
+        }
         if (!this.closed && !this.sending && !data && this.recovering) {
           this.busy = this.position.player !== this.human; this.problem = ""; this.update();
         }
@@ -4111,13 +4267,16 @@
         if (!this.closed) { this.problem=e.message+" Reconnecting…"; this.recovering=true; this.update(); }
       } finally { this.polling=false; }
     }
-    async submit(orders, endTurn, action="turns", decision) {
+    async submit(orders, endTurn, action="turns", value) {
       // The autopilot's orders come this way too, while it gives them.
       if (this.closed || this.sending || (action === "turns" && (this.busy || this.over))) return;
       this.sending = this.busy = true;
       this.update();
       try {
-        const data = await this.request("/"+action,{revision:this.revision,orders,endTurn,decision});
+        const body = action === "undo" ? {revision:this.revision,count:value} :
+          {revision:this.revision,orders,endTurn,decision:value,manual:!!this.pendingUndo};
+        const data = await this.request("/"+action,body);
+        if (action === "turns") for (const r of data.replies || []) this.trackReply(r.reply);
         this.apply(data);
         return data.replies;
       } catch(e) {
@@ -5120,6 +5279,7 @@
     }
   };
   $("end-turn").onclick = () => current?.requestEnd();
+  $("undo").onclick = () => current?.undo();
   $("next-unit").onclick = () => current && current.nextUnit();
   $("pilot-suggest").onclick = () => current && current.suggest();
   $("pilot-accept").onclick = () => current && current.accept();

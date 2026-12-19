@@ -2577,6 +2577,22 @@
     return reply;
   }
 
+  /** Shorten the current human turn in both the live referee and its replay.
+   * The caller restores the controls before showing the new tip with setPos.
+   * @param {number} count */
+  function undoOrders(count) {
+    const r = v.replay, turn = r.turns.at(-1);
+    if (!fogged() || turn?.player !== v.play.human || count <= 0 || count > turn.orders.length) {
+      throw new Error("That order is no longer in your turn.");
+    }
+    const step = v.steps - count;
+    v.engine.undoTo(step);
+    turn.orders.length -= count;
+    r.script.length = r.stepTurn.length = v.info.results.length = v.steps = step;
+    v.ends[v.ends.length - 1] = step;
+    v.listTurn = -1;
+  }
+
   /** Ends the game being played: from here on it is a replay like any other. @param {any} result the replay's result record */
   function finishLive(result) {
     v.replay.result = result;
@@ -2890,7 +2906,7 @@
   // For play.js, tests and embedding: window.bitbathViewer.open(text).
   /** @type {any} */ (window).bitbathViewer = {
     refreshHover: updateHover, redrawAll,
-    open: openText, syncMode, syncGameMenu, state: v, setPos, $, el, engine, openLive, append, finishLive, animateTo, draw, drawPreview, updateSide, STEP_MS,
+    open: openText, syncMode, syncGameMenu, state: v, setPos, $, el, engine, openLive, append, undoOrders, finishLive, animateTo, draw, drawPreview, updateSide, STEP_MS,
     center, hexPath, healthRect, polyline, arrow, centers, playerColor, cssVar, visibleTo, shown, capitalize,
   };
 })();

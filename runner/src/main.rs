@@ -22,7 +22,7 @@ Usage:
       --set <key>=<value>              one rule override; repeatable
       --replay <file>                  where to write the replay (default: in runs/)
       --human <1|2>                    untimed local seat instead of that bot, JSON boards
-                                       on stdout and one order, END or RESIGN per stdin line
+                                       on stdout and one order, UNDO <count>, END or RESIGN per stdin line
       --memory-mb <n>                  memory cap per bot, 0 for none (default: 2048)
       --time1 <secs>, --time2 <secs>   seconds that player gets for every turn, with no
                                        bank, in place of the rules' clock: for a player

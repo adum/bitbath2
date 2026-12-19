@@ -32,6 +32,7 @@ class Match:
         self.bank = game.record["bank"]
         self.changed = threading.Condition()
         self.revision = 0
+        self.undoable = 0
         self.pending = False
         self.report = None
         self.header = self.frame = self.result = self.replay = self.error = None
@@ -62,7 +63,7 @@ class Match:
             self.revision += 1
             self.changed.notify_all()
 
-    def state(self, since=None, order=None, revision=None):
+    def state(self, since=None, order=None, revision=None, manual=False, undo=0):
         with self.changed:
             if self.error:
                 return 503, {"error": self.error}
@@ -72,6 +73,9 @@ class Match:
                 if (self.result or self.pending or revision != self.revision
                         or self.frame["board"]["player"] != self.seat):
                     return 409, {"error": "The position has changed. Refreshing the board."}
+                if undo > self.undoable:
+                    return 409, {"error": "That action cannot be undone."}
+                before = self.frame["board"]["vis"]
                 self.pending = True
                 try:
                     self.pipe.write(order + "\n")
@@ -83,6 +87,15 @@ class Match:
                     self.pending = False
                 if self.error:
                     return 503, {"error": self.error}
+                if undo:
+                    if self.frame["reply"] != ["OK undone"]:
+                        return 409, {"error": "That action cannot be undone."}
+                    self.undoable -= undo
+                elif (manual and self.frame["board"]["vis"] == before and len(self.frame["reply"]) == 1
+                      and self.frame["reply"][0].startswith("OK")):
+                    self.undoable += 1
+                else:
+                    self.undoable = 0
             elif since == str(self.revision):
                 return 204, None
             game = dict(id=self.id, seat=self.seat, opponent=self.opponent, revision=self.revision,
@@ -152,7 +165,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self.respond(403)
         match = self.server.match
         base = "/api/matches/" + match.id
-        if self.path not in (base + "/turns", base + "/resign"):
+        if self.path not in (base + "/turns", base + "/undo", base + "/resign"):
             return self.respond(404)
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -161,7 +174,13 @@ class Handler(SimpleHTTPRequestHandler):
             body = json.loads(self.rfile.read(size))
             if not isinstance(body, dict) or type(body.get("revision")) is not int:
                 raise ValueError
-            if self.path == base + "/resign":
+            undo = 0
+            if self.path == base + "/undo":
+                undo = body.get("count")
+                if type(undo) is not int or undo < 1:
+                    raise ValueError
+                order = f"UNDO {undo}"
+            elif self.path == base + "/resign":
                 order = "RESIGN"
             elif body.get("endTurn") is True and body.get("orders") == []:
                 order = "END"
@@ -174,7 +193,7 @@ class Handler(SimpleHTTPRequestHandler):
                 raise ValueError
         except (ValueError, RecursionError):
             return self.respond(400, {"error": "Send one order or end the turn."})
-        self.respond(*match.state(order=order, revision=body["revision"]))
+        self.respond(*match.state(order=order, revision=body["revision"], manual=body.get("manual") is True, undo=undo))
 
 
 def run(server, setup, game):

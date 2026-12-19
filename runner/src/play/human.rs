@@ -106,6 +106,10 @@ pub(super) fn turn(
         ..TurnRecord::default()
     };
     let mut reply = Vec::new();
+    // Only this untimed human seat accepts UNDO. Keep one baseline for
+    // the current turn, advanced whenever an order reveals information.
+    let mut baseline = game.clone();
+    let mut first = 0;
     while game.outcome.is_none() {
         show(game, game.player, time, bank, &reply)?;
         let mut line = String::new();
@@ -117,6 +121,21 @@ pub(super) fn turn(
             "END" => break,
             "RESIGN" => return Ok((rec, Some("resignation"))),
             _ => {}
+        }
+        if let Some(count) = order.strip_prefix("UNDO ") {
+            let n = count.parse::<usize>().unwrap_or(0);
+            if n == 0 || n > rec.orders.len() - first {
+                reply = vec!["ERR undo cannot undo that action".into()];
+            } else {
+                rec.orders.truncate(rec.orders.len() - n);
+                stats.orders -= n as u64;
+                *game = baseline.clone();
+                for kept in &rec.orders[first..] {
+                    game.apply(kept);
+                }
+                reply = vec!["OK undone".into()];
+            }
+            continue;
         }
         if rec.orders.len() >= game.rules.c.max_orders_per_turn as usize
             || order.len() > game.rules.c.max_line_bytes as usize
@@ -132,6 +151,10 @@ pub(super) fn turn(
         }
         rec.orders.push(order.to_owned());
         stats.orders += 1;
+        if reply.len() != 1 || !reply[0].starts_with("OK") || game.visible_hexes() != baseline.visible_hexes() {
+            first = rec.orders.len();
+            baseline = game.clone();
+        }
     }
     Ok((rec, None))
 }
