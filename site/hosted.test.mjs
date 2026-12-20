@@ -139,12 +139,15 @@ test("games against bots the arena's PC hosts", async () => {
   for (let round = 1; round <= 3; round++) {
     const now = (await call("matches/" + id, ana.token)).data;
     assert.equal(now.game.yourTurn, true);
+    assert.deepEqual(now.report.after, now.board.units.filter(u => u[1] === 2));
+    assert.deepEqual(now.report.sight[1], now.board.units.filter(u => u[1] === 1 && !u[12]).map(u => u.slice(0, 5)));
     assert.equal((await runner("/games")).data.games[0].botTurn, false);
     // It's the person's turn, so the PC can't move.
     assert.equal((await runner("/games/" + id + "/turns", { revision: now.game.revision, orders: [] })).status, 409);
     const ended = await call("matches/" + id + "/turns", ana.token, { revision: now.game.revision, orders: [] });
     assert.equal(ended.status, 200);
     assert.equal(ended.data.game.yourTurn, false);
+    assert.deepEqual(ended.data.report, now.report);
     await botMoves();
   }
   // The bot's turns keep its clock.

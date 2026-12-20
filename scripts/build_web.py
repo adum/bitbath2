@@ -48,7 +48,7 @@ def main():
                      "standings.js", "islets-standings.js", "islets-hand-standings.js", "islets-agent-standings.js",
                      "ranked-maps.js", "home.js", "bitbath_wasm.js", "engine.js", "kit.js", "bot-index.js", "bots.js", "autopilot.js",
                      "reference-bots.zip", "reference-worker.js", "reference-opponent.js", "astra.js", "astra.wasm",
-                     "pieces.js", "sounds.js", "end-effects.js", "viewer.js", "routes.js", "play.js",
+                     "pieces.js", "sounds.js", "end-effects.js", "viewer.js", "routes.js", "turn-report.js", "turn-recap.js", "play.js",
                      "account.js", "account.css", "player.html", "player.css", "player.js", "settings.html", "settings.js",
                      "admin.html", "admin.css", "admin.js",
                      "mybots.html", "mybots.css", "mybots.js", "bitbath_upload.py", "agents.md",

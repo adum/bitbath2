@@ -3,7 +3,7 @@
 // (bots.js). The game runs in the viewer's engine and is shown by the viewer
 // (viewer.js) as a replay that grows, through the human's fog of war. This
 // file runs the turns, and turns clicks and keys into the human's orders.
-/* global BitbathEngine, BitbathKit, BitbathBots, BitbathPieces, BitbathSounds, GameRecording, PlayerAccount, ISLETS_STANDINGS, RankedMaps */
+/* global BitbathEngine, BitbathKit, BitbathBots, BitbathPieces, BitbathSounds, BitbathTurnReport, BitbathRecap, GameRecording, PlayerAccount, ISLETS_STANDINGS, RankedMaps */
 "use strict";
 
 (function () {
@@ -310,9 +310,7 @@
       /** Set when a replay or another game takes this one's place. */ this.closed = false;
       /** Not taking orders: the opponent is moving. */ this.busy = true;
       /** What the human saw of the opponent's last turn, as the viewer's marks. @type {any[]} */ this.seen = [];
-      /** What that turn did to the human, in words. @type {string[]} */ this.log = [];
-      /** The same in numbers, as [label, count, whether it is the human's loss]. @type {[string, number, boolean][]} */ this.tally = [];
-      /** The hit points of the human's units as the opponent's turn began, by id. @type {Map<number, number>} */ this.hps = new Map();
+      this.recap = new BitbathRecap(this);
       /** @type {any} */ this.world = null;
       /** One entry per human action, even when it sends several orders.
        * @type {ReturnType<Game["undoPoint"]>[]} */ this.undoStack = [];
@@ -352,8 +350,6 @@
       /** The turn being played: its record in the replay. @type {any} */ this.turn = null;
       this.turnStart = 0;
       this.stats = [newStats(), newStats()];
-      /** The types of the human's units, to name the ones the opponent destroys. @type {Map<number, string>} */ this.types = new Map();
-      /** The transports the human's units were aboard as the opponent's turn began, by id. @type {Map<number, number>} */ this.carriers = new Map();
       // The autopilot (autopilot.js).
       /** The orders it suggests for this turn, or still has to give: see Pilot.plan. Null with none on show. @type {any[] | null} */ this.plan = null;
       /** Whether it is playing: "turn" for the rest of this turn, "run" for every turn until it is paused, "" if not. */ this.auto = "";
@@ -437,13 +433,7 @@
       this.busy = true;
       this.sel = null;
       this.problem = "";
-      this.hps.clear();
-      this.carriers.clear();
-      for (const u of this.kit ? this.kit.view.myUnits() : []) {
-        this.types.set(u.id, u.type);
-        this.hps.set(u.id, u.hp);
-        if (u.carrier) this.carriers.set(u.id, u.carrier);
-      }
+      this.recap.stop();
       const lines = resuming ? v.engine.turnMessage(this.turn.time_ms, this.turn.bank_ms) : this.begin(3 - this.human, this.bot.clock);
       const turn = this.turn;
       // Clear any hover preview before waiting for the bot's moves.
@@ -500,19 +490,12 @@
 
     humanTurn() {
       const lines = this.begin(this.human);
-      const view = Kit.View.fromTurn(this.world, this.human, lines);
-      const logs = view.logs;
-      this.log = this.describe(logs).concat(this.hunger(view, logs));
-      this.tally = this.count(logs);
+      this.readLocalReport(lines);
       this.busy = false;
-      // What the opponent did to the human's units, then the turn coming back.
-      const struck = logs.some((t) => t[0] === "HIT");
+      const struck = this.recap.events.some(e => e.kind === "hit");
       if (struck) BitbathSounds.play("hit");
       BitbathSounds.play("turn", struck ? 0.3 : 0);
-      // As a step of playback, so the damage numbers of the opponent's
-      // attacks go on floating into the human's turn, and the units that
-      // starved as it began are seen to go.
-      V.animateTo(v.steps, V.STEP_MS);
+      V.setPos(v.steps);
       this.freshTurn();
     }
 
@@ -528,70 +511,18 @@
       this.tasksDone.clear();
       // Next unit and the tasks' words start afresh too.
       this.update();
+      if (this.auto !== "run") this.recap.start("quick");
       if (this.auto === "run") sleep(pilotSpeed().rest).then(() => this.auto === "run" && this.autoTurn());
       else if (taskTiming === "start" && this.hasTasks()) sleep(pilotSpeed().rest).then(() => !this.auto && this.runTasks());
     }
 
-    /** Puts the opponent's last turn into words, from the turn message's LOG lines. @param {string[][]} logs */
-    describe(logs) {
-      const name = (/** @type {string} */ code) => (this.world.unitTypes[code] ? this.world.unitTypes[code].name : "unit");
-      return logs.map((t) => {
-        if (t[0] === "HIT") {
-          const mine = name(this.types.get(Number(t[5])) || "");
-          const where = " at (" + t[3] + "," + t[4] + ")";
-          if (t[6] === "0") return V.capitalize(name(t[2])) + where + " destroyed your " + mine + ".";
-          const hit = V.capitalize(name(t[2])) + where + " hit your " + mine + ", now " + t[6] + " hp";
-          return hit + (t[7] === "0" ? ", and died doing it." : ".");
-        }
-        if (t[0] === "CITY") return t[2] === String(this.human) ? "You lost city " + t[1] + "." : this.botName + " took city " + t[1] + ".";
-        if (t[0] === "SITE") return t[2] === String(this.human) ? "You lost site " + t[1] + "." : this.botName + " took site " + t[1] + ".";
-        return t.join(" ");
-      });
-    }
-
-    /**
-     * What the turn's log doesn't say, with supply on: the human's units
-     * that went down with a transport, the ones that starved to death as
-     * this turn began, and the ones now out of rations.
-     * @param {any} view the human's view as the turn begins @param {string[][]} logs @returns {string[]}
-     */
-    hunger(view, logs) {
-      if (!this.world.supply) return [];
-      const name = (/** @type {string} */ code) => (this.world.unitTypes[code] ? this.world.unitTypes[code].name : "unit");
-      const killed = new Set(logs.filter((t) => t[0] === "HIT" && t[6] === "0").map((t) => Number(t[5])));
-      const out = [];
-      for (const id of this.hps.keys()) {
-        if (view.units.has(id) || killed.has(id)) continue;
-        const sunk = killed.has(this.carriers.get(id) || 0);
-        out.push("Your " + name(this.types.get(id) || "") + (sunk ? " went down with its transport." : " starved to death."));
-      }
-      // A unit with no rations left that lost hit points to nobody starved.
-      const hit = new Set(logs.filter((t) => t[0] === "HIT").map((t) => Number(t[5])));
-      for (const u of view.myUnits()) {
-        if (u.rations) continue;
-        const lost = hit.has(u.id) ? 0 : (this.hps.get(u.id) || 0) - u.hp;
-        out.push("Your " + name(u.type) + " at (" + u.q + "," + u.r + ") " + (lost > 0 ? "is starving: it lost " + lost + " hp." : "is out of rations."));
-      }
-      return out;
-    }
-
-    /** Adds the opponent's last turn up, from the same LOG lines. @param {string[][]} logs @returns {[string, number, boolean][]} */
-    count(logs) {
-      let [hits, damage, lost, killed, cities] = [0, 0, 0, 0, 0];
-      for (const t of logs) {
-        if (t[0] === "HIT") {
-          const [id, hp] = [Number(t[5]), Number(t[6])];
-          const before = this.hps.get(id);
-          hits++;
-          if (before !== undefined) damage += Math.max(0, before - hp);
-          this.hps.set(id, hp);
-          if (!hp) lost++;
-          if (t[7] === "0") killed++;
-        } else if (t[0] === "CITY" && t[2] === String(this.human)) cities++;
-      }
-      return [[hits === 1 ? "attack" : "attacks", hits, true], ["damage", damage, true],
-        [lost === 1 ? "unit lost" : "units lost", lost, true], [cities === 1 ? "city lost" : "cities lost", cities, true],
-        [killed === 1 ? "enemy lost" : "enemies lost", killed, false]];
+    // Compare the two turn boundaries from this seat. Only the human's own
+    // LOG lines may supply attacks, even when the whole replay is available.
+    readLocalReport(lines = v.engine.turnMessage()) {
+      const starts = v.replay.turnStart;
+      if (starts.length < 2 || v.replay.turns.at(-1).player !== this.human) return;
+      const observe = step => BitbathTurnReport.snapshot(this.world, this.human, v.engine.seek(step));
+      this.recap.set(BitbathTurnReport.report(observe(starts.at(-2)), observe(starts.at(-1) + 1), lines));
     }
 
     endTurn() {
@@ -2426,6 +2357,7 @@
     /** Another game or a replay is taking this one's place. */
     close() {
       this.closed = true;
+      this.recap.stop();
       this.auto = "";
       BitbathEndFx.stop(true);
       if (this.bot.stop) this.bot.stop();
@@ -3227,6 +3159,7 @@
       /** @type {HTMLElement} */ (banner.querySelector("b")).textContent = mine ? "Your turn" : this.botName + "'s turn";
       /** @type {HTMLElement} */ (banner.querySelector("span")).textContent = "Round " + (last.round || v.state.round) + " of " + this.world.c.round_limit;
       banner.className = "show p" + last.player + (mine ? " mine" : "");
+      if (mine && this.recap.events.length) banner.classList.add("recapping");
       clearTimeout(bannerTimer);
       bannerTimer = setTimeout(() => banner.classList.remove("show"), mine ? 1400 : 1000);
       if (mine) {
@@ -3292,7 +3225,7 @@
       $("pilot-pause").hidden = !this.auto;
       $("pilot-settings").disabled = !!this.picking || this.marching;
       this.renderTasks();
-      this.renderHistory();
+      this.recap.render();
       this.renderSelection(mine);
     }
 
@@ -3321,32 +3254,6 @@
         };
         list.append(row);
       });
-    }
-
-    /** Never infer opponent orders from the replay. Use this seat's damage report. */
-    renderHistory() {
-      const tally = $("play-tally");
-      tally.replaceChildren();
-      const totals = [];
-      for (const [label, n, bad] of this.tally) {
-        if (!n) continue;
-        const cell = el("span", "", bad ? "bad" : "good");
-        cell.append(el("b", String(n)), " " + label);
-        tally.append(cell);
-        totals.push(cell.textContent);
-      }
-      const log = $("play-log");
-      log.replaceChildren();
-      for (const line of this.log) log.append(el("div", line));
-      const first = this.human === 1 && v.state.round === 1;
-      const quiet = first ? "Yet to move" : this.tally.length ? "No damage or losses" : "No report yet";
-      const summary = totals.join(" · ") || (this.log.length ? this.log.length + (this.log.length === 1 ? " event" : " events") : quiet);
-      $("quiet-turn").textContent = this.log.length || totals.length ? "" : quiet;
-      $("last-heading").textContent = this.botName + "’s last turn";
-      $("last-player").textContent = this.botName;
-      $("last-result").textContent = summary;
-      $("play-last").title = summary;
-      $("play-last").classList.toggle("has-events", !!(this.log.length || totals.length));
     }
 
     /** @param {boolean} mine */
@@ -4072,6 +3979,7 @@
           if (change) $("rating-result").textContent = data.game.map + " Elo " + change.before + " → " + change.after;
         } else {
           this.busy = false;
+          if (endTurn) this.readLocalReport();
           V.setPos(v.steps);
           // The reply to the end of a turn brings the opponent's turn with it.
           if (endTurn) this.freshTurn();
@@ -4156,19 +4064,6 @@
   // A human match receives only this seat's visible position. Its full replay
   // becomes available when the game ends.
   class HumanGame extends ServerGame {
-    readReport(report) {
-      if (!report) return;
-      this.hps.clear();
-      this.carriers.clear();
-      for (const u of report.before) {
-        this.types.set(u[0], u[2]);
-        this.hps.set(u[0], u[5]);
-        if (u[12]) this.carriers.set(u[0], u[12]);
-      }
-      const view = Kit.View.fromState(this.world, {...this.position, units:report.after}, this.human);
-      this.log = this.describe(report.logs).concat(this.hunger(view, report.logs));
-      this.tally = this.count(report.logs);
-    }
     setClock(game) {
       if (!game.clock) return;
       this.agentClock = game.clock;
@@ -4218,7 +4113,7 @@
       this.position = data.board;
       this.busy = !data.game.yourTurn;
       this.setClock(data.game);
-      if (back) this.readReport(data.report);
+      if (back) this.recap.set(data.report);
       this.problem = (data.replies || []).map(r=>r.reply.at(-1)).filter(s=>/^ERR|^PART/.test(s)).join(" ");
       V.setPos(0);
       if (back) {
@@ -4325,7 +4220,7 @@
     game.position = data.board; game.revision=data.game.revision; game.busy=!data.game.yourTurn;
     game.drawOffer=data.game.drawOffer;
     game.setClock(data.game);
-    game.readReport(data.report);
+    game.recap.set(data.report);
     if (!await V.openLive(data.header,game)) throw new Error($("error").textContent);
     current=game;
     game.onFocus=()=>game.refresh();
@@ -4397,6 +4292,7 @@
       game.turnNumber = saved.lastSeq;
       game.turn = v.replay.turns.at(-1);
       const last = game.turn;
+      if (last?.player === seat && !last.ended) game.readLocalReport();
       game.turnStart = performance.now() - (last?.used_ms || 0);
       if (server) {
         game.revision = saved.revision;

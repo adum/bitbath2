@@ -1,0 +1,146 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Bitbath opponent turn recap</title>
+<p id="result">Testing the opponent turn recap…</p>
+<iframe src="../web/play.html?map=micro" title="Test game" width="1120" height="740"></iframe>
+<script>
+"use strict";
+
+async function test() {
+  function check(ok, message) {
+    if (!ok) throw new Error(message);
+  }
+  check(location.protocol === "http:" && (await fetch("/api/account/me")).status === 404,
+    "Run this test on the local server without an account service.");
+  const frame = document.querySelector("iframe"), page = frame.contentWindow, doc = page.document;
+  // A background tab can receive the next turn before the player returns.
+  let hidden = true;
+  Object.defineProperty(doc, "hidden", {configurable:true, get:() => hidden});
+  const viewer = page.bitbathViewer, v = viewer.state, $ = id => doc.getElementById(id);
+  const layer = $("recap-layer"), replay = $("replay-last"), dialog = $("last-dialog");
+  const paint = () => new Promise(resolve => page.requestAnimationFrame(resolve));
+  $("new-game-close").click();
+  const game = await page.bitbathPlay.start({map:"micro", bot:"greedy", human:1, seed:42, rated:false});
+  const recap = game.recap;
+  check(replay.hidden && !recap.mode, "The first player has no previous turn to replay");
+
+  // Bring two infantry together, then give the other side the first hit.
+  for (const order of ["M 1 34", "M 4 1", "M 1 3", "M 4 2", "M 1 3", "M 4 2"]) {
+    game.send(order);
+    check(!game.turn.rejected, "Could not prepare combat");
+    game.end();
+    game.begin(3 - game.turn.player);
+    viewer.setPos(v.steps);
+  }
+  const defender = game.kit.view.units.get(1);
+  game.end();
+  game.busy = true;
+  game.begin(2);
+  game.send("A 4 1");
+  check(!game.turn.rejected, "Could not attack");
+  game.end();
+  const pan = v.pan.slice();
+  game.humanTurn();
+  check(recap.mode === "quick" && !dialog.open && !replay.hidden, "A hit should play automatically without a dialog");
+  const hit = recap.events.find(e => e.kind === "hit");
+  check(hit && hit.at.join() === defender.hex.join() && hit.result.includes("−"), "Wrong attack hex or HP change");
+  check(game.myTurn() && !$("end-turn").disabled && page.getComputedStyle(layer).pointerEvents === "none",
+    "The automatic recap should not block the new turn");
+  check(recap.started == null && layer.hidden, "Recap started before the player returned");
+  hidden = false;
+  doc.dispatchEvent(new page.Event("visibilitychange"));
+  await paint();
+  check(!layer.hidden && layer.getContext("2d").getImageData(0,0,layer.width,layer.height).data.some(x=>x),
+    "No marks were drawn on the map");
+  check(v.pan.join() === pan.join(), "Automatic recap moved the camera");
+  doc.body.dispatchEvent(new page.KeyboardEvent("keydown", {key:"n", bubbles:true, cancelable:true}));
+  check(layer.hidden && !recap.mode && game.selectedIds().length === 1, "The first keystroke must still select a unit");
+  const saved = JSON.stringify([v.state, game.turn, game.selectedIds(), v.pos, v.steps]);
+  v.pan[0] += v.geo.w;
+  viewer.redrawAll();
+  const offscreen = v.pan.slice();
+  recap.start("quick");
+  check(offscreen.join() === v.pan.join() &&
+    layer.getContext("2d").getImageData(layer.width - 24,0,24,layer.height).data.some(x=>x),
+    "An offscreen attack should point to the right without moving the map");
+  recap.stop();
+  $("play-last").click();
+  const row = $("play-log").querySelector("button.hit");
+  check(dialog.open && row && row.textContent.includes("HP") && row.textContent.includes("→"), "Missing hit in the report");
+  check(dialog.getBoundingClientRect().left >= $("canvas").getBoundingClientRect().right - 2, "Report covers the map");
+  row.dispatchEvent(new page.PointerEvent("pointerenter", {pointerType:"mouse"}));
+  check(recap.mode === "preview" && !layer.hidden && dialog.open && v.pan.join() === offscreen.join(),
+    "Hover should preview a hit while reading the report without moving the map");
+  row.dispatchEvent(new page.PointerEvent("pointerleave"));
+  check(layer.hidden, "Hover marks should clear");
+  row.focus();
+  check(recap.mode === "preview", "Keyboard focus should preview an event too");
+  row.click();
+  check(!dialog.open && recap.mode === "single" && Math.abs(viewer.center(...hit.at)[0] - v.geo.w/2) < 1,
+    "Selecting an offscreen hit should recenter on the hex and close the report");
+  v.pan = pan;
+  viewer.redrawAll();
+  replay.click();
+  check(recap.mode === "replay" && replay.textContent.includes("Stop"), "Replay should play the events in order");
+  replay.click();
+  check(!recap.mode && layer.hidden && replay.textContent.includes("Replay"), "Stop did not dismiss the replay");
+  $("play-last").click();
+  $("replay-report").click();
+  check(!dialog.open && recap.mode === "replay", "Replay from the report did not start");
+  $("canvas").dispatchEvent(new page.WheelEvent("wheel", {bubbles:true, cancelable:true, deltaY:0}));
+  check(!recap.mode && saved === JSON.stringify([v.state, game.turn, game.selectedIds(), v.pos, v.steps]),
+    "Reviewing a turn changed the game or selection");
+  // Two hits, a casualty, a capture and more contacts than the quick pass can show.
+  const sight = Array.from({length:14}, (_,i) => [i+10,2,"I",i%9,Math.floor(i/9)]);
+  const data = {before:[[1,1,"I",3,2,100]], after:[],
+    logs:[["HIT","4","I","2","3","1","50","80"],["HIT","5","I","3","3","1","0","100"],["CITY","0","1","2"]],
+    sight:[[],sight]};
+  recap.set(data);
+  game.update();
+  recap.start("quick");
+  check(recap.items.length === 10 && recap.items[0].lost && recap.items[1].kind === "capture",
+    "The automatic recap must prioritize the casualty and city over sightings");
+  recap.started -= 1150;
+  await paint();
+  check(recap.mode === "quick", "A busy turn should last longer than a single event");
+  recap.started -= 1450;
+  await paint();
+  check(!recap.mode && layer.hidden, "Automatic recap exceeded its time budget");
+  replay.click();
+  recap.started -= 1350;
+  await paint();
+  check(recap.index === 1 && recap.items.length === sight.length + 3, "Manual replay skipped a report row");
+  replay.click();
+  frame.width = 390;
+  await paint();
+  await paint();
+  $("play-last").click();
+  check($("play-log").childElementCount === recap.items.length, "The dialog omitted some events");
+  check(dialog.getBoundingClientRect().top >= $("canvas").getBoundingClientRect().bottom - 2 &&
+    dialog.scrollHeight > dialog.clientHeight && dialog.scrollWidth <= dialog.clientWidth,
+    "Long reports on phones should scroll below the map");
+  $("play-log").lastElementChild.click();
+  check(!dialog.open && recap.mode === "single", "A tap should return to a marked hex");
+  frame.width = 1120;
+  await paint();
+  recap.set({before:[], after:[], logs:[], sight:[[],[]]});
+  game.update();
+  recap.start("quick");
+  check(!recap.mode && replay.hidden && !$("play-log").childElementCount, "Quiet turn reused a stale recap");
+  game.readLocalReport();
+  game.update();
+  check(!replay.hidden && recap.events.some(e=>e.kind === "hit"), "Resuming a game lost its last report");
+  delete doc.hidden;
+}
+
+window.addEventListener("load", async () => {
+  const result = document.getElementById("result");
+  try {
+    await test();
+    result.textContent = "PASS — Nonblocking recap, combat, review, replay, timing and quiet turns";
+  } catch (error) {
+    result.textContent = "FAIL — " + error.message;
+    throw error;
+  }
+});
+</script>

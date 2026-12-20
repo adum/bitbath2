@@ -1,6 +1,5 @@
 import { Match, maps } from "./game-runtime.mjs";
 import { resultBatch } from "./ratings.mjs";
-import Kit from "../web/kit.js";
 import ranked from "../web/ranked-maps.js";
 
 const json = (body, status = 200) => Response.json(body, {status, headers: {"Cache-Control": "no-store"}});
@@ -19,9 +18,9 @@ export const participants = `(SELECT id, account_id, player_name, opponent, map_
 const challengeRows = `SELECT c.*, a.name AS senderName, b.name AS recipientName FROM challenges c
   JOIN accounts a ON a.id=c.sender JOIN accounts b ON b.id=c.recipient`;
 
-function visibleBoard(match, setup, seat) {
+function visibleBoard(match, seat) {
   const board = match.engine.seek(match.steps);
-  const world = new Kit.World(setup);
+  const world = match.world;
   board.vis = Array.from(board.vis, v => String(Number(v) & seat)).join("");
   const sees = (q,r) => !!Number(board.vis[world.index([q,r])]);
   board.units = board.units.filter(u => u[1] === seat || sees(u[3],u[4]));
@@ -87,11 +86,12 @@ export async function humanGame(env, user, id, params, body, action = "turns", b
     if (state.undo && seat !== row.active_seat) {
       const committed = new Match(env.runtime);
       committed.restore(header, {checkpoint: state.undo.checkpoint});
-      return visibleBoard(committed,header.setup,seat);
+      return visibleBoard(committed,seat);
     }
-    return visibleBoard(match,header.setup,seat);
+    return visibleBoard(match,seat);
   };
-  if (body === undefined) return json({game:describe(), header, board:board()});
+  const report = () => match.state.reports?.[seat] ?? null;
+  if (body === undefined) return json({game:describe(), header, board:board(), report:report()});
   if (!body || body.revision !== row.api_revision) return error("The game has changed. Refresh the board.",409);
   let replies = [];
   if (action === "draw" && hosted) return error("A hosted bot can't offer or take a draw.",409);
@@ -119,7 +119,7 @@ export async function humanGame(env, user, id, params, body, action = "turns", b
     replies = match.play(orders,endTurn,browser && body.manual === true);
   }
   if (!await saveMatch(db,row,header,match)) return error("The game has changed. Refresh the board.",409);
-  return json({game:describe(),replies,board:row.outcome ? null : board()});
+  return json({game:describe(),replies,board:row.outcome ? null : board(),report:report()});
 }
 
 async function accept(env, user, id) {

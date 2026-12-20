@@ -44,9 +44,13 @@ class Match:
                 self.header["players"] = [dict(name=name, command="") for name in self.names]
                 self.header["rated"] = False
             if "logs" in frame and self.frame:
-                before = [u for u in self.frame["board"]["units"] if u[1] == self.seat]
-                after = [u for u in frame["board"]["units"] if u[1] == self.seat]
-                self.report = dict(before=before, after=after, logs=[line.split()[1:] for line in frame["logs"]])
+                # Both frames already have this seat's fog of war applied by the referee.
+                old, new = self.frame["board"]["units"], frame["board"]["units"]
+                self.report = dict(before=[u for u in old if u[1] == self.seat],
+                                   after=[u for u in new if u[1] == self.seat],
+                                   sight=[[u[:5] for u in units if u[1] != self.seat and not (len(u) > 12 and u[12])]
+                                          for units in (old, new)],
+                                   logs=[line.split()[1:] for line in frame["logs"]])
             self.frame = frame
             self.started = time.monotonic()
             self.revision += 1

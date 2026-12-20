@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import worker from "./worker.mjs";
+import { Match } from "./game-runtime.mjs";
 import { againstBot, againstHuman, estimate, prior } from "./rating-model.mjs";
 import Engine from "../web/engine.js";
 import bots from "../web/bots.js";
@@ -59,6 +60,7 @@ test("human invitations, private turns and two-sided map ratings", async () => {
     const start=await (await req(path,alice.token)).json();
     const [first,second]=start.game.seat===1?[alice,bob]:[bob,alice];
     const initial=await (await req(path,first.token)).json();
+    assert.equal(initial.report,null);
     if (rated) assert.deepEqual(await leaderboard("micro"),[]);
     assert.ok(initial.board.units.every(u=>u[1]===1 || +initial.board.vis[new Kit.World(initial.header.setup).index([u[3],u[4]])]===1));
     assert.ok(!JSON.stringify(initial).includes("checkpoint"));
@@ -87,8 +89,18 @@ test("human invitations, private turns and two-sided map ratings", async () => {
     assert.deepEqual(races.map(r=>r.status).sort(),[200,409]);
     const handoff=await (await req(path,second.token)).json();
     assert.equal(handoff.game.yourTurn,true);assert.equal(handoff.board.player,2);
+    const visible = (board,seat) => board.units.filter(u=>u[1]!==seat && !u[12]).map(u=>u.slice(0,5));
+    assert.deepEqual(handoff.report.after,handoff.board.units.filter(u=>u[1]===2));
+    assert.ok(handoff.report.before.length && handoff.report.before.every(u=>u[1]===2));
+    assert.deepEqual(handoff.report.sight[1],visible(handoff.board,2));
+    assert.deepEqual(handoff.report.logs,[]);
+    assert.equal((await (await req(path,first.token)).json()).report,null);
     assert.equal((await turn(second,2)).status,200);
-    assert.equal((await (await req(path,first.token)).json()).game.round,2);
+    const back=await (await req(path,first.token)).json();
+    assert.equal(back.game.round,2);
+    assert.deepEqual(back.report.before,build.board.units.filter(u=>u[1]===1));
+    assert.deepEqual(back.report.sight[1],visible(back.board,1));
+    assert.deepEqual((await (await req(path,second.token)).json()).report,handoff.report);
     const after=await (await req(path+"/resign",second.token,{revision:3})).json();
     assert.equal(after.game.outcome,"loss");
     const rows=await leaderboard("micro");
@@ -143,6 +155,39 @@ test("human invitations, private turns and two-sided map ratings", async () => {
   }
 });
 
+
+test("a private report contains only committed hits, even across restores and undo", () => {
+  const module = new WebAssembly.Module(readFileSync(new URL("../dist/server/engine.wasm", import.meta.url)));
+  const configs = {micro: readFileSync(new URL("../configs/micro.toml", import.meta.url), "utf8")};
+  const runtime = {engine: () => new Engine(new WebAssembly.Instance(module).exports), configs, bots};
+  let match = new Match(runtime);
+  const header = match.start("micro", null, 42, "Alpha", "Bravo");
+  const restore = state => {
+    match = new Match(runtime);
+    match.restore(header, JSON.parse(state));
+  };
+  for (const move of ["M 1 34", "M 4 1", "M 1 3", "M 4 2", "M 1 3", "M 4 2"]) {
+    match.play([move], true);
+    restore(match.snapshot());
+  }
+  match.play([], true);
+  const ready = JSON.parse(match.snapshot());
+  delete ready.waiting; // A saved game from before the recap was added.
+  restore(JSON.stringify(ready));
+  match.play(["A 4 1"], false, true);
+  assert.deepEqual(match.state.reports[1], ready.reports[1]);
+  const pending = match.snapshot();
+  restore(pending);
+  assert.ok(match.undo(1));
+  match.play([], true);
+  assert.deepEqual(match.state.reports[1].logs, []);
+  restore(pending);
+  match.play([], true);
+  const report = match.state.reports[1];
+  assert.deepEqual(report.logs, [["HIT","4","I","2","3","1","67","78"]]);
+  assert.equal(report.before.find(u=>u[0]===1)[5], 100);
+  assert.equal(report.after.find(u=>u[0]===1)[5], 67);
+});
 
 test("only the active browser seat can undo its own non-revealing orders", async () => {
   const module = new WebAssembly.Module(readFileSync(new URL("../dist/server/engine.wasm", import.meta.url)));

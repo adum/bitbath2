@@ -337,6 +337,7 @@ body { margin: 0; }
   .game-layout { flex: 1; display: flex; min-height: 0; }
   #board { flex: 1; position: relative; min-width: 0; }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #recap-layer { pointer-events: none; z-index: 2; }
   /* Atlas lettering sits behind the board, fading out at the viewport edges. */
   #home-labels {
     position: absolute; inset: 0; overflow: clip; pointer-events: none; user-select: none;
@@ -563,7 +564,7 @@ body { margin: 0; }
   .route-card b, .sel-unit.routed > span.muted { color: light-dark(#742b99, #ddacff); }
   .route-info { font-size: 12px; }
   .route-card > button { margin-top: 6px; padding: 3px 9px; font-size: 12px; }
-  button.sel-unit::after, #history button::after {
+  button.sel-unit::after, #this-turn::after, #play-last::after {
     content: ""; display: inline-block; width: 5px; height: 5px; transform: rotate(45deg); margin-right: 3px;
     border-right: 1.5px solid var(--muted); border-top: 1.5px solid var(--muted);
   }
@@ -624,6 +625,12 @@ body { margin: 0; }
   #history b, #history span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #history b { max-width: 43%; }
   #history span { margin-left: auto; color: var(--muted); }
+  #last-turn { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  #play-last { min-width: 0; flex: 1; }
+  #history #replay-last { width: auto; flex: none; padding: 4px 6px; gap: 3px; color: var(--accent); font-weight: 500; }
+  #history #replay-last span { color: inherit; }
+  #replay-last svg { fill: currentColor; }
+  #replay-last.playing path { d: path("M3 3H13V13H3Z"); }
   .live-dialog { width: min(368px, calc(100vw - 24px)); }
   .live-dialog .live-body { display: grid; gap: 12px; padding: 15px; }
   .live-dialog .live-body > :empty { display: none; }
@@ -658,7 +665,27 @@ body { margin: 0; }
   #play-tally { display: flex; gap: 4px 12px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
   #play-tally .bad b { color: var(--p1); }
   #play-tally .good b { color: #2f9e44; }
-  #play-log { display: grid; gap: 4px; }
+  /* Keep the battlefield in view while a report row is highlighted. */
+  #last-dialog { margin: auto 8px auto auto; width: min(294px, 100vw - 16px); }
+  #last-dialog::backdrop { background: rgba(0, 0, 0, .08); }
+  #last-dialog .dialog-head { gap: 7px; padding: 10px 12px; z-index: 1; }
+  #last-heading { flex: 1; overflow-wrap: anywhere; }
+  #last-dialog .live-body { gap: 9px; padding: 12px; }
+  #last-dialog #replay-report { color: var(--accent); font-weight: 500; font-size: 13px; }
+  #play-log { display: grid; }
+  #play-log button { display: grid; grid-template-columns: 1fr auto; gap: 3px 6px; align-items: baseline;
+    text-align: left; white-space: normal; padding: 9px 5px; font-size: 13px; border: none;
+    border-top: 1px solid var(--border); border-radius: 0; }
+  #play-log button:is(:hover, :focus-visible) { background: var(--bg); }
+  #play-log strong { color: light-dark(#ad302c, #ffaaa4); font-weight: 600; }
+  #play-log .sight strong, #play-log .gone strong { color: var(--muted); }
+  #play-log small { grid-column: 1 / -1; font-size: 12px; color: var(--muted); white-space: pre-line; }
+  #last-tip { color: var(--muted); font-size: 12px; }
+  #last-dialog:not(:has(#play-log button)) #last-tip { display: none; }
+  @media (min-width: 661px) and (max-width: 860px) { #last-dialog { width: 269px; } }
+  @media (max-width: 660px) {
+    #last-dialog { margin: auto auto 6px; width: min(440px, 100vw - 12px); max-height: calc(60dvh - 56px); }
+  }
   /* Keep both decisions in reach when the list of units fills the screen. */
   #action-dialog[open]:has(.end-summary) {
     display: grid; grid-template-rows: auto minmax(0, 1fr);
@@ -689,6 +716,8 @@ body { margin: 0; }
   }
   #turn-banner.show { opacity: 1; transform: translate(-50%, 0) scale(1); }
   #turn-banner b { font-size: 24px; line-height: 1.2; white-space: nowrap; }
+  #turn-banner.recapping { top: 6px; padding: 4px 14px; border-radius: 10px; }
+  #turn-banner.recapping b { font-size: 17px; }
   #turn-banner span { font-size: 13px; color: var(--muted); white-space: nowrap; }
   #turn-banner.p1 { border-color: var(--p1); }
   #turn-banner.p2 { border-color: var(--p2); }
@@ -809,6 +838,8 @@ body { margin: 0; }
   }
   @media (max-height: 660px), (max-width: 660px) {
     #history { display: flex; gap: 12px; }
+    #last-turn { flex: 1.35; gap: 3px; }
+    #history #replay-last { min-width: 32px; justify-content: center; }
     #history button { flex: 1; min-width: 0; }
     #history b { max-width: 90%; }
     #history span { display: none; }

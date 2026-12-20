@@ -72,6 +72,7 @@
       </div>
     </template>
     <canvas id="canvas" tabindex="0" aria-label="Game board"></canvas>
+    <canvas id="recap-layer" aria-hidden="true" hidden></canvas>
     <div id="unit-ring-layer" aria-hidden="true"><div id="unit-ring" hidden></div></div>
     <div id="landing-layer"></div>
     <template id="passenger-group">
@@ -141,7 +142,13 @@
       </div>
       <div id="history">
         <button id="this-turn" aria-haspopup="dialog"><b>This turn</b><span id="order-count"></span></button>
-        <button id="play-last" aria-haspopup="dialog"><b id="last-player"></b><span id="last-result"></span></button>
+        <div id="last-turn">
+          <button id="play-last" aria-haspopup="dialog" aria-controls="last-dialog"><b id="last-player"></b><span id="last-result"></span></button>
+          <button id="replay-last" hidden>
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 2 14 8 3 14Z"/></svg>
+            <span>Replay</span>
+          </button>
+        </div>
       </div>
     </section>
     <h2 id="turn-title">No replay</h2>
@@ -206,11 +213,13 @@
 <dialog class="live-dialog" id="last-dialog" aria-labelledby="last-heading">
   <form method="dialog" class="dialog-head">
     <h2 id="last-heading">Opponent’s last turn</h2>
+    <button type="button" id="replay-report" hidden>Replay</button>
     <button aria-label="Close">×</button>
   </form>
   <div class="live-body">
     <span id="quiet-turn"></span>
     <div id="play-tally"></div>
+    <span id="last-tip">Select an event to find it on the map.</span>
     <div id="play-log"></div>
   </div>
 </dialog>
@@ -278,6 +287,7 @@
     <p>Right-click a destination to move, or a ringed enemy to attack. On Mac, you can also use ⌘-click.</p>
     <p>Orange rings mark selected units. The <b>solid orange outline</b> shows what every selected unit can reach this turn. <b>Dashed teal lines</b> mark where fewer units can reach. Hover over a hex for the count and planned arrivals.</p>
     <p>Choose a distant hex to start now and continue at the end of each later turn. Purple arrows show queued moves even during your opponent’s turn. A +1 marks a selected unit’s stop on your next turn. Choose <b>Move now</b> to take that turn’s step early.</p>
+    <p>When your turn starts, highlights briefly show what changed. You can act immediately. Use <b>Replay</b> to see each event, or click your opponent’s name below Autopilot to open the list. Hover over an event to preview it or select it to find its hex.</p>
     <p>On a touchscreen, tap a unit, then tap its destination or a ringed enemy.</p>
     <p>Click the city border, the gold <b>+</b> or the city name in the inspector to see its garrison and builds. Click a unit type or press its letter to build immediately. Hover over a build to see how much gold or bread you’ll have left.</p>
     <p>Use the gear at the top right for piece styles and sound. Open the map menu for rules or a new game.</p>
@@ -393,6 +403,8 @@
 <script src="sounds.js"></script>
 <script src="end-effects.js"></script>
 <script src="viewer.js"></script>
+<script src="turn-report.js"></script>
+<script src="turn-recap.js"></script>
 <script src="account.js"></script>
 <script src="recording.js"></script>
 <script src="islets-standings.js"></script>

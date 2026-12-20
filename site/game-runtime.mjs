@@ -1,4 +1,6 @@
 import Engine from "../web/engine.js";
+import Kit from "../web/kit.js";
+import TurnReport from "../web/turn-report.js";
 
 // One engine instance per request. Only private checkpoints and bot memory
 // cross request boundaries. Replay records keep the browser's existing format.
@@ -22,22 +24,39 @@ export class Match {
       players: secondPlayer === undefined ? [{ name, command: "Bitbath API" }, { name: opponents[bot], command: bot }] :
         [name, secondPlayer].map(name => ({ name, command: "a person in the browser" })), setup };
     this.engine.load(setup.join("\n"), "");
+    this.world = new Kit.World(setup);
     this.state = { bot, memory: bot === "random" ? seed : 0, seq: 0 };
     this.begin(1);
     return header;
   }
   restore(header, state) {
     this.engine.load(header.setup.join("\n"), "");
+    this.world = new Kit.World(header.setup);
     this.engine.call("bb_restore", state.checkpoint);
     this.state = state;
+    // A game saved before reports were introduced can still be at the
+    // beginning of the opponent's turn, with a reliable starting position.
+    if (state.bot === null && !state.waiting && !state.turn.orders.length)
+      state.waiting = TurnReport.snapshot(this.world, 3 - state.turn.player, this.engine.seek(0));
   }
   begin(player) {
     this.engine.push("T " + player);
     this.steps++;
     this.state.seq++;
-    const round = Number(this.engine.turnMessage()[0].split(" ")[1]);
+    const lines = this.engine.turnMessage();
+    const round = Number(lines[0].split(" ")[1]);
     this.state.turn = blankTurn(round, player);
     this.turns.set(this.state.seq, this.state.turn);
+    // Only a committed handoff can replace a player's private recap. Polls
+    // and reversible orders during the turn leave both reports untouched.
+    if (this.state.bot === null) {
+      const board = this.engine.seek(this.steps);
+      if (this.state.seq > 1) {
+        const after = TurnReport.snapshot(this.world, player, board);
+        (this.state.reports ??= {})[player] = TurnReport.report(this.state.waiting, after, lines);
+      }
+      this.state.waiting = TurnReport.snapshot(this.world, 3 - player, board);
+    }
   }
   order(line) {
     const reply = this.engine.push("O " + line);

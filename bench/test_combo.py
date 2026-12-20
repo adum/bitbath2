@@ -518,6 +518,11 @@ class Manual(Commands):
                     state = json.loads(request(api))
                     self.assertTrue(state["game"]["yourTurn"])
                     self.assertEqual(state["game"]["revision"], 6)
+                    report = state["report"]
+                    self.assertEqual(report["before"], [u for u in scout["board"]["units"] if u[1] == 1])
+                    self.assertEqual(report["after"], [u for u in state["board"]["units"] if u[1] == 1])
+                    self.assertEqual(report["sight"], [[u[:5] for u in board["units"] if u[1] == 2]
+                                                       for board in (scout["board"], state["board"])])
                     self.assertGreater(state["game"]["clock"]["bankMs"], 60000)
                     request(api + "/undo", dict(revision=6, count=1), 409)
                     request(api + "/turns", dict(revision=6, orders=[], endTurn=True))

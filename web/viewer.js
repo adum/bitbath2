@@ -2342,7 +2342,10 @@
       ghosts = ghosts.filter((/** @type {any[]} */ u) => !theirs(u) || fell(u));
     }
     const slides = ms >= 40 && (paths.size > 0 || fade.size > 0);
-    if (ms >= 40 && k > from) {
+    // The live handoff shows the opponent's hits, losses and captures together.
+    // Keep the slides here, but don't play the same combat effects twice.
+    const recap = fogged() && v.state.player !== persp && !v.state.outcome && v.play.auto !== "run";
+    if (ms >= 40 && k > from && !recap) {
       // The numbers wait for units on the move to get most of the way there.
       // A unit an attack destroyed goes as that attack's numbers show, and
       // any other, such as one that starved, with the first of them.

@@ -62,7 +62,9 @@ To run locally with Node 22.13 or newer, run `npm ci` in `site/`, then `python s
 
 The header shows your city count first, then your opponent's, followed by your units, bread or gold, and army value. Click the score to compare players. The map name opens the game menu, including the seed, rules, and **New game**. Press **?** for shortcuts.
 
-The inspector keeps **Undo**, **Next unit** and **End turn** at the top, with **Autopilot** and turn history at the bottom. Only the middle scrolls. **All units** lists ready units first, followed by units on tasks, the rest of your army, and your cities. Select a row to find it on the map. Click **This turn** for your orders or the opponent's name for the last turn's visible events.
+The inspector keeps **Undo**, **Next unit** and **End turn** at the top, with **Autopilot** and turn history at the bottom. Only the middle scrolls. **All units** lists ready units first, followed by units on tasks, the rest of your army, and your cities. Select a row to find it on the map. Click **This turn** for your orders.
+
+When your turn starts, the map briefly highlights combat, captures and changes in sight. You can act immediately. Choose **Replay** below Autopilot to review each visible event, or click your opponent's name there to open the full report. Hover over a row to preview it, or click or tap to find its hex. A dashed outline marks the last place you saw an enemy that left your sight.
 
 **Undo** (Ctrl+Z or ⌘Z) takes back your last action. A group move or a move followed by an attack counts as one action. You can undo combat, builds, captures, supply orders and route changes. An action that uncovers any fog, even empty terrain, clears earlier undo history. You can still undo safe actions you take afterward. Hover over Undo for details.
 
@@ -545,6 +547,7 @@ The [home city lettering test](http://localhost:8000/tests/home-labels.html) che
 The [undo test](http://localhost:8000/tests/undo.html) checks the button and keyboard shortcuts, replay and recording consistency, combat, group moves, supply and routes, and the limits at new visibility and turn changes.
 
 The [end-turn test](http://localhost:8000/tests/end-turn.html) checks remaining actions, automatic orders, capture progress, optional builds, row selection, cancellation and keyboard confirmation.
+The [opponent turn test](http://localhost:8000/tests/turn-recap.html) checks the automatic recap, immediate input, combat, replay, report previews, phone layout and quiet turns.
 
 The [wagon route test](http://localhost:8000/tests/wagon-routes.html) checks Gather wheat on Islets seed 77905, including the lists, map picker, Auto, saving, repairs and later interruptions.
 
