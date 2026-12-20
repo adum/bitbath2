@@ -446,8 +446,9 @@
       }
       const lines = resuming ? v.engine.turnMessage(this.turn.time_ms, this.turn.bank_ms) : this.begin(3 - this.human, this.bot.clock);
       const turn = this.turn;
-      // The side panel and the banner say it's the opponent's turn now.
+      // Clear any hover preview before waiting for the bot's moves.
       this.update();
+      V.draw();
       let over = false;
       /** @type {any} */ let failure = null;
       const play = this.bot.turn(lines, (/** @type {string} */ line) => {
@@ -2875,8 +2876,10 @@
       }
       const t = reducedMotion.matches ? 1 : Math.min(1, (performance.now() - this.selectionStart) / SELECT_MS);
       this.lift = t === 1 ? 1 : 1 - Math.exp(-6 * t) * Math.cos(8 * t);
+      if (this.over || this.closed || !this.kit || this.picking) return;
+      // Saved routes remain visible while waiting. Only preview new orders on our turn.
+      if (!this.myTurn() || v.state.player !== this.human) return this.drawRoutes(ctx, [], false);
       const unit = this.unit();
-      if (this.over || !this.myTurn() || !this.kit || this.picking) return;
       const s = v.geo.size;
       if (unit && this.reach.size && !(this.manifest?.picked.length && !this.manifest.sailing)) this.drawReach(ctx, t);
       if (this.manifest?.picked.length && !this.marking) {
@@ -2919,7 +2922,10 @@
     routePath(id) {
       const order = this.routes.get(id);
       const u = this.kit.view.units.get(id);
-      return order && u ? this.paths.path(u, order.to, order.after >= v.state.round) : null;
+      if (!order || !u) return null;
+      // Round numbers advance before player two gets their next movement allowance.
+      const defer = v.state.player !== this.human || order.after >= v.state.round;
+      return this.paths.path(u, order.to, defer);
     }
 
     /** Pending orders stay visible after deselecting. A preview temporarily
@@ -3550,6 +3556,7 @@
       const head = el("div", "", "sel-title");
       head.append(el("b", title));
       const cancel = el("button", one ? "Cancel route" : "Cancel routes", "sel-link");
+      cancel.disabled = !this.myTurn();
       cancel.title = "Cancel pending moves" + (this.sel ? " (Backspace)" : "");
       cancel.onclick = () => this.cancelRoutes(active);
       head.append(cancel);
@@ -4037,6 +4044,7 @@
       if (this.busy || this.over || this.closed) return;
       this.busy = true;
       this.update();
+      if (endTurn) V.draw();
       try {
         const response = await fetch("/api/games/" + this.recording.id + "/" + action, {
           method: "POST", headers: { Authorization: "Bearer " + PlayerAccount.session.token, "Content-Type": "application/json" },
@@ -4257,6 +4265,7 @@
       if (this.closed || this.sending || (action === "turns" && (this.busy || this.over))) return;
       this.sending = this.busy = true;
       this.update();
+      if (endTurn) V.draw();
       try {
         const body = action === "undo" ? {revision:this.revision,count:value} :
           {revision:this.revision,orders,endTurn,decision:value,manual:!!this.pendingUndo};

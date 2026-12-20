@@ -168,13 +168,46 @@ async function test() {
   const deadline = performance.now() + 5000;
   while (game.busy && performance.now() < deadline) await new Promise(requestAnimationFrame);
   checkTurn("score-you");
+
+  // Blue's saved route still starts next turn while Red opens the next round.
+  game.routes.set(4, { to: [3, 6], after: state.state.round });
+  game.end();
+  game.busy = true;
+  game.begin(1);
+  viewer.setPos(state.steps);
+  checkTurn("score-foe");
+  const ctx = doc.createElement("canvas").getContext("2d");
+  const dashed = [], labels = [];
+  ctx.stroke = () => { if (ctx.getLineDash().length) dashed.push(ctx.strokeStyle); };
+  ctx.fillText = text => labels.push(text);
+  game.drawUnder(ctx);
+  check(dashed.includes("#c05cf0"), "Purple route disappeared during the opponent's turn");
+  check(doc.querySelector(".route-card button")?.disabled, "Cancel route should be disabled while waiting");
+  game.selectGroup([4]);
+  state.hover = [0, 6];
+  dashed.length = 0;
+  game.drawUnder(ctx);
+  check(dashed.includes("#c05cf0") && labels.includes("+1"), "Missing stop marker for Blue's next turn");
+  check(!game.reach.size && !dashed.includes(viewer.cssVar("--text")), "Waiting should not preview new orders");
+  check(!game.turn.orders.length && game.routes.has(4), "Viewing a route must not execute or cancel it");
+
+  state.hover = null;
+  game.end();
+  game.begin(2);
+  game.busy = false;
+  viewer.setPos(state.steps);
+  check(game.routePath(4).legs[0].turn === 0, "The route should be due when Blue can move again");
+  doc.querySelector(".route-card button").click();
+  dashed.length = 0;
+  game.drawUnder(ctx);
+  check(!dashed.includes("#c05cf0"), "A cancelled route stayed on the board");
 }
 
 window.addEventListener("load", async () => {
   const result = document.getElementById("result");
   try {
     await test();
-    result.textContent = "PASS — turn highlight, end-turn summary, selection, Cancel and keyboard confirmation";
+    result.textContent = "PASS — turn highlight, end-turn summary, confirmation and queued routes between turns";
   } catch (error) {
     result.textContent = "FAIL — " + error.message;
     throw error;
