@@ -1,0 +1,149 @@
+import leagues from "../web/leagues.js";
+import ranked from "../web/ranked-maps.js";
+import { backfillRatings, ratedAccounts } from "./ratings.mjs";
+
+const json = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+
+// The old runner keeps its storage keys and replay URLs. New publishers need
+// only a league. Earlier long-clock model trials belong to neither feed.
+export const publication = league => "islets-" + league;
+export function sources(map, league) {
+  const original = ranked.board(map, league).season;
+  return map === "islets" && league === "fast" ? [original, publication(league)] : [original];
+}
+
+export async function ratedUploads(db) {
+  const { results } = await db.prepare(`SELECT u.guest AS bot, u.name, u.version, a.name AS owner, a.id AS ownerId,
+      u.rating, u.rating_low, u.rating_high, u.games, u.wins, u.draws, u.losses, u.rated_at AS ratedAt
+    FROM uploads u JOIN accounts a ON a.id = u.account_id
+    WHERE u.status = 'rated' AND u.rating IS NOT NULL ORDER BY u.rating DESC, u.guest`).all();
+  return results.map(({ rating_low, rating_high, ...row }) => ({ ...row, interval: [rating_low, rating_high] }));
+}
+
+async function roster(db, map, league) {
+  const field = leagues.field(map, league);
+  if (map === "micro") return field;
+  if (league === "fast") {
+    for (const u of await ratedUploads(db)) field.push({
+      ...u, id: u.bot, name: u.name + " v" + u.version, kind: "guest", type: "code",
+    });
+  }
+  const { results } = await db.prepare("SELECT bot AS id, name, type, rating, seconds FROM league_players WHERE league=?")
+    .bind(league).all();
+  return field.concat(results.map(p => ({ ...p, kind: p.type, games: 0, wins: 0, draws: 0, losses: 0 })));
+}
+
+// Runner ratings come from its evaluation, as with uploaded code. Count
+// games from unique replays, so retries can't increment a player's record.
+async function standings(db, map, league) {
+  await backfillRatings(db);
+  const [bots, accounts] = await Promise.all([roster(db, map, league), ratedAccounts(db, ranked.names[map], league, true)]);
+  if (map === "islets") {
+    const key = publication(league);
+    const { results } = await db.prepare(`WITH seats AS (
+      SELECT p1 AS id, winner, 1 AS seat FROM arena_games WHERE season=?
+      UNION ALL SELECT p2, winner, 2 FROM arena_games WHERE season=?
+    ) SELECT id, COUNT(*) AS games, SUM(winner=seat) AS wins, SUM(winner=0) AS draws,
+      SUM(winner=3-seat) AS losses FROM seats GROUP BY id`).bind(key, key).all();
+    const extra = new Map(results.map(r => [r.id, r]));
+    for (const bot of bots) {
+      const stats = extra.get(bot.id);
+      if (stats) for (const k of ["wins", "draws", "losses", "games"]) bot[k] += stats[k];
+    }
+  }
+  const players = leagues.rank(bots.concat(accounts.map(a => ({ ...a, account: true }))));
+  return json({ map, league, players });
+}
+
+// One feed includes both public, completed account games and arena replays.
+// Filter *before* paging and match either seat, counting a match only once.
+async function games(env, map, league, params) {
+  const filter = params.get("filter") ?? "all";
+  const offset = Number(params.get("offset") ?? 0), limit = Number(params.get("limit") ?? 20);
+  if (!leagues.validFilter(filter) || !Number.isSafeInteger(offset) || offset < 0 ||
+      !Number.isInteger(limit) || limit < 1 || limit > 50) return json({ error: "Invalid filter or page." }, 400);
+  const db = env.DB, bots = await roster(db, map, league);
+  const byId = new Map(bots.map(b => [b.id, b]));
+  const aliases = new Map(bots.map(b => [b.name, b.id]));
+  // Older browser and player API games store an opponent's display name.
+  // Some practice bots (e.g. Greedy) have no Islets tournament result.
+  for (const b of env.runtime?.bots?.list || []) {
+    if (!byId.has(b.id)) byId.set(b.id, { id: b.id, name: b.name, type: b.kind === "entry" ? "coding-eval" : "reference" });
+    aliases.set(b.name, b.id);
+  }
+  const selected = [...byId.values()].filter(b => leagues.matches(b.type, filter)).map(b => b.id);
+  const ids = new Set(selected);
+  const labels = [...aliases].filter(([, id]) => ids.has(id)).map(([label]) => label);
+  const human = leagues.matches("human", filter), code = leagues.matches("code", filter);
+  const filtered = filter !== "all";
+  // The rankings preview only needs the newest games. Merge the indexed
+  // streams directly so it doesn't have to count the entire game history.
+  const preview = params.get("preview") === "1";
+  const keys = sources(map, league);
+  const arena = `
+    SELECT season, name, p1, p2, seed, round, winner, published_at AS played, NULL AS person,
+      NULL AS personName, NULL AS other, NULL AS opponent, NULL AS hosted, NULL AS seat, NULL AS api
+    FROM arena_games WHERE season=?
+      ${filtered ? "AND (p1 IN (SELECT value FROM json_each(?)) OR p2 IN (SELECT value FROM json_each(?)))" : ""}`;
+  const { results } = await db.prepare(`WITH feed AS (
+    ${keys.map(() => arena).join(" UNION ALL ")}
+    UNION ALL
+    SELECT NULL, g.id, NULL, NULL, json_extract(g.header,'$.seed'), g.round,
+      CASE g.outcome WHEN 'draw' THEN 0 WHEN 'win' THEN g.human_seat ELSE 3-g.human_seat END,
+      g.updated_at, g.account_id, COALESCE(a.name, g.player_name), g.second_account_id, g.opponent, g.hosted_bot,
+      g.human_seat, g.api_revision IS NOT NULL AND g.second_account_id IS NULL AND g.hosted_bot IS NULL AS api
+    FROM games g LEFT JOIN accounts a ON a.id=g.account_id
+    WHERE g.map_name=? AND g.league=? AND g.outcome IS NOT NULL AND g.round >= 2
+      ${filtered ? `AND (CASE WHEN api THEN ? ELSE ? END OR (g.second_account_id IS NULL AND
+        (g.hosted_bot IN (SELECT value FROM json_each(?)) OR g.opponent IN (SELECT value FROM json_each(?)))))` : ""}
+  ) SELECT *${preview ? "" : ", COUNT(*) OVER () AS total"} FROM feed ORDER BY played DESC, season, name LIMIT ? OFFSET ?`)
+    .bind(...keys.flatMap(key => filtered ? [key, JSON.stringify(selected), JSON.stringify(selected)] : [key]),
+      ranked.names[map], league, ...(filtered ? [Number(code), Number(human), JSON.stringify(selected), JSON.stringify(labels)] : []),
+      limit, offset).all();
+  function bot(id, label) {
+    const p = byId.get(id);
+    return { id: p?.id, name: p?.name ?? label ?? id, type: p?.type ?? "code" };
+  }
+  const list = results.map(g => {
+    const seats = g.season ? [bot(g.p1), bot(g.p2)] : [
+      { account: true, id: g.person, name: g.personName || "Guest", type: g.api ? "code" : "human" },
+      g.other ? { account: true, id: g.other, name: g.opponent, type: "human" }
+        : bot(g.hosted ?? aliases.get(g.opponent), g.opponent),
+    ];
+    if (g.seat === 2) seats.reverse();
+    const replay = g.season ? "/api/arena/replays/" + g.season + "/" + g.name : "/api/games/" + g.name + "/replay";
+    return { seats, round: g.round, seed: g.seed, winner: g.winner, replay, played: g.played };
+  });
+  return json(preview ? { games: list } : { games: list, total: results[0]?.total ?? 0 });
+}
+
+export function leaguePage(env, page, params) {
+  const map = params.get("map") ?? "islets", league = params.get("league") ?? "fast";
+  if (!Object.hasOwn(ranked.names, map) || !ranked.validLeague(map, league))
+    return json({ error: "Choose a supported map and league." }, 400);
+  return page === "games" ? games(env, map, league, params) : standings(env.DB, map, league);
+}
+
+// Only the authenticated runner can introduce timed bots. A type belongs to
+// one player identity. Benchmark ratings are locked at first publication.
+export async function playerWrites(db, league, players, games) {
+  if (!Array.isArray(players) || players.length > 50) return null;
+  const known = new Map((await roster(db, "islets", league)).map(p => [p.id, p]));
+  const seen = new Set(), writes = [];
+  for (const p of players) {
+    if (typeof p?.id !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(p.id) || seen.has(p.id) ||
+        typeof p.name !== "string" || !p.name.trim() || p.name.length > 100 ||
+        typeof p.type !== "string" || !Object.hasOwn(leagues.types, p.type) || p.type === "human" || !Number.isFinite(p.rating) ||
+        (p.seconds != null && (!Number.isFinite(p.seconds) || p.seconds < 0 || (league === "minute" && p.seconds > 60))))
+      return null;
+    const old = known.get(p.id);
+    if (old && (old.bot || old.type !== p.type || (leagues.fixed(p.type) && old.rating !== p.rating))) return null;
+    known.set(p.id, p);
+    seen.add(p.id);
+    writes.push(db.prepare(`INSERT INTO league_players (league, bot, name, type, rating, seconds)
+      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (league, bot) DO UPDATE SET name=excluded.name, seconds=excluded.seconds,
+        rating=CASE WHEN league_players.type IN ('code','agent') THEN excluded.rating ELSE league_players.rating END
+        WHERE league_players.type=excluded.type`).bind(league, p.id, p.name.trim(), p.type, p.rating, p.seconds ?? null));
+  }
+  return games.every(g => g.p1 !== g.p2 && known.has(g.p1) && known.has(g.p2)) ? writes : null;
+}

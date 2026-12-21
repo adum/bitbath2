@@ -9,7 +9,7 @@ const bearer = new RegExp("^Bearer bb1_("+uuid+")\\.([0-9a-f]{64})$");
 const gamePath = new RegExp("^/games/("+uuid+")(/turns|/resign|/draw)?$");
 const json = (data, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 const error = (message, status) => json({ error: message }, status);
-const columns = "id, opponent, map_name AS map, human_seat AS seat, round, outcome, started_at AS startedAt, updated_at AS updatedAt, api_revision AS revision, opponent_elo AS opponentElo";
+const columns = "id, opponent, map_name AS map, league, human_seat AS seat, round, outcome, started_at AS startedAt, updated_at AS updatedAt, api_revision AS revision, opponent_elo AS opponentElo";
 // A game against a hosted bot is played as a match (site/challenges.mjs), not with these.
 const owned = " FROM games WHERE account_id = ? AND second_account_id IS NULL AND hosted_bot IS NULL";
 
@@ -32,7 +32,7 @@ async function authenticate(env, request) {
 function summary(row) {
   const { id, opponent, map, seat, round, outcome, startedAt, updatedAt, revision } = row;
   return { id, source: row.multiplayer ? "human" : row.hosted ? "hosted" : revision == null ? "browser" : "api", opponent, map, seat, round, outcome,
-    status: outcome ? "finished" : "in_progress", rated: row.opponentElo != null, opponentElo: row.multiplayer ? null : row.opponentElo,
+    league: row.league, status: outcome ? "finished" : "in_progress", rated: row.opponentElo != null, opponentElo: row.multiplayer ? null : row.opponentElo,
     startedAt, updatedAt, revision, replayUrl: (row.multiplayer || row.hosted) && !outcome ? null : "/api/games/" + id + "/replay",
     ...(row.multiplayer || row.hosted ? {yourTurn:row.active_seat === seat} : {}) };
 }
@@ -101,6 +101,7 @@ export async function accountSettings(db, userId, request) {
   return json({ settings });
 }
 async function create(env, user, body) {
+  if (body.league !== undefined && body.league !== "fast") return error("Greedy and Random play in Fast.", 400);
   const { map = "islets", opponent = "greedy", seed = crypto.getRandomValues(new Uint32Array(1))[0] } = body;
   if (typeof map !== "string" || !Object.hasOwn(maps, map) || typeof opponent !== "string" || !Object.hasOwn(opponents, opponent) ||
       !Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) return error("Choose islets or micro, greedy or random, and an optional unsigned 32-bit seed.", 400);

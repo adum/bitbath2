@@ -29,6 +29,7 @@ export const games = sqliteTable("games", {
   playerName: text("player_name"),
   opponent: text("opponent").notNull(),
   mapName: text("map_name").notNull(),
+  league: text("league").notNull().default("fast"),
   humanSeat: integer("human_seat").notNull(),
   startedAt: integer("started_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
@@ -47,6 +48,7 @@ export const games = sqliteTable("games", {
   // people, and the PC plays the bot's turns.
   hostedBot: text("hosted_bot"),
 }, (g) => [index("games_recent").on(g.updatedAt), index("games_account_recent").on(g.accountId, g.updatedAt, g.id),
+  index("games_league_recent").on(g.mapName, g.league, g.updatedAt).where(sql`outcome IS NOT NULL`),
   index("games_second_recent").on(g.secondAccountId, g.updatedAt), index("games_opponent_recent").on(g.opponent, g.updatedAt),
   index("games_hosted").on(g.hostedBot, g.updatedAt).where(sql`hosted_bot IS NOT NULL`),
   // The PC asks for these every few seconds, so they are read on their own.
@@ -67,9 +69,10 @@ export const challenges = sqliteTable("challenges", {
   sender: text("sender").notNull().references(() => accounts.id),
   recipient: text("recipient").notNull().references(() => accounts.id),
   map: text("map").notNull(),
+  league: text("league").notNull().default("fast"),
   rated: integer("rated").notNull(),
   createdAt: integer("created_at").notNull(),
-}, (c) => [uniqueIndex("challenges_pair").on(c.sender, c.recipient, c.map, c.rated),
+}, (c) => [uniqueIndex("challenges_pair").on(c.sender, c.recipient, c.map, c.league, c.rated),
   index("challenges_received").on(c.recipient, c.createdAt)]);
 
 export const turns = sqliteTable("turns", {
@@ -85,6 +88,7 @@ export const ratingChanges = sqliteTable("rating_changes", {
   gameId: text("game_id").notNull().references(() => games.id),
   accountId: text("account_id").notNull().references(() => accounts.id),
   mapName: text("map_name").notNull(),
+  league: text("league").notNull().default("fast"),
   before: integer("elo_before").notNull(),
   after: integer("elo_after").notNull(),
   gameNumber: integer("game_number"),
@@ -93,7 +97,7 @@ export const ratingChanges = sqliteTable("rating_changes", {
   high: integer("rating_high"),
   posterior: text("posterior"),
 }, (c) => [index("rating_changes_account_map").on(c.accountId, c.mapName, c.id),
-  uniqueIndex("rating_changes_sequence").on(c.accountId, c.mapName, c.gameNumber),
+  uniqueIndex("rating_changes_sequence").on(c.accountId, c.mapName, c.league, c.gameNumber),
   index("rating_changes_pending").on(c.id).where(sql`game_number IS NULL`),
   uniqueIndex("rating_changes_game_player").on(c.gameId, c.accountId)]);
 
@@ -126,6 +130,16 @@ export const uploads = sqliteTable("uploads", {
 }, (u) => [uniqueIndex("uploads_name_version").on(u.name, u.version), uniqueIndex("uploads_guest").on(u.guest),
   index("uploads_account").on(u.accountId, u.uploadedAt), index("uploads_status").on(u.status, u.uploadedAt)]);
 
+// Timed entries published by the runner. The same bot can play both clocks.
+export const leaguePlayers = sqliteTable("league_players", {
+  league: text("league").notNull(),
+  bot: text("bot").notNull(),
+  name: text("name").notNull(),
+  type: text("type").notNull(),
+  rating: real("rating").notNull(),
+  seconds: real("seconds"),
+}, (p) => [primaryKey({ columns: [p.league, p.bot] })]);
+
 // Tournament games, for the bot pages (site/arena.mjs). The arena runs on a
 // PC, and its runner (bench/uploads.py) publishes each Islets season's games
 // and those of the uploads it plays. `winner` is 1 or 2, or 0 for a draw. The
@@ -142,4 +156,5 @@ export const arenaGames = sqliteTable("arena_games", {
   replay: text("replay").notNull(),
   publishedAt: integer("published_at").notNull(),
 }, (g) => [primaryKey({ columns: [g.season, g.name] }), index("arena_games_p1").on(g.season, g.p1),
+  index("arena_games_recent").on(g.season, g.publishedAt, g.name),
   index("arena_games_p2").on(g.season, g.p2)]);

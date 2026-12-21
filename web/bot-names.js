@@ -53,9 +53,13 @@ var BitbathBots = (() => {
   }
 
   /** A bot's page on the site, for a map's leaderboard. */
-  function page(id, map) {
-    return "bot.html?" + new URLSearchParams(map === "micro" ? { id, map } : { id });
+  function page(id, map, league = "fast") {
+    const params = new URLSearchParams({ id });
+    if (map === "micro") params.set("map", map);
+    else params.set("league", league);
+    return "bot.html?" + params;
   }
 
   return { name, handName, modelPlayers, badge, page, PROGRAMS };
 })();
+if (typeof module !== "undefined") module.exports = BitbathBots;

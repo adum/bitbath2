@@ -1,4 +1,4 @@
-/* global ISLETS_STANDINGS, ISLETS_HAND_STANDINGS, ISLETS_AGENT_STANDINGS, MICRO_STANDINGS, BitbathBotIndex, BitbathBots */
+/* global BitbathLeagues, RankedMaps, ISLETS_STANDINGS, ISLETS_HAND_STANDINGS, ISLETS_AGENT_STANDINGS, MICRO_STANDINGS, BitbathBotIndex, BitbathBots */
 "use strict";
 // A bot's page: where it stands on a map's leaderboard, how it does against
 // each other bot, its tournament games with their replays (site/arena.mjs),
@@ -11,19 +11,25 @@
   const id = query.get("id") || "";
   const micro = query.get("map") === "micro";
   const map = micro ? "micro" : "islets";
-  const board = micro ? MICRO_STANDINGS : ISLETS_STANDINGS;
-  const mapName = micro ? "Micro" : "Islets";
+  const L = BitbathLeagues;
+  const league = !micro && query.get("league") === "minute" ? "minute" : "fast";
+  const board = RankedMaps.board(map, league);
+  const mapName = micro ? "Micro" : "Islets · " + L.names[league];
+  const context = new URLSearchParams({ map, league });
+  const back = "index.html?" + context;
+  document.querySelector("nav a").href = back;
+  for (const a of document.querySelectorAll('nav a[href="play.html"], nav a[href="humans.html"], nav [data-challenges]'))
+    a.search = context.toString();
   const models = micro ? [] : BitbathBots.modelPlayers(board,
     typeof ISLETS_HAND_STANDINGS === "undefined" ? null : ISLETS_HAND_STANDINGS,
     typeof ISLETS_AGENT_STANDINGS === "undefined" ? null : ISLETS_AGENT_STANDINGS);
-  const model = models.find(row => row.id === id);
+  const model = !micro && league === "fast" && (!query.has("league") || query.has("archive")) ? models.find(row => row.id === id) : null;
   const agent = model?.kind === "agent";
   const number = new Intl.NumberFormat("en-US");
   const pct = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 });
   const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
   const PAGE = 40;
-  const KINDS = { entry: "LLM bot", reference: "Reference bot", guest: "Uploaded bot", hand: "LLM playing by hand",
-    agent: "Offline agent" };
+  const KINDS = { entry: "Coding Eval", reference: "Reference", guest: "Code", hand: "Reasoning Eval", agent: "Agent" };
   const LANGUAGES = { python: "Python", rust: "Rust", "c++": "C++", javascript: "JavaScript", go: "Go" };
   // How a game ended (SPEC §6.4), as the bot won or lost it.
   const ENDINGS = {
@@ -47,7 +53,7 @@
   /** A link to another bot's page, under the name the leaderboard gives it. */
   function botLink(other, bots) {
     const link = el("a", bots.get(other)?.name ?? BitbathBots.name(other));
-    link.href = BitbathBots.page(other, map);
+    link.href = BitbathBots.page(other, map, league);
     return link;
   }
   const record = b => [b.wins, b.draws, b.losses].map(n => number.format(n)).join("–");
@@ -65,24 +71,18 @@
     return { wrap, body: t.createTBody() };
   }
 
-  /** The season's bots on this map's leaderboard, and on Islets the uploads rated with them. */
+  let field;
   async function leaderboard() {
-    const field = board.rows.map(r => ({ id: r.bot, name: BitbathBots.name(r.bot), kind: r.kind, rating: r.rating,
-      interval: r.interval, wins: r.wins, draws: r.draws, losses: r.losses }));
-    let uploads = [];
-    if (!micro) {
-      try {
-        const response = await fetch("/api/uploads/standings", { cache: "no-store" });
-        if (response.ok) uploads = (await response.json()).bots.map(u => ({ id: u.bot, name: u.name + " v" + u.version,
-          kind: "guest", owner: u.owner, ownerId: u.ownerId, version: u.version, rating: u.rating, interval: u.interval,
-          wins: u.wins, draws: u.draws, losses: u.losses }));
-      } catch { /* The season's own bots still show. */ }
+    try {
+      field = await L.load(map, league, AbortSignal.timeout(15000));
+    } catch {
+      field = L.rank(L.field(map, league));
     }
-    return new Map([...field, ...uploads].map(b => [b.id, b]));
+    return new Map(field.filter(p => !p.account).map(p => [p.id, p]));
   }
 
   async function games(indexed) {
-    const params = new URLSearchParams({ season: model?.season ?? board.season });
+    const params = new URLSearchParams(model ? { season: model.season } : { map, league });
     if (indexed?.play_page) params.set("name", indexed.name);
     const response = await fetch("/api/arena/bots/" + encodeURIComponent(id) + "?" + params, { cache: "no-store" });
     if (!response.ok) throw new Error("Couldn't load its games.");
@@ -93,10 +93,16 @@
     const title = bot?.name ?? indexed?.name ?? BitbathBots.name(id);
     document.title = title + " | Bitbath";
     $("name").replaceChildren(BitbathBots.badge(agent ? model.model : id), title);
-    $("back").href = micro ? "/?map=micro" : "/";
+    $("back").href = model ? back + "&view=rules" : back;
     const origin = $("origin");
     const kind = bot?.kind ?? indexed?.kind;
-    if (kind) origin.append(KINDS[kind] ?? kind);
+    if (kind) origin.append(L.types[bot?.type]?.[0] ?? KINDS[kind] ?? kind);
+    if (model) origin.append(" · Historical trial · " + model.limits.seconds / 60 + " min per turn");
+    else if (!micro) origin.append(" · " + L.names[league] + (bot && L.fixed(bot.type) ? " · Fixed rating" : ""));
+    if (bot && !model && !indexed?.about) {
+      $("about").textContent = L.types[bot.type][1];
+      $("about").hidden = false;
+    }
     if (bot?.owner) {
       const owner = el("a", bot.owner);
       owner.href = "player.html?id=" + encodeURIComponent(bot.ownerId);
@@ -128,20 +134,20 @@
       $("about").textContent = indexed.about;
       $("about").hidden = false;
     }
-    if (indexed?.play_page && indexed.maps?.includes(map)) {
-      $("play-bot").href = "play.html?" + new URLSearchParams({ bot: id, map });
+    if (indexed?.play_page && (indexed.maps === "any" || indexed.maps?.includes(map)) && (league === "fast" || board.rows.some(p => p.bot === id))) {
+      $("play-bot").href = "play.html?" + new URLSearchParams({ bot: id, map, league });
       $("play-bot").hidden = false;
     }
     if (!bot) return;
-    $("rating-label").textContent = mapName + " Elo";
+    $("rating-label").textContent = model ? "Historical Elo" : mapName + " Elo";
     $("rating").textContent = number.format(Math.round(bot.rating));
     if (model) $("interval").textContent = "90%: " + bot.interval.join("–") + (bot.provisional ? " · provisional" : "");
     else if (board.anchor?.bot === id && bot.kind !== "guest") $("interval").textContent = "Fixed: the scale's anchor";
     else if (bot.interval) $("interval").textContent = "95%: " + bot.interval.map(Math.round).join("–");
-    const all = model ? models.filter(row => row.kind === model.kind) : [...bots.values()];
+    const all = model ? models.filter(row => row.kind === model.kind) : field;
     const above = all.filter(b => Math.round(b.rating) > Math.round(bot.rating)).length;
     $("rank").textContent = "#" + (above + 1);
-    const group = agent ? (all.length === 1 ? " agent" : " agents") : model ? " playing by hand" : " bots";
+    const group = agent ? (all.length === 1 ? " agent" : " agents") : model ? " reasoning trials" : " players";
     $("rank-of").textContent = "of " + all.length + group;
     $("record").textContent = record(bot);
     $("win-rate").textContent = winRate(bot);
@@ -234,7 +240,7 @@
         row.insertCell().textContent = String(g.round);
         row.insertCell().textContent = ENDINGS[g.reason]?.[g.result === "loss" ? 1 : 0] ?? g.reason;
         const replay = el("a", "Replay");
-        replay.href = "play.html?replay=" + encodeURIComponent("/api/arena/replays/" + encodeURIComponent(season) + "/" + encodeURIComponent(g.name));
+        replay.href = "play.html?" + context + "&replay=" + encodeURIComponent("/api/arena/replays/" + encodeURIComponent(g.season ?? season) + "/" + encodeURIComponent(g.name));
         row.insertCell().append(replay);
       }
       if (!chosen.length) {
@@ -271,7 +277,7 @@
     for (const g of list) {
       const row = body.insertRow();
       const player = el("a", g.player);
-      player.href = "player.html?id=" + encodeURIComponent(g.playerId);
+      player.href = "player.html?" + new URLSearchParams({id: g.playerId, league});
       row.insertCell().append(player);
       const where = row.insertCell();
       where.append(g.map, el("small", g.rated ? "Rated" : "Unrated"));
@@ -279,7 +285,7 @@
       row.insertCell().textContent = date.format(g.updatedAt);
       const result = flip[g.outcome];
       const replay = el("a", (RESULTS[result] ?? "Over") + " · Replay");
-      replay.href = "play.html?position=latest&replay=" + encodeURIComponent("/api/games/" + g.id + "/replay");
+      replay.href = "play.html?" + context + "&position=latest&replay=" + encodeURIComponent("/api/games/" + g.id + "/replay");
       const cell = row.insertCell();
       cell.className = result ?? "";
       cell.append(replay);
@@ -292,7 +298,7 @@
    * people can play it there while the PC is on (README: Hosted bots).
    */
   async function hosted() {
-    if (micro) return false;
+    if (micro || league === "minute") return false;
     try {
       const response = await fetch("/api/hosted", { cache: "no-store" });
       const data = response.ok ? await response.json() : null;
@@ -317,13 +323,13 @@
     if (!bot && !indexed && !elsewhere) {
       document.title = "Bot not found | Bitbath";
       $("name").textContent = "Bot not found";
-      $("back").href = micro ? "/?map=micro" : "/";
+      $("back").href = model ? back + "&view=rules" : back;
       $("status").textContent = "No bot called “" + id + "” is on the " + mapName + " leaderboard.";
       return;
     }
     header(bot, indexed, bots);
     // A bot the page can't run itself may be one the arena's PC hosts.
-    const playable = !!indexed?.play_page || await hosting;
+    const playable = !$("play-bot").hidden || await hosting;
     if (playable && !indexed?.play_page) {
       $("play-bot").href = "play.html?" + new URLSearchParams({ bot: "hosted:" + id, map: "islets" });
       $("play-bot").hidden = false;
@@ -357,15 +363,15 @@
         result: g.winner === 0 ? "draw" : g.winner === side ? "win" : "loss" };
     });
     if (list.length) {
-      $("games-note").textContent = "Season " + data.season + ". Every game is a replay you can step through.";
+      $("games-note").textContent = (model ? "Historical trial" : mapName) + " · Open a replay to step through the game.";
       matchups(list, bots, gameList(list, bots, data.season));
     } else if (!bot) {
       $("games-title").parentElement.hidden = true;
     } else {
       $("games-note").textContent = micro
-        ? "The Micro season's games weren't kept, so only its standing is here."
+        ? "Micro tournament replays aren’t available."
         : model ? "None of its games are on the site yet."
-        : "None of its games in " + data.season + " are on the site yet. The arena's runner sends them.";
+        : "No tournament games published for " + mapName + " yet.";
     }
     people(data.people, Boolean(bot && playable));
   }

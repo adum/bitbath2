@@ -3,14 +3,14 @@ import { againstBot, againstHuman, estimate, prior, provisionalThreshold } from 
 
 const initial = estimate(prior);
 const upgraded = new WeakSet();
-const gameColumns = "g.id, g.account_id, g.second_account_id, g.map_name, g.human_seat, g.opponent_elo, g.outcome";
+const gameColumns = "g.id, g.account_id, g.second_account_id, g.map_name, g.league, g.human_seat, g.opponent_elo, g.outcome";
 
 async function ratingWrites(db, game) {
-  const { id, account_id: owner, second_account_id: other, map_name: map, outcome } = game;
+  const { id, account_id: owner, second_account_id: other, map_name: map, league, outcome } = game;
   const players = other ? [owner, other] : [owner];
   const { results } = await db.prepare(`SELECT id, account_id, game_number, elo_after, posterior
-    FROM rating_changes WHERE account_id IN (?, ?) AND map_name = ? AND posterior IS NOT NULL`)
-    .bind(owner, other, map).all();
+    FROM rating_changes WHERE account_id IN (?, ?) AND map_name = ? AND league = ? AND posterior IS NOT NULL`)
+    .bind(owner, other, map, league).all();
   // A simultaneous replay may have already processed this game.
   if (game.legacyId && results.some(r => r.id >= game.legacyId)) return [];
   const previous = players.map(player => results.find(r => r.account_id === player));
@@ -28,12 +28,12 @@ async function ratingWrites(db, game) {
         WHERE game_id=? AND account_id=? AND game_number IS NULL`).bind(...values, id, player));
     } else {
       // The result write may have lost a race, been superseded or been retried.
-      writes.push(db.prepare(`INSERT INTO rating_changes (game_id, account_id, map_name, elo_before,
+      writes.push(db.prepare(`INSERT INTO rating_changes (game_id, account_id, map_name, league, elo_before,
         elo_after, game_number, deviation, rating_low, rating_high, posterior)
-        SELECT id, ?, map_name, ?, ?, ?, ?, ?, ?, ? FROM games
-        WHERE id=? AND outcome=? AND account_id=? AND map_name=? AND opponent_elo=?
+        SELECT id, ?, map_name, league, ?, ?, ?, ?, ?, ?, ? FROM games
+        WHERE id=? AND outcome=? AND account_id=? AND map_name=? AND league=? AND opponent_elo=?
         AND NOT EXISTS (SELECT 1 FROM rating_changes WHERE game_id=? AND account_id=?)`)
-        .bind(player, ...values, id, outcome, owner, map, game.opponent_elo, id, player));
+        .bind(player, ...values, id, outcome, owner, map, league, game.opponent_elo, id, player));
     }
     // Only the latest result needs the full distribution. Keep all historical summaries.
     if (last) writes.push(db.prepare(`UPDATE rating_changes SET posterior=NULL
@@ -90,44 +90,50 @@ export function withUncertainty({ rating_low, rating_high, ...row }) {
 }
 
 export async function personalRatings(db, id) {
-  const { results } = await db.prepare(`SELECT r.map_name AS map, r.elo_after AS elo, latest.games,
+  const { results } = await db.prepare(`SELECT r.map_name AS map, r.league, r.elo_after AS elo, latest.games,
       r.deviation, r.rating_low, r.rating_high
-    FROM (SELECT MAX(id) AS last, COUNT(*) AS games FROM rating_changes WHERE account_id = ? GROUP BY map_name) latest
+    FROM (SELECT MAX(id) AS last, COUNT(*) AS games FROM rating_changes WHERE account_id = ? GROUP BY map_name, league) latest
     JOIN rating_changes r ON r.id = latest.last`).bind(id).all();
-  return Object.fromEntries(Object.entries(ranked.names).map(([id, name]) => {
-    const row = results.find(r => r.map === name);
+  const ladders = { ...ranked.names, minute: "Islets" };
+  return Object.fromEntries(Object.entries(ladders).map(([id, name]) => {
+    const row = results.find(r => r.map === name && r.league === (id === "minute" ? "minute" : "fast"));
     if (!row) return [id, { ...initial, games: 0, provisional: true }];
-    const { map, ...rating } = row;
+    const { map, league, ...rating } = row;
     return [id, withUncertainty(rating)];
   }));
 }
 
 export function rankedStandings(db) {
   return db.prepare(`WITH latest AS (
-    SELECT MAX(id) AS last, COUNT(*) AS games FROM rating_changes GROUP BY account_id, map_name
+    SELECT MAX(id) AS last, COUNT(*) AS games FROM rating_changes GROUP BY account_id, map_name, league
   ), ladder AS (
-    SELECT a.id AS playerId, a.name, r.map_name AS map, r.elo_after AS elo, latest.games,
+    SELECT a.id AS playerId, a.name, r.map_name AS map, r.league, r.elo_after AS elo, latest.games,
       r.deviation, r.rating_low, r.rating_high,
-      RANK() OVER (PARTITION BY r.map_name ORDER BY r.elo_after DESC) AS rank
+      RANK() OVER (PARTITION BY r.map_name, r.league ORDER BY r.elo_after DESC) AS rank
     FROM latest JOIN rating_changes r ON r.id = latest.last JOIN accounts a ON a.id = r.account_id
   ) SELECT * FROM ladder WHERE rank <= 100 ORDER BY map, rank, games DESC, name COLLATE NOCASE`);
 }
 
 // The ledger includes one row per account at settlement, including both seats
 // of a rated challenge. Use it for eligibility, win rate and the latest Elo.
-export async function ratedAccounts(db, mapName) {
+export async function ratedAccounts(db, mapName, league = "fast", records = false) {
   const { results } = await db.prepare(`WITH records AS (
     SELECT r.account_id, MAX(r.id) AS latest, COUNT(*) AS games,
+      SUM(g.outcome = 'draw') AS draws,
+      MIN(g.api_revision IS NOT NULL AND g.second_account_id IS NULL AND g.hosted_bot IS NULL) AS apiOnly,
       SUM(CASE WHEN (r.account_id = g.account_id AND g.outcome = 'win')
                     OR (r.account_id = g.second_account_id AND g.outcome = 'loss')
                THEN 1 ELSE 0 END) AS wins
     FROM rating_changes r JOIN games g ON g.id = r.game_id
-    WHERE r.map_name = ? GROUP BY r.account_id
+    WHERE r.map_name = ? AND r.league = ? GROUP BY r.account_id
   )
   SELECT a.id, a.name, last.elo_after AS rating, records.games, records.wins,
-    last.deviation, last.rating_low, last.rating_high
+    last.deviation, last.rating_low, last.rating_high, records.draws, records.apiOnly
   FROM records JOIN accounts a ON a.id = records.account_id
     JOIN rating_changes last ON last.id = records.latest
-  ORDER BY rating DESC, a.name COLLATE NOCASE, a.id`).bind(mapName).all();
-  return results.map(withUncertainty);
+  ORDER BY rating DESC, a.name COLLATE NOCASE, a.id`).bind(mapName, league).all();
+  return results.map(({draws, apiOnly, ...row}) => ({
+    ...withUncertainty(row),
+    ...(records ? { draws, losses: row.games - row.wins - draws, type: apiOnly ? "code" : "human" } : {}),
+  }));
 }

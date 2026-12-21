@@ -3,6 +3,7 @@
   const $ = id => document.getElementById(id);
   const params = new URLSearchParams(location.search), selected = params.get("player");
   if (params.get("map")==="micro") $("map").value="micro";
+  else if (params.get("league")==="minute") $("map").value="minute";
   if (params.get("mode")==="unrated") $("mode").value="unrated";
   let session, version = 0, searchSeq = 0, pollSeq = 0, timer;
   const date = new Intl.DateTimeFormat(undefined,{month:"short",day:"numeric"});
@@ -43,7 +44,7 @@
       $("invites").replaceChildren(...invitations.map(c=>{
         const incoming=c.recipient===session.user.id, player=el("a",(incoming?"From ":"To ")+(incoming?c.senderName:c.recipientName));
         player.href=PlayerAccount.profileUrl(incoming?c.sender:c.recipient);
-        return row(player,[c.map==="micro"?"Micro":"Islets",c.rated?"Rated":"Unrated",date.format(c.created_at)].join(" · "),
+        return row(player,[c.map==="micro"?"Micro":c.league==="minute"?"Islets · 1 Minute":"Islets · Fast",c.rated?"Rated":"Unrated",date.format(c.created_at)].join(" · "),
           incoming?[action(c,"Accept"),action(c,"Decline")]:[action(c,"Cancel")]);
       }));
       if(!invitations.length)$("invites").append(el("p","No pending invitations.","muted"));
@@ -90,7 +91,9 @@
     event.preventDefault(); const button=event.submitter,v=version;
     button.disabled=true;
     try {
-      await api("",{recipient:$("recipient").value,map:$("map").value,rated:$("mode").value==="rated"});
+      const minute = $("map").value === "minute";
+      await api("",{recipient:$("recipient").value,map:minute?"islets":$("map").value,
+        league:minute?"minute":"fast",rated:$("mode").value==="rated"});
       if(v===version){$("form-status").textContent="Challenge sent.";await refresh();}
     } catch(e){if(v===version)$("form-status").textContent=e.message;}
     finally{button.disabled=false;}

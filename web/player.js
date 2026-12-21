@@ -2,6 +2,11 @@
 (() => {
   const $ = id => document.getElementById(id);
   const requested = new URLSearchParams(location.search).get("id");
+  const league = new URLSearchParams(location.search).get("league") === "minute" ? "minute" : "fast";
+  if (league === "minute") {
+    for (const a of document.querySelectorAll('nav a[href="/"], nav a[href="play.html"], nav a[href="humans.html"], nav [data-challenges], #new-match'))
+      a.search = "map=islets&league=minute";
+  }
   const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
   let version = 0, keyRequest = 0;
   function el(tag, text) {
@@ -30,7 +35,7 @@
     const row = document.createElement("tr");
     const cell = value => row.insertCell().append(value);
     cell(game.opponent);
-    cell(game.map);
+    cell(game.map === "Islets" ? "Islets · " + (game.league === "minute" ? "1 Minute" : "Fast") : game.map);
     const mode = game.rated ? "Rated" : "Unrated";
     row.lastElementChild.append(el("small", game.delta == null ? mode : mode + " · " + (game.delta > 0 ? "+" : "") + game.delta + " Elo"));
     cell(String(Math.max(1, game.round)));
@@ -47,13 +52,14 @@
       return row;
     }
     const link = el("a", resume ? "Resume" : game.outcome ? ({win:"Win", loss:"Loss", draw:"Draw"})[game.outcome] + " · Replay" : "View board");
-    link.href = resume ? "play.html?resume=" + encodeURIComponent(game.id) :
-      "play.html?position=latest&replay=" + encodeURIComponent("/api/games/" + game.id + "/replay");
+    const context = { map: game.map.toLowerCase(), league: game.league };
+    link.href = "play.html?" + new URLSearchParams(resume ? { ...context, resume: game.id } :
+      { ...context, position: "latest", replay: "/api/games/" + game.id + "/replay" });
     if (resume) link.className = "resume";
     cell(link);
     if (own && game.multiplayer && game.outcome) {
       const rematch = el("a","Rematch");
-      rematch.href="challenges.html?"+new URLSearchParams({player:game.opponentId,map:game.map.toLowerCase(),mode:game.rated?"rated":"unrated"});
+      rematch.href="challenges.html?"+new URLSearchParams({player:game.opponentId,map:game.map.toLowerCase(),league:game.league,mode:game.rated?"rated":"unrated"});
       const next=el("small",""); next.append(rematch); row.lastElementChild.append(next);
     }
     return row;
@@ -119,7 +125,7 @@
       for (const group of ["active", "finished"]) history(group, data[group], id, session, seq);
       $("details").hidden = false;
       if (!PlayerAccount.local && session?.user.id !== id) {
-        $("challenge-player").href="challenges.html?player="+encodeURIComponent(id);
+        $("challenge-player").href="challenges.html?"+new URLSearchParams({player:id,league});
         $("challenge-player").hidden=false;
       }
       if (session?.user.id === id) {

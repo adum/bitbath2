@@ -3,7 +3,8 @@
 // games, and the games of the bots players upload, with their replays. This
 // serves a bot's games and any of their replays, and the games people played
 // against the bot on the site, which the games table holds.
-import standings from "../web/islets-standings.js";
+import ranked from "../web/ranked-maps.js";
+import { leaguePage, playerWrites, publication, sources } from "./leagues.mjs";
 
 const json = (body, status = 200, cache = "no-store") => Response.json(body, { status, headers: { "Cache-Control": cache } });
 const error = (message, status) => json({ error: message }, status);
@@ -19,7 +20,9 @@ const MAX_REPLAY = 1500 * 1024;
 
 /** The runner: the names of the games the site has of a season, so it sends only the rest. */
 export async function publishedGames(env, url) {
-  const season = url.searchParams.get("season") || "";
+  const league = url.searchParams.get("league");
+  if (league !== null && !ranked.validLeague("islets", league)) return error("Invalid league.", 400);
+  const season = league ? publication(league) : url.searchParams.get("season") || "";
   if (!SEASON.test(season)) return error("Give the season, such as ?season=islets-3.", 400);
   const { results } = await env.DB.prepare("SELECT name FROM arena_games WHERE season = ?").bind(season).all();
   return json({ season, names: results.map(row => row.name) });
@@ -27,40 +30,54 @@ export async function publishedGames(env, url) {
 
 /** The runner: a batch of a season's games. A game the site has already is replaced. */
 export async function addGames(env, data) {
+  const league = data?.league;
+  if (league !== undefined && (!ranked.validLeague("islets", league) || data.season !== undefined))
+    return error("Send either a league or an archive key.", 400);
+  if (!league && (data?.players !== undefined || ["islets-minute", "islets-fast"].includes(data?.season)))
+    return error("Specify a league for timed publications.", 400);
+  const season = league ? publication(league) : data?.season;
   const games = Array.isArray(data?.games) ? data.games : null;
   const int = x => Number.isSafeInteger(x) && x >= 0;
-  if (!data || !SEASON.test(data.season ?? "") || !games || games.length > BATCH || !games.every(g => g &&
+  if (!data || !SEASON.test(season ?? "") || !games || games.length > BATCH || !games.every(g => g &&
       GAME.test(g.name ?? "") && BOT.test(g.p1 ?? "") && BOT.test(g.p2 ?? "") && int(g.seed) && [0, 1, 2].includes(g.winner) &&
       int(g.round) && typeof g.reason === "string" && g.reason.length <= 32 &&
       typeof g.replay === "string" && g.replay.length <= MAX_REPLAY))
-    return error(`Send a season and up to ${BATCH} games, each with its name, p1, p2, seed, winner (0 for a draw), ` +
+    return error(`Send a league or archive key and up to ${BATCH} games, each with its name, p1, p2, seed, winner (0 for a draw), ` +
       "round, reason, and replay (gzipped, in base64).", 400);
   const db = env.DB, now = Date.now();
-  if (games.length) await db.batch(games.map(g => db.prepare(`INSERT INTO arena_games
+  const players = league ? await playerWrites(db, league, data.players ?? [], games) : [];
+  if (!players) return error("Invalid league players, unknown opponent or change to a fixed rating.", 400);
+  if (games.length || players.length) await db.batch([...players, ...games.map(g => db.prepare(`INSERT INTO arena_games
       (season, name, p1, p2, seed, winner, round, reason, replay, published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (season, name) DO UPDATE SET p1 = excluded.p1, p2 = excluded.p2, seed = excluded.seed,
       winner = excluded.winner, round = excluded.round, reason = excluded.reason, replay = excluded.replay,
       published_at = excluded.published_at`)
-    .bind(data.season, g.name, g.p1, g.p2, g.seed, g.winner, g.round, g.reason, g.replay, now)));
+    .bind(season, g.name, g.p1, g.p2, g.seed, g.winner, g.round, g.reason, g.replay, now))]);
   return json({ added: games.length });
 }
 
 /** A bot's games in a season, and with its name on the Play page, the games people played against it there. */
 async function botGames(env, bot, url) {
-  const season = url.searchParams.get("season") || standings.season;
+  const archive = url.searchParams.get("season");
+  const league = url.searchParams.get("league") ?? (archive === publication("minute") ? "minute" : "fast");
+  const map = url.searchParams.get("map") ?? "islets";
+  if (!Object.hasOwn(ranked.names, map) || !ranked.validLeague(map, league)) return error("Invalid map or league.", 400);
+  const keys = archive && !url.searchParams.has("league") ? [archive] : sources(map, league);
+  const season = keys[0];
   if (!SEASON.test(season)) return error("Invalid season.", 400);
   const name = (url.searchParams.get("name") || "").slice(0, 128);
   const db = env.DB;
   const [games, people] = await db.batch([
-    db.prepare(`SELECT name, p1, p2, seed, winner, round, reason FROM arena_games
-      WHERE season = ? AND (p1 = ? OR p2 = ?) ORDER BY seed, name`).bind(season, bot, bot),
+    db.prepare(`SELECT season, name, p1, p2, seed, winner, round, reason FROM arena_games
+      WHERE season IN (SELECT value FROM json_each(?)) AND (p1 = ? OR p2 = ?) ORDER BY seed, name`).bind(JSON.stringify(keys), bot, bot),
     // A game against a bot has no second account. Its outcome is the person's.
     // A game against it where the arena's PC hosts it has its name.
     db.prepare(`SELECT g.id, g.account_id AS playerId, COALESCE(a.name, g.player_name) AS player, g.map_name AS map,
         g.human_seat AS seat, g.round, g.outcome, g.updated_at AS updatedAt, g.opponent_elo IS NOT NULL AS rated
       FROM games g LEFT JOIN accounts a ON a.id = g.account_id
       WHERE (g.opponent = ? OR g.hosted_bot = ?) AND g.second_account_id IS NULL AND g.outcome IS NOT NULL AND g.round >= 2
-      ORDER BY g.updated_at DESC, g.id LIMIT 100`).bind(name, bot),
+        AND g.map_name = ? AND g.league = ?
+      ORDER BY g.updated_at DESC, g.id LIMIT 100`).bind(name, bot, ranked.names[map], league),
   ]);
   return json({ season, bot, games: games.results, people: people.results });
 }
@@ -84,6 +101,7 @@ export async function arenaApi(env, request, url) {
     return error("Unknown endpoint.", 404);
   }
   const [, , , what, a, b, extra] = parts;
+  if ((what === "standings" || what === "games") && a === undefined) return leaguePage(env, what, url.searchParams);
   if (what === "bots" && BOT.test(a ?? "") && b === undefined) return botGames(env, a, url);
   if (what === "replays" && SEASON.test(a ?? "") && GAME.test(b ?? "") && extra === undefined) return replay(env, a, b);
   return error("Unknown endpoint.", 404);

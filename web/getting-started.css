@@ -37,6 +37,7 @@
 .actions a { font-size: .95rem; }
 .actions .play-map { padding: .6rem 1rem; }
 .more h2 { font-size: 1.15rem; }
+.more { grid-template-columns: repeat(3, minmax(0,1fr)); gap: 2rem; }
 
 @media (max-width: 51rem) {
   .intro { grid-template-columns: 1fr; gap: .4rem; padding-top: 2rem; }

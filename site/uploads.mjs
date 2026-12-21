@@ -5,6 +5,7 @@
 // and posts the ratings back. Nothing here runs a bot.
 import standings from "../web/islets-standings.js";
 import { addGames, publishedGames } from "./arena.mjs";
+import { ratedUploads } from "./leagues.mjs";
 import { hostRunner } from "./hosted.mjs";
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
@@ -119,12 +120,7 @@ async function mine(env, user) {
 
 /** Every rated version, best first, for the homepage's guest rows. */
 async function table(env) {
-  const { results } = await env.DB.prepare(`SELECT u.guest AS bot, u.name, u.version, a.name AS owner, a.id AS ownerId,
-      u.rating, u.rating_low, u.rating_high, u.games, u.wins, u.draws, u.losses, u.rated_at AS ratedAt
-    FROM uploads u JOIN accounts a ON a.id = u.account_id
-    WHERE u.status = 'rated' AND u.rating IS NOT NULL ORDER BY u.rating DESC, u.guest`).all();
-  return json({ season: standings.season, bots: results.map(({ rating_low, rating_high, ...row }) =>
-    ({ ...row, interval: [rating_low, rating_high] })) });
+  return json({ season: standings.season, bots: await ratedUploads(env.DB) });
 }
 
 // The runner's side. It authenticates with BITBATH_RUNNER_TOKEN, a secret set

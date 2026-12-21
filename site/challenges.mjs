@@ -9,10 +9,10 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 // A game has one replay and one row, but appears on both humans' records.
 // `hosted` marks a game against a bot that the arena's PC plays (site/hosted.mjs).
-export const participants = `(SELECT id, account_id, player_name, opponent, map_name, human_seat, round,
+export const participants = `(SELECT id, account_id, player_name, opponent, map_name, league, human_seat, round,
   outcome, updated_at, started_at, opponent_elo, second_account_id IS NOT NULL AS multiplayer, active_seat, api_revision,
   second_account_id AS opponent_id, hosted_bot IS NOT NULL AS hosted FROM games
-  UNION ALL SELECT id, second_account_id, opponent, player_name, map_name, 2, round,
+  UNION ALL SELECT id, second_account_id, opponent, player_name, map_name, league, 2, round,
   CASE outcome WHEN 'win' THEN 'loss' WHEN 'loss' THEN 'win' ELSE outcome END, updated_at, started_at,
   opponent_elo, 1, active_seat, api_revision, account_id, 0 FROM games WHERE second_account_id IS NOT NULL)`;
 const challengeRows = `SELECT c.*, a.name AS senderName, b.name AS recipientName FROM challenges c
@@ -70,7 +70,7 @@ export async function humanGame(env, user, id, params, body, action = "turns", b
   const seat = own ? row.human_seat : 2;
   const header = JSON.parse(row.header);
   const state = JSON.parse(row.api_state);
-  const describe = () => ({id, source:hosted ? "hosted" : "human", map:row.map_name, seat, opponent:own ? row.opponent : row.player_name,
+  const describe = () => ({id, source:hosted ? "hosted" : "human", map:row.map_name, league:row.league, seat, opponent:own ? row.opponent : row.player_name,
     ...(hosted ? {bot:row.hosted_bot} : {}),
     round:row.round, rated:!!header.rated, revision:row.api_revision, activeSeat:row.active_seat,
     yourTurn:row.active_seat === seat, drawOffer:row.outcome || hosted ? null : state.drawOffer ?? null, status:row.outcome ? "finished" : "in_progress",
@@ -134,12 +134,13 @@ async function accept(env, user, id) {
   const match = new Match(env.runtime);
   const header = match.start(invite.map,null,seed,invite[p1+"Name"],invite[p2+"Name"]);
   header.rated = !!invite.rated;
+  header.league = invite.league;
   header.map = maps[invite.map];
   const now = Date.now();
   await db.batch([
     db.prepare(`INSERT INTO games(id,account_id,second_account_id,player_name,opponent,map_name,human_seat,started_at,updated_at,
-      round,header,api_revision,api_state,active_seat,opponent_elo)
-      SELECT id,?,?,?,?,?,1,?,?,1,?,0,?,1,? FROM challenges WHERE id=? AND recipient=? ON CONFLICT(id) DO NOTHING`)
+      round,header,api_revision,api_state,active_seat,opponent_elo,league)
+      SELECT id,?,?,?,?,?,1,?,?,1,?,0,?,1,?,league FROM challenges WHERE id=? AND recipient=? ON CONFLICT(id) DO NOTHING`)
       .bind(invite[p1],invite[p2],invite[p1+"Name"],invite[p2+"Name"],maps[invite.map],now,now,JSON.stringify(header),match.snapshot(),
         invite.rated ? ranked.initial : null,id,user.id),
     db.prepare(`INSERT OR IGNORE INTO turns(game_id,seq,revision,data) SELECT id,1,1,? FROM games WHERE id=? AND second_account_id IS NOT NULL`)
@@ -156,7 +157,7 @@ async function accept(env, user, id) {
  * the unfinished games against bots, the most recently played first.
  */
 export async function currentGames(db, accountId) {
-  const {results} = await db.prepare(`SELECT id,opponent,opponent_id AS opponentId,map_name AS map,round,
+  const {results} = await db.prepare(`SELECT id,opponent,opponent_id AS opponentId,map_name AS map,league,round,
     updated_at AS updatedAt,opponent_elo IS NOT NULL AS rated,multiplayer,hosted,
     CASE WHEN multiplayer OR hosted THEN active_seat=human_seat END AS yourTurn FROM `+participants+`
     WHERE account_id=? AND outcome IS NULL ORDER BY multiplayer DESC,yourTurn DESC,updated_at DESC,id LIMIT 100`).bind(accountId).all();
@@ -189,7 +190,7 @@ export async function challengeApi(env,user,request,url,bodyOf) {
   }
   if (!id && request.method === "GET") {
     const [invites,games] = await db.batch([db.prepare(challengeRows+" WHERE c.sender=? OR c.recipient=? ORDER BY c.created_at DESC").bind(user.id,user.id),
-      db.prepare(`SELECT id,opponent,map_name AS map,round,opponent_elo IS NOT NULL AS rated,
+      db.prepare(`SELECT id,opponent,map_name AS map,league,round,opponent_elo IS NOT NULL AS rated,
         active_seat=human_seat AS yourTurn FROM `+participants+` WHERE account_id=? AND multiplayer AND outcome IS NULL
         ORDER BY yourTurn DESC,updated_at DESC,id`).bind(user.id)]);
     return json({invitations:invites.results,games:games.results});
@@ -198,12 +199,13 @@ export async function challengeApi(env,user,request,url,bodyOf) {
   if (!id) {
     const body = await bodyOf(request);
     if (!body || !uuid.test(body.recipient) || body.recipient === user.id) return error("Choose another player.",400);
-    const {map="islets",rated=true} = body;
-    if (!Object.hasOwn(maps,map) || typeof rated !== "boolean") return error("Choose Islets or Micro and a rating mode.",400);
+    const {map="islets",rated=true,league="fast"} = body;
+    if (!Object.hasOwn(maps,map) || !ranked.validLeague(map,league) || typeof rated !== "boolean")
+      return error("Choose a supported map, league and rating mode.",400);
     const inviteId = crypto.randomUUID();
-    const row = await db.prepare(`INSERT INTO challenges(id,sender,recipient,map,rated,created_at)
-      SELECT ?,?,id,?,?,? FROM accounts WHERE id=? ON CONFLICT DO NOTHING RETURNING id`)
-      .bind(inviteId,user.id,map,Number(rated),Date.now(),body.recipient).first();
+    const row = await db.prepare(`INSERT INTO challenges(id,sender,recipient,map,league,rated,created_at)
+      SELECT ?,?,id,?,?,?,? FROM accounts WHERE id=? ON CONFLICT DO NOTHING RETURNING id`)
+      .bind(inviteId,user.id,map,league,Number(rated),Date.now(),body.recipient).first();
     return row ? json({id:inviteId},201) : error("Player unavailable or an identical challenge is already pending.",409);
   }
   if (!uuid.test(id)) return error("Unknown invitation.",404);

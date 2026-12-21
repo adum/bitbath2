@@ -362,6 +362,12 @@
         </div>
       </section>
       <aside id="new-game-main" aria-label="Your game">
+        <label for="league-choice" id="league-label" class="field-label">League</label>
+        <select id="league-choice" aria-describedby="league-hint">
+          <option value="fast">Fast · 1 second + bank</option>
+          <option value="minute">1 Minute · 60 seconds</option>
+        </select>
+        <div id="league-hint" class="hint">Only the bot is timed. You have no time limit.</div>
         <div id="picked">
           <span class="field-label">Opponent</span>
           <div id="picked-name"></div>

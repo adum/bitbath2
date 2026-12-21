@@ -130,11 +130,15 @@ async function save(env, id, request, user) {
         Number.isSafeInteger(revision) && revision >= 1 && Number.isSafeInteger(at) && at > 0 && data);
       latest = Math.max(latest, Math.min(at, Date.now()));
       if (seq === 0) {
-        const { opponent, map, seat, header, rated = false } = data;
+        const { opponent, map, seat, header, rated = false, league = "fast" } = data;
         check(typeof rated === "boolean");
         check(typeof opponent === "string" && opponent.length <= 128 &&
           typeof map === "string" && map.length <= 48 && (seat === 1 || seat === 2) &&
           header?.type === "header" && Array.isArray(header.setup) && Array.isArray(header.players) && header.players.length === 2);
+        check(ranked.validLeague(map.toLowerCase(), league));
+        const bot = env.runtime?.bots?.list?.find(b => b.name === opponent);
+        if (league === "minute" && !ranked.board("islets", league).rows.some(r => r.bot === bot?.id))
+          return json({ error: "Choose a 1 Minute opponent." }, 400);
         let opponentElo = null;
         if (rated) {
           const mapId = map.toLowerCase();
@@ -143,17 +147,18 @@ async function save(env, id, request, user) {
           const setup = env.runtime.engine().setup(env.runtime.configs[mapId] + "\nseed = " + header.seed);
           if (setup.length !== header.setup.length || !setup.every((line, i) => line === header.setup[i]))
             return json({ error: "Rated games require the official map settings." }, 400);
-          const bot = env.runtime.bots.list.find(b => b.name === opponent);
-          opponentElo = ranked.opponentElo(mapId, bot?.id);
+          opponentElo = ranked.opponentElo(mapId, bot?.id, league);
         }
         header.rated = rated;
+        if (map === "Islets") header.league = league;
+        else delete header.league;
         header.opponentElo = opponentElo;
-        newGame = { id, account_id: user.id, second_account_id: null, map_name: map, human_seat: seat, opponent_elo: opponentElo };
+        newGame = { id, account_id: user.id, second_account_id: null, map_name: map, league, human_seat: seat, opponent_elo: opponentElo };
         header.players[seat - 1] = { ...header.players[seat - 1], name: user.name };
         writes.unshift(db.prepare(`INSERT INTO games
-          (id, account_id, player_name, opponent, map_name, human_seat, started_at, updated_at, header, opponent_elo)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
-          .bind(id, user.id, user.name, opponent, map, seat, at, latest, JSON.stringify(header), opponentElo));
+          (id, account_id, player_name, opponent, map_name, league, human_seat, started_at, updated_at, header, opponent_elo)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
+          .bind(id, user.id, user.name, opponent, map, league, seat, at, latest, JSON.stringify(header), opponentElo));
       } else {
         check(Number.isSafeInteger(data.round) && data.round >= 0);
         round = Math.max(round, data.round);
@@ -201,7 +206,7 @@ async function scoreboard(db) {
       FROM ${participants} GROUP BY account_id
       ORDER BY (COUNT(outcome) > 0) DESC, wins DESC, 1.0 * COUNT(CASE WHEN outcome = 'win' THEN 1 END)
       / NULLIF(COUNT(outcome), 0) DESC, finished DESC, name COLLATE NOCASE LIMIT 100`),
-    db.prepare(`SELECT g.id, g.account_id AS playerId, player_name AS player, opponent, human_seat AS seat, g.map_name AS map, round, outcome,
+    db.prepare(`SELECT g.id, g.account_id AS playerId, player_name AS player, opponent, human_seat AS seat, g.map_name AS map, g.league, round, outcome,
       updated_at AS updatedAt, second_account_id AS opponentId, opponent_elo IS NOT NULL AS rated, r.elo_before AS eloBefore, r.elo_after AS eloAfter,
       hosted_bot IS NOT NULL AS hosted FROM games g LEFT JOIN rating_changes r ON r.game_id = g.id AND r.account_id=g.account_id WHERE round >= 2 ORDER BY updated_at DESC, g.id LIMIT 12`),
     rankedStandings(db),
@@ -216,7 +221,7 @@ async function profile(db, id, viewer, params) {
   if (![active, finished].every(n => Number.isSafeInteger(n) && n >= 0)) return json({ error: "Invalid page." }, 400);
   const limit = 15;
   const own = viewer?.id === id;
-  const games = (unfinished, offset) => db.prepare(`SELECT g.id, opponent, g.map_name AS map, round, outcome,
+  const games = (unfinished, offset) => db.prepare(`SELECT g.id, opponent, g.map_name AS map, g.league, round, outcome,
     updated_at AS updatedAt, opponent_elo IS NOT NULL AS rated, elo_after - elo_before AS delta,
     multiplayer, hosted, opponent_id AS opponentId, active_seat=human_seat AS yourTurn
     FROM ${participants} g LEFT JOIN rating_changes r ON r.game_id = g.id AND r.account_id=g.account_id WHERE g.account_id = ?
@@ -240,14 +245,14 @@ async function resume(db, id, user) {
   const [, game, turns] = await db.batch([
     db.prepare("UPDATE games SET api_write_id = ? WHERE id = ? AND account_id = ? AND api_revision IS NULL AND outcome IS NULL")
       .bind(writer, id, user.id),
-    db.prepare("SELECT header, opponent, map_name AS map, human_seat AS seat, api_revision AS revision, outcome, hosted_bot FROM games WHERE id = ? AND account_id = ? AND second_account_id IS NULL")
+    db.prepare("SELECT header, opponent, map_name AS map, league, human_seat AS seat, api_revision AS revision, outcome, hosted_bot FROM games WHERE id = ? AND account_id = ? AND second_account_id IS NULL")
       .bind(id, user.id),
     db.prepare("SELECT t.seq, t.revision, t.data FROM turns t JOIN games g ON g.id = t.game_id WHERE g.id = ? AND g.account_id = ? AND g.outcome IS NULL ORDER BY t.seq")
       .bind(id, user.id),
   ]);
   const row = game.results[0];
   if (!row) return json({ error: "Game not found." }, 404);
-  if (row.outcome) return json({ error: "This game has finished.", finished: true }, 409);
+  if (row.outcome) return json({ error: "This game has finished.", finished: true, map: row.map, league: row.league }, 409);
   // A game against a hosted bot is played as a match, which the page opens instead.
   if (row.hosted_bot != null) return json({ error: "This game is played as a match.", match: id }, 409);
   return json({ id, map: row.map, opponent: row.opponent, seat: row.seat, revision: row.revision,
@@ -304,8 +309,10 @@ export default {
       }
       if (path === "/api/leaderboard/accounts" && request.method === "GET") {
         const map = url.searchParams.get("map") ?? "islets";
-        if (!Object.hasOwn(ranked.names, map)) return json({ error: "Choose Islets or Micro." }, 400);
-        return json({ accounts: await ratedAccounts(env.DB, ranked.names[map]) });
+        const league = url.searchParams.get("league") ?? "fast";
+        if (!Object.hasOwn(ranked.names, map) || !ranked.validLeague(map, league))
+          return json({ error: "Choose a supported map and league." }, 400);
+        return json({ accounts: await ratedAccounts(env.DB, ranked.names[map], league, url.searchParams.has("league")) });
       }
       if (path === "/api/scoreboard" && request.method === "GET") return await scoreboard(env.DB);
       const [, , route, id, suffix] = path.split("/");

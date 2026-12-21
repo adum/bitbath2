@@ -145,6 +145,20 @@ test("human invitations, private turns and two-sided map ratings", async () => {
     const profile=await (await req("players/"+p.user.id,p.token)).json();
     assert.deepEqual(profile.ratings.islets,{elo:1000,games:1,deviation:298,interval:[510,1490],provisional:true});
   }
+  const minute = {recipient:bob.user.id,league:"minute",map:"islets",rated:true};
+  assert.equal((await req("challenges",alice.token,{...minute,map:"micro"})).status,400);
+  const slow = await (await req("challenges",alice.token,minute)).json();
+  assert.equal((await action(slow.id,"accept",bob)).status,200);
+  const match = "matches/"+slow.id;
+  const opened = await (await req(match,alice.token)).json();
+  assert.equal(opened.game.league,"minute");
+  assert.equal(opened.header.league,"minute");
+  assert.equal((await req(match+"/resign",alice.token,{revision:0})).status,200);
+  const standings = await leaderboard("islets&league=minute");
+  assert.equal(standings.length,2);
+  assert.equal(standings[0].id,bob.user.id);
+  assert.equal(standings[0].rating,1168);
+  assert.deepEqual(await leaderboard("islets"),drawn);
   configs.micro += "\nround_limit = 1";
   ({id}=await invite(false,"micro"));
   await action(id,"accept",bob);
@@ -380,9 +394,12 @@ test("upgrade replays settled games once, in ledger order, on independent ladder
     db.prepare(`INSERT INTO rating_changes (game_id,account_id,map_name,elo_before,elo_after)
       VALUES (?,?,?,1000,1016)`).bind(String(i), account, map).all();
   }
-  const games = () => db.prepare("SELECT * FROM games ORDER BY id").all().results;
+  const games = () => db.prepare("SELECT * FROM games ORDER BY id").all().results
+    .map(game => ({ league: "fast", ...game }));
   const original = games();
   db.exec(readFileSync(new URL("./drizzle/0010_bayesian_ratings.sql", import.meta.url), "utf8"));
+  db.exec(readFileSync(new URL("./drizzle/0011_leagues.sql", import.meta.url), "utf8"));
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM games WHERE league != 'fast'").first().n, 0);
   const read = async () => (await worker.fetch(new Request("https://game.test/api/scoreboard"), { DB: db })).json();
   const [one, two] = await Promise.all([read(), read()]);
   assert.deepEqual(one, two);
@@ -611,7 +628,7 @@ test("personal API keys, private games, revisions and full server matches", asyn
   const myRatings = async () => (await (await api("v1/me", key)).json()).ratings;
   const microEstimate = estimate(againstBot(prior, micro.opponentElo, { win: 1, draw: 0.5, loss: 0 }[micro.outcome]));
   assert.equal(micro.ratingChange.after, microEstimate.elo);
-  assert.deepEqual(await myRatings(), { micro: { ...microEstimate, games: 1, provisional: true }, islets: unrated });
+  assert.deepEqual(await myRatings(), { micro: { ...microEstimate, games: 1, provisional: true }, islets: unrated, minute: unrated });
   assert.equal(micro.view, null);
   assert.equal((await api("v1/games/" + micro.id + "/turns", key, { revision: micro.revision, orders: [] })).status, 409);
   assert.equal((await (await api("v1/games/current", key)).json()).game.id, game.id);
@@ -696,6 +713,25 @@ test("personal API keys, private games, revisions and full server matches", asyn
   assert.equal(saved.headers.get("X-Rating-Before"), "1000");
   assert.equal((await api(single, token, packet)).headers.get("X-Rating-After"), saved.headers.get("X-Rating-After"));
   assert.equal((await myRatings()).islets.games, 4);
+  const slowId = crypto.randomUUID();
+  assert.equal((await begin(slowId, { ...metadata, league: "slow" })).status, 400);
+  assert.equal((await begin(slowId, { ...metadata, league: "minute" })).status, 400);
+  assert.equal((await begin(slowId, { ...metadata, league: "minute", opponent: "Naval" })).status, 204);
+  assert.equal((await end(slowId, 2)).status, 204);
+  const me = await myRatings();
+  assert.equal(me.minute.games, 1);
+  assert.equal(me.minute.elo, 1213);
+  assert.equal(me.islets.games, 4);
+  const minuteGames = async filter => (await (await api("arena/games?league=minute&filter=" + filter)).json()).games;
+  const [slowGame] = await minuteGames("reference");
+  assert.equal(slowGame.winner, 2);
+  assert.equal(slowGame.seats[0].id, "naval");
+  assert.equal(slowGame.seats[1].id, account.id);
+  assert.deepEqual(await minuteGames("human"), [slowGame]);
+  assert.deepEqual(await minuteGames("coding-eval"), []);
+  const minuteBoard = (await (await api("arena/standings?league=minute")).json()).players;
+  assert.equal(minuteBoard.find(p => p.id === account.id).wins, 1);
+  assert.equal(minuteBoard.find(p => p.id === "naval").rating, 1000);
   // A second account plays evenly against an anchor. Its displayed rating
   // stays constant, but becomes established as evidence accumulates.
   packet[1].data.winner = 0;

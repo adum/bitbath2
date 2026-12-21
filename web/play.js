@@ -385,8 +385,10 @@
       V.append("T " + player, this.turn);
       this.turnStart = performance.now();
       const c = this.world.c;
-      const bank = clock ? c.time_bank_ms || 5000 : 0;
-      const time = clock ? bank + (c.time_increment_ms || 1000) : 0;
+      const league = v.replay.header.league;
+      const previous = clock && league && v.replay.turns.findLast(t => t.player === player && t.ended);
+      const { bank, time } = clock && league ? RankedMaps.turnClock(league, c, previous) :
+        { bank: clock ? c.time_bank_ms || 5000 : 0, time: clock ? (c.time_bank_ms || 5000) + (c.time_increment_ms || 1000) : 0 };
       this.turn.time_ms = time;
       this.turn.bank_ms = bank;
       const lines = v.engine.turnMessage(time, bank);
@@ -456,7 +458,7 @@
         // Only taking the last city of a player ends the game mid-turn.
         if (reply[reply.length - 1] === "OK captured" && v.engine.seek(v.steps).outcome) over = true;
         return reply;
-      }, v.replay.script);
+      }, v.replay.script, v.replay.header.league && turn.time_ms ? turn.time_ms : undefined);
       // A built-in bot has played by now. A bot on disk takes a while, and
       // may fail: then it forfeits, once its turn has been played out.
       try {
@@ -3182,7 +3184,7 @@
         });
         this.mapName = map?.name || "Game";
       }
-      $("map-name").textContent = this.mapName;
+      $("map-name").textContent = this.mapName + (v.replay.header.league === "minute" ? " · 1 Minute" : "");
       $("map-info").textContent = this.mapName + " · " + this.world.width + " × " + this.world.height + " · " + v.replay.header.map;
       let status = this.botName + " is moving…";
       if (this.over && result) status = !result.winner ? "Draw" : (result.winner === this.human ? "You won by " : "You lost by ") + result.reason;
@@ -4103,7 +4105,7 @@
       if (data.game.result) {
         this.close();
         // The replay plays this seat's end-of-game show: see `ended` below.
-        location.replace("play.html?position=latest&ended=" + this.human + "&replay="+encodeURIComponent(data.game.replayUrl));
+        location.replace(matchReplay(data.game) + "&ended=" + this.human);
         return;
       }
       // The turn has come back to this seat.
@@ -4201,6 +4203,17 @@
     }
   }
 
+  function matchReplay(game) {
+    return "play.html?" + new URLSearchParams({ map: game.map?.toLowerCase() || "islets", league: game.league || "fast",
+      position: "latest", replay: game.replayUrl });
+  }
+
+  function restoreLeague(map, league) {
+    if (map === "Islets" || map === "Micro") pickMap(map.toLowerCase());
+    $("league-choice").value = league === "minute" ? "minute" : "fast";
+    offerOpponents();
+  }
+
   async function openMatch(id) {
     const session = await PlayerAccount.requireUser();
     if (session.local && !/^[a-f0-9]{24}$/.test(id)) throw new Error("Open the game link from the local agent runner.");
@@ -4210,9 +4223,10 @@
     const data = await game.request("");
     if (PlayerAccount.session?.token !== session.token) throw new Error("Your account has changed.");
     if (data.game.result) {
-      location.replace("play.html?position=latest&replay="+encodeURIComponent(data.game.replayUrl));
+      location.replace(matchReplay(data.game));
       return;
     }
+    restoreLeague(data.game.map, data.game.league);
     game.world = new Kit.World(data.header.setup);
     game.human = data.game.seat; game.botName = data.game.opponent;
     // A bot the arena's PC hosts: its turns take a few seconds, and only while the PC is on.
@@ -4270,12 +4284,13 @@
         return;
       }
       if (saved.finished) {
-        location.replace("play.html?position=latest&replay=" + encodeURIComponent("/api/games/" + id + "/replay"));
+        location.replace(matchReplay({ ...saved, replayUrl: "/api/games/" + id + "/replay" }));
         return;
       }
       throw new Error(saved.error || "Could not resume this game.");
     }
     const {header, seat, turns} = saved;
+    restoreLeague(saved.map, header.league);
     const server = saved.revision != null;
     const opponent = opponents.find(b => b.name === saved.opponent);
     if (!server && !opponent) throw new Error("The opponent for this game is unavailable.");
@@ -4356,19 +4371,22 @@
 
   /**
    * Starts a game against a bot: one built into the page, or one on disk.
-   * @param {{bot: string, map: string, human: number, seed: number, rated?: boolean}} options
+   * @param {{bot: string, map: string, human: number, seed: number, rated?: boolean, league?: string}} options
    */
   async function start(options) {
     const session = await PlayerAccount.requireUser();
     const requested = opponents.find((b) => b.id === options.bot);
-    if (requested?.hosted) return startHosted(requested, options, session);
+    if (options.league) $("league-choice").value = options.league;
     const map = initialMap(options.map, requested);
     const kind = requested || defaultOpponent(map);
+    const league = chosenLeague(map);
+    if (options.league && options.league !== league) throw new Error("Choose an available league for this map.");
+    if (!canPlayMap(kind, map)) throw new Error(kind.name + " is unavailable for this map and league.");
+    if (kind.hosted) return startHosted(kind, options, session);
     const official = Object.hasOwn(RankedMaps.names, map.id);
     // A page that plays without an account has no ratings, and records nothing.
     const rated = !session.local && (options.rated ?? official);
     if (rated && !official) throw new Error("Only Islets and Micro support rated games.");
-    if (!canPlayMap(kind, map)) throw new Error(kind.name + " cannot play " + map.name + ".");
     const human = options.human === 2 ? 2 : 1;
     const engine = await V.engine();
     const setup = engine.setup(map.config + "\nseed = " + options.seed);
@@ -4378,6 +4396,7 @@
       map: "seed:" + options.seed,
       seed: options.seed,
       rated,
+      ...(map.id === "islets" ? { league } : {}),
       players: names.map((name, index) => ({ name, command: index + 1 === human ? "a person in the browser" : kind.command })),
       setup,
     });
@@ -4387,7 +4406,7 @@
     const game = new Game(human, bot, kind.name);
     game.world = new Kit.World(setup);
     try {
-      if (!session.local) game.recording = await GameRecording.start({ opponent: kind.name, map: map.name, seat: human, rated, header }, session);
+      if (!session.local) game.recording = await GameRecording.start({ opponent: kind.name, map: map.name, league, seat: human, rated, header }, session);
     } catch (error) {
       if (bot.stop) bot.stop();
       throw error;
@@ -4401,6 +4420,7 @@
     // not bring that back in place of this game.
     try {
       const url = new URL(location.href);
+      url.searchParams.set("league", league);
       url.searchParams.delete("replay");
       url.searchParams.delete("match");
       url.searchParams.delete("position");
@@ -4472,7 +4492,7 @@
 
   /** What sort of bot one is: "Reference bot", "LLM entry", "Guest" or "Sample bot". @param {any} kind */
   function botSort(kind) {
-    return kind.guest || kind.hostKind === "guest" ? "Guest" : { reference: "Reference bot", sample: "Sample bot", entry: "LLM entry" }[/** @type {string} */ (kind.kind)] || "";
+    return kind.guest || kind.hostKind === "guest" ? "Code" : { reference: "Reference", sample: "Code", entry: "Coding Eval" }[/** @type {string} */ (kind.kind)] || "";
   }
 
   /** The language a bot is written in, if it's known. @param {any} kind */
@@ -4613,6 +4633,10 @@
   }
 
   const query = new URLSearchParams(location.search);
+  $("league-choice").value = query.get("league") === "minute" ? "minute" : "fast";
+  function chosenLeague(map) {
+    return map.id === "islets" && $("league-choice").value === "minute" ? "minute" : "fast";
+  }
   // A match that ended while it was open here: once its replay has loaded,
   // the seat that played it sees its end-of-game show. Reloading doesn't
   // show it again.
@@ -4650,7 +4674,8 @@
   }
 
   /** Whether a bot is made for a map, and knows its rules. @param {any} bot @param {any} map */
-  function canPlayMap(bot, map) {
+  function canPlayMap(bot, map, league = chosenLeague(map)) {
+    if (league === "minute" && !RankedMaps.board("islets", league).rows.some(r => r.bot === bot.id)) return false;
     const has = (/** @type {string[] | "any"} */ list, /** @type {string} */ name) => list === "any" || list.includes(name);
     return has(bot.maps, map.id) && has(bot.rules, map.rules || "classic");
   }
@@ -4690,7 +4715,7 @@
         "Guests are rated in a table of their own, apart from the season's, so the two scales differ a little." + others];
     }
     if (map.id === "islets") {
-      const row = ISLETS_STANDINGS.rows.find((/** @type {any} */ r) => r.bot === kind.rated);
+      const row = RankedMaps.board(map.id, chosenLeague(map)).rows.find((/** @type {any} */ r) => r.bot === kind.rated);
       if (!row) return ["", "Unrated in the Islets arena."];
       const elo = String(Math.round(row.rating));
       return [elo, "Islets arena rating: " + elo + "."];
@@ -4723,14 +4748,16 @@
     rated.disabled = !official || unrated;
     rated.checked = official && !unrated && preferRated;
     $("unrated-match").checked = !rated.checked;
-    const mine = PlayerAccount.session?.ratings?.[map.id];
+    const minute = chosenLeague(map) === "minute";
+    const ladder = map.id === "islets" ? (minute ? "1 Minute" : "Fast") : map.name;
+    const mine = PlayerAccount.session?.ratings?.[minute ? "minute" : map.id];
     const hint = $("rating-hint");
-    const personal = mine?.games ? "Your " + map.name + " Elo is " + mine.elo.toLocaleString() +
+    const personal = mine?.games ? "Your " + ladder + " Elo is " + mine.elo.toLocaleString() +
       (mine.provisional ? " (provisional)" : "") + "." : "";
     hint.textContent = !official ? "Unrated map. Rated play is available on Islets and Micro."
       : unrated ? kind.name + " has no rating yet, so games against it are unrated."
       : !rated.checked ? "This game won't change your rating."
-      : personal || "The result counts toward your " + map.name + " rating.";
+      : personal || "The result counts toward your " + ladder + " rating.";
     if (!rated.checked || !mine) return;
     // Suggest a close match, but keep the player's selection until they opt in.
     let closest, gap = Infinity;
@@ -4784,6 +4811,12 @@
    */
   function offerOpponents() {
     const map = pickedMap();
+    const params = new URLSearchParams({ map: map.id === "micro" ? "micro" : "islets", league: chosenLeague(map) });
+    for (const a of document.querySelectorAll("a[data-challenges]")) a.href = "challenges.html?" + params;
+    document.querySelector("a.home-link.brand").href = "index.html?" + params;
+    for (const id of ["league-choice", "league-label", "league-hint"]) $(id).hidden = map.id !== "islets";
+    $("league-hint").textContent = chosenLeague(map) === "minute"
+      ? "The bot gets 60 fresh seconds each turn. You’re untimed." : "The bot can bank time. You’re untimed.";
     const list = $("opponent");
     const previous = pickedOpponent();
     const fits = (/** @type {string} */ id) => {
@@ -4828,6 +4861,7 @@
     showPickedOpponent();
   }
   $("map-size").addEventListener("change", offerOpponents);
+  $("league-choice").addEventListener("change", offerOpponents);
   $("opponent").addEventListener("change", describe);
   offerOpponents();
 
@@ -4886,7 +4920,7 @@
       .then((/** @type {any} */ data) => {
         if (!data?.online || !islets) return;
         for (const b of data.bots) {
-          if (opponents.some((o) => o.id === b.id && canPlayMap(o, islets))) continue;
+          if (opponents.some((o) => o.id === b.id && canPlayMap(o, islets, "fast"))) continue;
           const season = ISLETS_STANDINGS.rows.some((/** @type {any} */ r) => r.bot === b.id);
           const item = {
             id: "hosted:" + b.id,
@@ -5126,7 +5160,10 @@
   });
   window.addEventListener("bitbath-rating-saved", event => {
     const { id, before, after } = /** @type {CustomEvent} */ (event).detail;
-    if (current?.recording?.id === id) $("rating-result").textContent = current.recording.map + " Elo " + before + " → " + after;
+    if (current?.recording?.id === id) {
+      const label = v.replay.header.league === "minute" ? "1 Minute" : current.recording.map === "Islets" ? "Fast" : current.recording.map;
+      $("rating-result").textContent = label + " Elo " + before + " → " + after;
+    }
     if (choosing()) PlayerAccount.refresh().then(describeRating).catch(() => {});
   });
   window.addEventListener("bitbath-game-superseded", event => {

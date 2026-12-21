@@ -66,8 +66,8 @@ class ReferenceOpponent {
     }
   }
 
-  async turn(lines, send, script) {
-    const orders = await this.request({ action: "turn", lines, steps: script.slice(this.synced) });
+  async turn(lines, send, script, timeout) {
+    const orders = await this.request({ action: "turn", lines, steps: script.slice(this.synced) }, timeout);
     for (const { line, reply } of orders) {
       const actual = send(line);
       if (actual === null) break;

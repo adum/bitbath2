@@ -14,7 +14,8 @@
     entry.append(details, controls);
     return entry;
   }
-  const facts = g => [g.map, g.rated ? "Rated" : "Unrated", "Round " + Math.max(1, g.round)];
+  const facts = g => [g.map === "Islets" ? "Islets · " + (g.league === "minute" ? "1 Minute" : "Fast") : g.map,
+    g.rated ? "Rated" : "Unrated", "Round " + Math.max(1, g.round)];
   function person(g) {
     const name = el("a", g.opponent);
     name.href = PlayerAccount.profileUrl(g.opponentId);

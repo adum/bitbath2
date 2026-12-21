@@ -1,0 +1,188 @@
+/* The homepage uses the site's navigation, account controls and bot marks. */
+.league-page {
+  --fog: #191f1c;
+  --selected: #223936;
+  --action: #95daca;
+  --muted: #bac4bd;
+  --violet: #ceaff0;
+  --green: #8bd6ab;
+  --amber: #f3b184;
+  --blue: #9ebfff;
+}
+@media (prefers-color-scheme: light) {
+  .league-page {
+    --ink: #fff; --paper: #191f25; --line: #e2e3de; --soft: #596470;
+    --fog: #f7f6f1; --selected: #eaf1fd; --action: #255cbb; --muted: #57616a;
+    --violet: #7850a1; --green: #246c50; --amber: #a65012; --blue: #255cbb;
+  }
+  .league-page .site-header { background: var(--ink); }
+  .league-page .nav-inner nav a[aria-current] { border-color: var(--paper); }
+  .league-page .bot-mark { background: #edf1f3; color: var(--muted); }
+  .league-page .mark-gpt { background: #e2f4eb; color: var(--green); }
+  .league-page .mark-gemini { background: #f1eafa; color: var(--violet); }
+  .league-page .mark-claude { background: #faede2; color: var(--amber); }
+}
+.league-page .nav-inner { min-height: 54px; }
+.league-page main { font-size: .9rem; line-height: 1.45; }
+.league-page main button { background: transparent; color: inherit; border: 0; padding: 0; }
+.league-page main button:disabled { cursor: default; opacity: .48; }
+.league-page main a { text-decoration: none; }
+.league-page main a:hover, .league-page .recent-heading button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.league-page main svg { display: block; flex-shrink: 0; }
+.glyph, #leagues svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+.glyph.human { color: var(--green); }
+.glyph.code { color: var(--blue); }
+.glyph.agent, .glyph.reasoning-eval { color: var(--violet); }
+.glyph.coding-eval { color: var(--amber); }
+.glyph.reference, .glyph.lock { color: var(--muted); }
+.glyph.lock { width: 14px; height: 14px; }
+.league-banner {
+  position: relative; isolation: isolate; margin-top: 18px; border-radius: 10px; overflow: hidden;
+  background: var(--fog); padding: 20px 24px;
+}
+#league-terrain { position: absolute; z-index: -1; width: 46%; height: 100%; top: 0; right: 0; object-fit: cover;
+  object-position: 41% 53%; transform: scale(1.35); transform-origin: right;
+  mask-image: linear-gradient(90deg, transparent 14%, #000 62%); }
+.league-title, #leagues, #leagues button, #league-pages, #league-key, #start-league, .league-action,
+.player-identity, .recent-heading, .league-paging, .league-footer { display: flex; align-items: center; }
+.league-title { gap: 22px; }
+.league-title h1 { margin: 0; font: 680 1.95rem/1.15 var(--display); letter-spacing: -.045em; }
+#leagues { background: var(--ink); padding: 3px; border: 1px solid var(--line); border-radius: 9px; gap: 3px; }
+#leagues button { gap: 6px; min-height: 34px; padding: 5px 13px; font-size: .85rem; font-weight: 550; border-radius: 6px; color: var(--muted); }
+#leagues button:hover { background: var(--fog); }
+#leagues button[aria-pressed=true] { background: var(--paper); color: var(--ink); }
+#leagues small { padding-left: 7px; font-size: .76rem; border-left: 1px solid; opacity: .8; }
+#clock-rule { margin: 9px 0 0; max-width: 56%; font-size: .85rem; color: var(--muted); }
+#start-league { position: absolute; top: 50%; transform: translateY(-50%); right: 24px; gap: 8px;
+  background: var(--ink); color: var(--paper); padding: 9px 16px; font-size: .85rem; font-weight: 650;
+  box-shadow: 0 2px 7px #12171533; border-radius: 7px; }
+#league-pages { min-height: 54px; gap: 26px; border-bottom: 1px solid var(--line); }
+#league-pages button { color: var(--muted); font-weight: 550; align-self: stretch; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+#league-pages button:hover, #league-pages button[aria-pressed=true] { color: var(--action); }
+#league-pages button[aria-pressed=true] { font-weight: 650; border-color: currentColor; }
+#league-key { margin-left: auto; gap: 6px; color: var(--muted); font-size: .8rem; }
+#league-content { padding-top: 15px; }
+#league-content.with-filters { display: grid; grid-template-columns: 200px minmax(0,1fr); gap: 22px; }
+#player-filters { border-right: 1px solid var(--line); padding-right: 16px; }
+#player-filters button { display: flex; width: 100%; align-items: center; min-height: 36px; gap: 9px;
+  border-radius: 7px; padding: 6px 9px; text-align: left; font-size: .85rem; white-space: nowrap; }
+#player-filters .filter-heading { text-transform: uppercase; letter-spacing: .085em; font-weight: 650; font-size: .69rem; color: var(--muted); min-height: 30px; }
+#player-filters button:hover, #player-filters button[aria-pressed=true] { color: var(--action); background: var(--selected); }
+#player-filters button[aria-pressed=true] { font-weight: 650; }
+.type-group { margin-top: 12px; }
+.type-group + .type-group { border-top: 1px solid var(--line); padding-top: 12px; }
+.filter-size { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--muted); font-size: .77rem; }
+#league-results { min-width: 0; }
+.league-table { width: 100%; border-collapse: collapse; font-size: .89rem; font-variant-numeric: tabular-nums; }
+.league-table :is(td,th) { padding: 7px; text-align: right; border-bottom: 1px solid var(--line); }
+.league-table th { padding-bottom: 11px; font-size: .77rem; color: var(--muted); font-weight: 500; white-space: nowrap; }
+.league-table td { height: 46px; }
+.league-table .position { width: 7%; text-align: center; padding-left: 0; color: var(--muted); }
+.league-table .entry, .league-table .seat, .league-table .category { text-align: left; }
+.league-table .entry { width: 32%; }
+.league-table .category { color: var(--muted); font-size: .83rem; white-space: nowrap; }
+.league-table :is(.league-elo,.record,.metric) { white-space: nowrap; }
+.league-table .league-elo { font-weight: 650; }
+.league-elo .lock { display: inline-block; margin-right: 5px; vertical-align: -1px; }
+.league-table .more { width: 28px; padding: 0; color: var(--muted); }
+.league-table .more a { display: grid; place-items: center; min-height: 34px; }
+.league-table tbody tr:hover { background: var(--fog); }
+.league-table:not(.league-games) tbody tr { cursor: pointer; }
+.player-identity { gap: 10px; }
+.player-identity > :is(.bot-mark,.glyph) { width: 28px; height: 28px; flex: 0 0 28px; border-radius: 8px; }
+.player-identity > .glyph { padding: 5px; background: color-mix(in srgb,currentColor 10%,var(--ink)); }
+.player-identity > div { min-width: 0; }
+.player-identity .bot-mark svg { width: 19px; height: 19px; }
+.league-name { font-weight: 600; overflow-wrap: anywhere; }
+.league-table small, .league-owner { display: block; color: var(--muted); font-size: .76rem; overflow-wrap: anywhere; }
+.league-table .inline-type { display: none; }
+.league-note, #league-status, .empty-league { font-size: .83rem; color: var(--muted); margin: 12px 0; }
+#league-status:empty { display: none; }
+.empty-league { margin-top: 0; padding: 16px; border-radius: 8px; background: var(--fog); }
+.league-page h2 { font-size: 1rem; margin: 0; font-weight: 620; }
+.recent-heading { justify-content: space-between; margin: 20px 0 4px; }
+.recent-heading button, .league-action, .league-paging button { color: var(--action) !important; font-weight: 550; font-size: .84rem; }
+.league-action { display: inline-flex; gap: 6px; }
+.league-action .glyph { width: 12px; height: 12px; fill: currentColor; }
+.league-games .seat { width: 28%; vertical-align: top; }
+.seat .league-name::before { display: inline-block; content: ""; width: 9px; height: 9px; border-radius: 100%; margin-right: 6px; background: #dc5145; }
+.seat + .seat .league-name::before { background: #3971cc; }
+.seat small { margin-left: 15px; }
+.league-games td.winner { color: var(--green); overflow-wrap: anywhere; width: 20%; font-weight: 550; }
+.league-paging, .league-footer { gap: 20px; color: var(--muted); margin-top: 16px; font-size: .82rem; }
+.league-paging span { margin-right: auto; }
+.league-footer { justify-content: flex-end; padding-block: 12px; border-top: 1px solid var(--line); }
+.league-rules > div { display: grid; grid-template-columns: 19% 1fr; gap: 12px; border-bottom: 1px solid var(--line); padding: 13px 0; }
+.league-rules p, .league-groups p, .league-archive p { color: var(--muted); margin: 0; max-width: 76ch; font-size: .86rem; }
+.league-groups { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; margin-top: 25px; }
+.league-groups h2 { margin-bottom: 8px; }
+.league-groups small, .league-archive small { color: var(--muted); font-size: .81rem; font-weight: 400; margin-left: 12px; }
+.league-groups section > div { display: flex; gap: 10px; padding-block: 14px; border-top: 1px solid var(--line); }
+.league-groups svg { margin-top: 2px; }
+.league-groups p { margin-top: 4px; }
+.league-archive { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 20px; }
+.league-archive summary { cursor: pointer; color: var(--action); }
+.league-archive p, .league-archive a { display: block; margin: 8px 0; }
+@media (max-width: 980px) {
+  #league-content.with-filters { grid-template-columns: 180px minmax(0,1fr); gap: 14px; }
+  #player-filters { padding-right: 10px; }
+  #player-filters button { font-size: .8rem; gap: 7px; padding-inline: 7px; }
+  .league-table :is(td,th) { padding-inline: 5px; }
+  .league-table :is(.more,.played,.seed) { display: none; }
+  .league-table { font-size: .84rem; }
+  .league-table .category { font-size: .79rem; }
+}
+@media (max-width: 800px) {
+  #league-content.with-filters { display: block; padding-top: 8px; }
+  #player-filters { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; border: none; padding: 0 0 8px; border-bottom: 1px solid var(--line); }
+  #player-filters > button { grid-column: 1/-1; width: fit-content; }
+  .type-group { margin: 0; }
+  .type-group + .type-group { padding: 0 0 0 6px; border-top: 0; border-left: 1px solid var(--line); }
+  #player-filters button { min-height: 32px; }
+  #league-terrain { opacity: .65; width: 36%; }
+  #clock-rule { max-width: 66%; }
+  .league-rules > div, .league-groups { grid-template-columns: 1fr; gap: 5px; }
+  .empty-league { margin-top: 10px; }
+}
+@media (min-width: 610px) and (max-width: 800px) {
+  #player-filters { grid-template-columns: 98px 1fr; }
+  #player-filters > button { grid-column: 1; grid-row: 1/3; align-self: center; }
+  .type-group { display: grid; grid-template-columns: 25% 23% 29% 23%; }
+  .type-group + .type-group { border: 0; padding: 0; }
+  #player-filters button { font-size: .76rem; padding-inline: 3px; gap: 5px; }
+  .filter-size { display: none; }
+}
+@media (max-width: 609px) {
+  .league-banner { margin-top: 10px; padding: 12px; }
+  .league-title { gap: 12px; }
+  .league-title h1 { font-size: 1.55rem; }
+  #leagues button { padding-inline: 8px; font-size: .78rem; }
+  #league-terrain, .league-table :is(.category,.metric,.rounds), .league-action .glyph { display: none; }
+  .league-table .inline-type { display: block; }
+  #clock-rule { max-width: none; font-size: .81rem; }
+  #start-league { display: none; }
+  #league-pages { gap: 14px; min-height: 46px; font-size: .85rem; }
+  #league-key { gap: 4px; font-size: .75rem; }
+  .league-table .entry { width: 45%; }
+  .league-table :is(td,th) { padding-inline: 3px; }
+  .league-table .league-elo .lock { margin-right: 2px; }
+  .player-identity { gap: 6px; }
+  .league-games .seat { width: 31%; }
+  .league-action, .league-games td { font-size: .78rem; }
+  .league-games .seat small { margin-left: 0; }
+  .filter-size { display: none; }
+}
+@media (max-width: 420px) {
+  .league-table { font-size: .79rem; }
+  .player-identity > :is(.bot-mark,.glyph), #leagues small { display: none; }
+  #league-pages { gap: 10px; font-size: .79rem; }
+  #league-key { font-size: .69rem; }
+  #player-filters { column-gap: 3px; }
+  #player-filters button { font-size: .75rem; gap: 5px; padding-inline: 4px; }
+  #leagues button { padding-inline: 6px; }
+  .league-table :is(th,small) { font-size: .7rem; }
+  .league-games .seat { width: 28%; }
+}
+@media (pointer: coarse) {
+  #player-filters button, #leagues button, .league-page main button, .league-action { min-height: 44px; }
+}

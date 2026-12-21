@@ -232,6 +232,8 @@ body { margin: 0; }
   #opponent.strategic .opp-naval { display: none; }
   /* The game's settings, beside the opponents. */
   .field-label { margin-top: 8px; font-size: 13px; font-weight: 600; }
+  #league-label { margin-top: 0; }
+  #league-hint { margin-bottom: 7px; }
   #picked .field-label { margin-top: 0; display: block; }
   #picked-name { display: flex; justify-content: space-between; gap: 12px; margin-top: 2px; font-size: 16px; font-weight: 650; }
   #picked-name .picked-rating { font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }

@@ -1,4 +1,4 @@
-/* global ISLETS_STANDINGS, ISLETS_HAND_STANDINGS, ISLETS_AGENT_STANDINGS, MICRO_STANDINGS, BitbathBots */
+/* global BitbathLeagues, RankedMaps, BitbathBots, ISLETS_STANDINGS, ISLETS_HAND_STANDINGS, ISLETS_AGENT_STANDINGS */
 "use strict";
 
 (() => {
@@ -6,200 +6,348 @@
     location.replace("play.html" + location.search);
     return;
   }
-  function openLegacyScoreboard() {
-    if (location.hash !== "#humans") return false;
-    location.replace("humans.html" + location.search);
-    return true;
+  const legacy = () => {
+    if (location.hash === "#humans") location.replace("humans.html" + location.search);
+  };
+  legacy();
+  window.addEventListener("hashchange", legacy);
+  const $ = id => document.getElementById(id);
+  const L = BitbathLeagues;
+  const map = new URLSearchParams(location.search).get("map") === "micro" ? "micro" : "islets";
+  const micro = map === "micro", title = RankedMaps.names[map];
+  const panel = $("league-panel"), filters = $("player-filters");
+  const number = new Intl.NumberFormat("en-US");
+  const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 });
+  const local = location.protocol === "file:";
+  const groupNames = { competitors: "Competitors", benchmarks: "Benchmarks" };
+  const paths = {
+    all: "M2 2h6v6H2zM12 2h6v6h-6zM2 12h6v6H2zM12 12h6v6h-6z",
+    human: "M14 6a4 4 0 1 1-8 0 4 4 0 1 1 8 0Zm-11 12v-2q7-8 14 0v2",
+    code: "M7 5 2 10l5 5m6-10 5 5-5 5M12 2 8 18",
+    agent: "M8 3Q8 10 1 11q7 1 7 8 1-7 8-8-7-1-8-8Zm8-2v6m-3-3h6",
+    "coding-eval": "M5 2h8l4 4v11q0 1-1 1H4q-1 0-1-1V3q0-1 2-1Zm7 0v5h5M8 10l-2 2 2 2m4-4 2 2-2 2",
+    "reasoning-eval": "M8 15c0-4-4-3-4-8a6 6 0 0 1 12 0c0 5-4 4-4 8Zm0 3h4M10 14V9m-2-2 2 2 2-2",
+    reference: "M10 5Q6 2 2 3v13q4-1 8 2 4-3 8-2V3q-4-1-8 2v13",
+    lock: "M5 8h10q1.5 0 1.5 1.5V16q0 1.5-1.5 1.5H5q-1.5 0-1.5-1.5V9.5Q3.5 8 5 8Zm1 0V6a4 4 0 0 1 8 0v2m-4 4v1.5",
+    play: "M5 3v14l11-7Z",
+    arrow: "m7 4 6 6-6 6",
+  };
+  const pageSize = 20;
+  let state, players, feed, request, standingsError, gamesError, ready;
+  const el = (tag, text, css) => {
+    const node = document.createElement(tag);
+    if (text != null) node.textContent = text;
+    if (css) node.className = css;
+    return node;
+  };
+  function icon(key) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const path = document.createElementNS(svg.namespaceURI, "path");
+    svg.setAttribute("viewBox", "0 0 20 20");
+    svg.setAttribute("class", "glyph " + key);
+    svg.setAttribute("aria-hidden", "true");
+    path.setAttribute("d", paths[key]);
+    svg.append(path);
+    return svg;
   }
-  if (openLegacyScoreboard()) return;
-  window.addEventListener("hashchange", openLegacyScoreboard);
-  const $ = (id) => document.getElementById(id);
-  const micro = new URLSearchParams(location.search).get("map") === "micro";
-  const board = micro ? MICRO_STANDINGS : ISLETS_STANDINGS;
+  function link(name, href, css) {
+    const a = el("a", name, css);
+    a.href = href;
+    return a;
+  }
+  function control(label, action, css) {
+    const button = el("button", label, css);
+    button.type = "button";
+    button.onclick = action;
+    return button;
+  }
+  function read() {
+    const params = new URLSearchParams(location.search);
+    const old = { account: "human", guest: "code", entry: "coding-eval", hand: "reasoning-eval" };
+    const key = params.get("filter") || params.get("types");
+    const page = params.get("view");
+    const offset = Number(params.get("offset"));
+    return {
+      league: !micro && params.get("league") === "minute" ? "minute" : "fast",
+      page: ["games", "rules"].includes(page) ? page : "rankings",
+      filter: L.validFilter(key) ? key : Object.hasOwn(old, key) ? old[key] : "all",
+      offset: page === "games" && Number.isSafeInteger(offset) && offset > 0 ? offset : 0,
+    };
+  }
+  function choose(changes) {
+    const next = { ...state, offset: 0, ...changes };
+    const url = new URL(location.href);
+    url.searchParams.delete("types");
+    for (const [key, value] of Object.entries({ league: micro ? null : next.league,
+      view: next.page === "rankings" ? null : next.page, filter: next.filter === "all" ? null : next.filter, offset: next.offset })) {
+      if (value) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+    }
+    history.pushState(null, "", url);
+    open();
+  }
+  $("standings-title").textContent = title;
+  $("leagues").hidden = micro;
   if (micro) {
-    $("standings-title").textContent = "Micro leaderboard";
-    document.title = "Bitbath | Micro leaderboard";
-    document.querySelector('meta[name="description"]').content = "Current Micro Elo rankings for human players, API bots and tournament bots.";
-    $("overview-text").textContent = "Capture the opponent's last city on the smallest ranked map.";
-    $("map-size").textContent = "12 × 8 hexes";
-    $("map-limit").textContent = "80-round limit";
-    const image = document.querySelector(".terrain");
-    image.src = "micro-map.svg";
-    image.alt = "Micro map for seed 1001";
-    image.classList.add("micro");
-    $("play-label").textContent = "Play Micro";
-    document.querySelector(".play-map").href = "play.html?map=micro";
+    $("league-terrain").src = "micro-map.svg";
     $("other-map").textContent = "Islets leaderboard";
     $("other-map").href = "?map=islets";
   }
-  const number = new Intl.NumberFormat("en-US");
-  const pct = new Intl.NumberFormat("en-US", {style: "percent", maximumFractionDigits: 1});
-  const { name: botName, badge } = BitbathBots;
-
-  const models = micro ? [] : BitbathBots.modelPlayers(board,
-    typeof ISLETS_HAND_STANDINGS === "undefined" ? null : ISLETS_HAND_STANDINGS,
-    typeof ISLETS_AGENT_STANDINGS === "undefined" ? null : ISLETS_AGENT_STANDINGS);
-  const bots = board.rows.map(bot => ({
-    ...bot, id: bot.bot, name: botName(bot.bot), games: bot.wins + bot.draws + bot.losses,
-  })).concat(models);
-  const categories = {
-    account: ["Accounts", "Account"],
-    entry: ["LLM bots", "LLM"],
-    hand: ["LLMs by hand", "By hand"],
-    agent: ["Agents", "Agent"],
-    reference: ["Reference bots", "Reference"],
-    guest: ["Guest bots", "Guest"],
-  };
-  const filters = new Map();
-  const query = new URLSearchParams(location.search);
-  const initialTypes = query.has("types") ? query.get("types").split(",") : null;
-  // Accounts, and on Islets the bots players upload, come from the site, so
-  // their filters are there before the rows arrive.
-  const fetched = kind => kind === "account" || (kind === "guest" && !micro);
-  for (const [kind, [label]] of Object.entries(categories)) {
-    if (!fetched(kind) && !bots.some(bot => bot.kind === kind)) continue;
-    const control = document.createElement("input");
-    control.type = "checkbox";
-    control.value = kind;
-    control.checked = !initialTypes || initialTypes.includes(kind);
-    const caption = document.createElement("label");
-    const count = document.createElement("span");
-    count.className = "filter-count";
-    caption.append(control, label, count);
-    $("entry-filters").append(caption);
-    filters.set(kind, { control, count });
-    control.onchange = () => { syncMapLink(); showStandings(); };
+  const leagueButtons = document.querySelectorAll("[data-league]");
+  for (const b of leagueButtons) b.onclick = () => choose({ league: b.dataset.league });
+  const pages = document.querySelectorAll("[data-page]");
+  for (const b of pages) b.onclick = () => choose({ page: b.dataset.page });
+  function clock() {
+    if (micro) return "Capture the opponent’s last city on a 12 × 8 map in 80 rounds.";
+    return (state.league === "minute" ? "60 seconds per turn, with no time bank." : "1 second per turn, plus banked time.") +
+      " Humans are always untimed.";
   }
-  function syncMapLink() {
-    const url = new URL($("other-map").href);
-    const selected = [...filters].filter(([, f]) => f.control.checked).map(([kind]) => kind);
-    if (selected.length === filters.size) url.searchParams.delete("types");
-    else url.searchParams.set("types", selected.join(","));
-    $("other-map").href = url.href;
-  }
-
-  let accounts = null;
-  let uploads = [];
-  let loadError = false;
-  const localFile = location.protocol === "file:";
-  function showStandings() {
-    const entries = bots.concat(accounts || [], uploads);
-    for (const [kind, { count }] of filters) {
-      count.textContent = kind === "account" && accounts === null ? "" :
-        "(" + number.format(entries.filter(row => row.kind === kind).length) + ")";
+  function filterButton(key, name, group) {
+    const b = control("", () => choose({ filter: state.filter === key ? "all" : key }), group ? "filter-heading" : "");
+    b.append(el("span", name, "filter-label"));
+    b.dataset.filter = key;
+    b.setAttribute("aria-label", name);
+    if (!group) {
+      b.prepend(icon(key));
+      b.append(el("span", "", "filter-size"));
     }
-    const rows = entries.filter(row => filters.get(row.kind)?.control.checked)
-      .sort((a, b) => Math.round(b.rating) - Math.round(a.rating) || a.name.localeCompare(b.name) ||
-        a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
-    const result = document.createDocumentFragment();
-    let rank = 0, previousElo;
-    for (const [i, entry] of rows.entries()) {
-      const tr = document.createElement("tr");
-      function cell(value, css) {
-        const td = tr.insertCell();
-        if (css) td.className = css;
-        td.textContent = value;
-        return td;
-      }
-      const rating = Math.round(entry.rating);
-      if (rating !== previousElo) rank = i + 1;
-      previousElo = rating;
-      cell(String(rank).padStart(2, "0"), "place");
-      const type = cell("", "bot-type");
-      const origin = document.createElement("span");
-      origin.className = "origin-label type-" + entry.kind;
-      origin.textContent = categories[entry.kind][1];
-      type.append(origin);
-      if (entry.kind === "entry") tr.className = "llm-entry";
-      const account = entry.kind === "account", model = entry.kind === "hand" || entry.kind === "agent";
-      // An account's name links to its profile. A bot's links to its page,
-      // inside the name, so an upload's owner can have a link of its own.
-      const name = document.createElement(account ? "a" : "span");
-      name.className = "bot-name";
-      if (account) {
-        name.href = "player.html?id=" + encodeURIComponent(entry.id);
-        name.append(entry.name);
-      } else {
-        const link = document.createElement("a");
-        link.href = BitbathBots.page(entry.id, micro ? "micro" : "islets");
-        link.textContent = entry.name;
-        name.append(badge(entry.kind === "agent" ? entry.model : entry.id), link);
-      }
-      cell("").append(name);
-      if (entry.owner) {
-        const owner = document.createElement("a");
-        owner.className = "bot-owner";
-        owner.href = "player.html?id=" + encodeURIComponent(entry.ownerId);
-        owner.textContent = "by " + entry.owner;
-        name.append(owner);
-        name.title = "Uploaded by " + entry.owner + " on My bots, and rated as a guest in the arena";
-      }
-      const elo = cell(String(rating) + (entry.provisional ? "?" : ""), "rating");
-      if (entry.interval) elo.title = (entry.provisional ? "Provisional · " : "") +
-        (account || model ? "90% credible interval " : "95% interval ") + entry.interval.map(Math.round).join("–");
-      const share = entry.games ? entry.wins / entry.games : 0;
-      const rate = document.createElement("span");
-      rate.className = "rate";
-      const bar = document.createElement("span");
-      bar.className = "rate-bar";
-      bar.setAttribute("aria-hidden", "true");
-      const fill = document.createElement("i");
-      fill.style.width = (100 * share) + "%";
-      bar.append(fill);
-      rate.append(bar, entry.games ? pct.format(share) : "—");
-      rate.title = number.format(entry.wins) + " wins in " + number.format(entry.games) +
-        (account ? " rated games" : model ? " games against bots on this leaderboard" : " tournament games");
-      cell("").append(rate);
-      result.append(tr);
+    return b;
+  }
+  const all = filterButton("all", "All players");
+  filters.append(all);
+  for (const [group, types] of Object.entries(L.groups)) {
+    const section = el("div", null, "type-group");
+    section.setAttribute("role", "group");
+    section.setAttribute("aria-label", groupNames[group]);
+    section.append(filterButton(group, groupNames[group], true));
+    for (const key of types) section.append(filterButton(key, L.types[key][0]));
+    filters.append(section);
+  }
+  function table(headings) {
+    const table = el("table", null, "league-table");
+    const head = table.createTHead().insertRow();
+    for (const [title, css] of headings) {
+      const th = el("th", title, css);
+      th.scope = "col";
+      head.append(th);
     }
-    $("standings-rows").replaceChildren(result);
-    const accountsSelected = filters.get("account").control.checked;
-    let message = "";
-    if (accountsSelected && accounts === null && localFile) message = "Account standings are available on the hosted site.";
-    else if (accountsSelected && loadError) message = accounts ? "Showing the last account standings. Retrying…" : "Account standings are unavailable. Retrying…";
-    else if (accountsSelected && accounts === null) message = "Loading account standings…";
-    else if (!rows.length) message = accountsSelected ? "No accounts have finished a rated game on this map yet." : "Select a category to show entries.";
-    $("account-standings-status").textContent = message;
-    $("account-standings-status").hidden = !message;
+    panel.append(table);
+    return table.createTBody();
   }
-
-  const botScale = board.anchor ? "Tournament Elo is anchored to " + botName(board.anchor.bot) + " at " +
-    number.format(board.anchor.rating) + "." : "Tournament Elo is centered at 1,500.";
-  $("rating-note").textContent = "Accounts appear after their first rated result. A question mark indicates a provisional rating. " + botScale +
-    (micro ? "" : " Bots that players upload on My bots are rated against the tournament bots as guests, in a table of their own.") +
-    (models.some(m => m.kind === "hand") ? " LLMs playing by hand give orders directly without writing code." : "") +
-    (models.some(m => m.kind === "agent") ? " Agents can run code, study finished games and keep notes between games." : "") +
-    (models.length ? " Model players earn Elo in offline games against rated bots." : "");
-  syncMapLink();
-  showStandings();
-  let fetching = false, lastSnapshot;
-  async function refreshAccounts() {
-    if (fetching || document.hidden || localFile) return;
-    fetching = true;
-    try {
-      const res = await fetch("/api/leaderboard/accounts?map=" + (micro ? "micro" : "islets"), {
-        cache: "no-store", signal: AbortSignal.timeout(15000),
-      });
-      if (!res.ok) throw new Error("Account standings unavailable");
-      const data = await res.json();
-      if (!Array.isArray(data.accounts)) throw new Error("Invalid account standings");
-      // Uploaded bots play Islets only. Without them, the accounts still show.
-      const guests = micro ? [] : await fetch("/api/uploads/standings", { cache: "no-store", signal: AbortSignal.timeout(15000) })
-        .then(r => r.ok ? r.json() : { bots: [] }).then(d => Array.isArray(d.bots) ? d.bots : [], () => []);
-      const snapshot = JSON.stringify([data.accounts, guests]);
-      if (snapshot !== lastSnapshot || loadError) {
-        uploads = guests.map(row => ({ ...row, kind: "guest", id: row.bot, name: row.name + " v" + row.version }));
-        accounts = data.accounts.map(row => ({ ...row, kind: "account" }));
-        loadError = false;
-        lastSnapshot = snapshot;
-        showStandings();
+  function cell(tr, content, css) {
+    const td = tr.insertCell();
+    if (css) td.className = css;
+    td.append(content);
+    return td;
+  }
+  const playerLink = p => p.id ? link(p.name, L.link(p, map, state.league), "league-name") : el("span", p.name);
+  function rankings() {
+    const rows = players.filter(p => L.matches(p.type, state.filter));
+    if (!rows.length) {
+      if (ready || local || standingsError) {
+        const label = groupNames[state.filter] || L.types[state.filter]?.[0] || "player";
+        const message = "No " + label + " results yet in " + (micro ? "Micro" : L.names[state.league]) + ".";
+        panel.append(el("p", message, "empty-league"));
+        if (state.filter === "human") panel.append(link("Play " + title, $("start-league").href, "league-action"));
+        else if (state.filter === "code" && state.league === "fast" && !micro)
+          panel.append(link("Upload a bot", "mybots.html", "league-action"));
       }
-    } catch {
-      if (!loadError) { loadError = true; showStandings(); }
-    } finally { fetching = false; }
+      return;
+    }
+    const timed = players.some(p => p.seconds != null);
+    const body = table([["Rank", "position"], ["Player", "entry"], ["Type", "category"], ["Elo"],
+      ["Games", "played"], ["W–D–L", "record"], [timed ? "Avg. turn" : "Win rate", "metric"], ["", "more"]]);
+    body.parentElement.setAttribute("aria-label", title + " " + L.names[state.league] + " overall rankings");
+    for (const p of rows) {
+      const row = body.insertRow();
+      cell(row, String(p.rank), "position");
+      const main = el("div", null, "player-identity");
+      const info = el("div");
+      info.append(playerLink(p), el("small", L.types[p.type][0], "inline-type"));
+      if (p.owner) info.append(link("by " + p.owner, "player.html?id=" + encodeURIComponent(p.ownerId), "league-owner"));
+      const mark = p.account || !/^(gpt|claude|gemini)-/.test(p.id) ? icon(p.type) : BitbathBots.badge(p.id);
+      main.append(mark, info);
+      cell(row, main, "entry");
+      cell(row, L.types[p.type][0], "category");
+      const rating = cell(row, number.format(Math.round(p.rating)) + (p.provisional ? "?" : ""), "league-elo");
+      if (L.fixed(p.type)) {
+        rating.prepend(icon("lock"));
+        rating.setAttribute("aria-label", "Fixed rating " + rating.textContent);
+      }
+      if (p.interval) rating.title = (p.account ? "90%" : "95%") + " range " + p.interval.map(Math.round).join("–");
+      cell(row, number.format(p.games), "played");
+      cell(row, p.games ? [p.wins, p.draws, p.losses].join("–") : "—", "record");
+      const avg = p.type === "human" ? "Untimed" : p.seconds == null ? "—" : p.seconds.toFixed(p.seconds < 1 ? 2 : 1) + "s";
+      cell(row, timed ? avg : p.games ? percent.format(p.wins / p.games) : "—", "metric");
+      const more = link("", L.link(p, map, state.league));
+      more.setAttribute("aria-label", "Open " + p.name + "’s profile");
+      more.append(icon("arrow"));
+      cell(row, more, "more");
+      row.onclick = event => {
+        if (!event.target.closest("a") && !window.getSelection()?.toString()) more.click();
+      };
+    }
+    if (feed?.games.length) {
+      const heading = el("div", null, "recent-heading");
+      heading.append(el("h2", state.filter === "all" ? "Latest game" : "Recent games"),
+        control("Browse games →", () => choose({ page: "games" })));
+      panel.append(heading);
+      gameTable(feed.games);
+    }
+    panel.append(el("p", "A question mark indicates a provisional rating. " +
+      (state.league === "minute" ? "Reference ratings start from Fast calibration. Only 1 Minute games count here." :
+        "Accounts appear after their first rated game."), "league-note"));
   }
-  refreshAccounts();
-  setInterval(refreshAccounts, 30000);
-  window.addEventListener("pageshow", refreshAccounts);
-  document.addEventListener("visibilitychange", refreshAccounts);
+  function gameTable(games) {
+    const body = table([["Player 1", "seat"], ["Player 2", "seat"], ["Seed", "seed"], ["Rounds", "rounds"], ["Winner", "winner"], [""]]);
+    body.parentElement.classList.add("league-games");
+    for (const game of games) {
+      const row = body.insertRow();
+      for (const p of game.seats) {
+        const seat = cell(row, playerLink(p), "seat");
+        seat.append(el("small", L.types[p.type][0]));
+      }
+      cell(row, String(game.seed ?? "—"), "seed");
+      cell(row, String(game.round), "rounds");
+      cell(row, game.winner ? game.seats[game.winner - 1].name : "Draw", "winner");
+      const watch = link("Replay", "play.html?" + new URLSearchParams({ map, league: state.league, replay: game.replay }), "league-action");
+      watch.setAttribute("aria-label", "Replay " + game.seats.map(p => p.name).join(" vs ") + ", seed " + game.seed);
+      watch.prepend(icon("play"));
+      cell(row, watch);
+    }
+  }
+  function games() {
+    if (!feed) return;
+    if (feed.games.length) gameTable(feed.games);
+    else panel.append(el("p", state.filter === "all" ? "No finished games in this league yet." : "No finished games match this filter.", "empty-league"));
+    if (!feed.total && !state.offset) return;
+    const paging = el("div", null, "league-paging");
+    const go = offset => {
+      choose({ offset });
+      $("league-pages").scrollIntoView({ block: "start" });
+    };
+    const prev = control("Previous", () => go(Math.max(0, state.offset - pageSize)));
+    const next = control("Next", () => go(state.offset + pageSize));
+    prev.disabled = !state.offset;
+    next.disabled = state.offset + pageSize >= feed.total;
+    const where = feed.games.length ? (state.offset + 1) + "–" + (state.offset + feed.games.length) + " of " + number.format(feed.total) : "";
+    paging.append(el("span", where), prev, next);
+    panel.append(paging);
+  }
+  function rules() {
+    const rules = el("div", null, "league-rules");
+    for (const [label, detail] of [
+      ["Map", micro ? "Micro has two neutral cities and an 80-round limit." :
+        "Capture your port, ferry wheat from the middle island and take the opponent’s last city. Islets has 24 × 18 hexes and a 300-round limit."],
+      ["Turn clock", micro ? "Human players have no time limit." : clock() +
+        (state.league === "minute" ? " Thinking, code and orders share the same minute." : "")],
+      ["Rankings", "Each league has one continuous Elo ranking. Filtering keeps each player’s overall rank. Only finished rated games affect Elo."],
+    ]) {
+      const row = el("div");
+      row.append(el("strong", label), el("p", detail));
+      rules.append(row);
+    }
+    const split = el("div", null, "league-groups");
+    for (const [group, types] of Object.entries(L.groups)) {
+      const column = el("section");
+      const head = el("h2", groupNames[group]);
+      head.append(el("small", group === "competitors" ? "Dynamic ratings" : "Fixed ratings"));
+      column.append(head);
+      for (const type of types) {
+        const item = el("div"), info = el("div");
+        info.append(el("strong", L.types[type][0]), el("p", L.types[type][1]));
+        item.append(icon(type), info);
+        column.append(item);
+      }
+      split.append(column);
+    }
+    panel.append(rules, split);
+    if (micro) return;
+    const models = BitbathBots.modelPlayers(ISLETS_STANDINGS, ISLETS_HAND_STANDINGS, ISLETS_AGENT_STANDINGS);
+    if (models.length) {
+      const archive = el("details", null, "league-archive");
+      archive.append(el("summary", "Earlier model trials and replays"),
+        el("p", "These trials used different time limits. Their results don’t count toward either league."));
+      for (const p of models) {
+        const a = link(p.name, BitbathBots.page(p.id, map) + "&archive=1");
+        a.append(el("small", (p.kind === "hand" ? "Reasoning Eval" : "Agent") + " · " + p.limits.seconds / 60 + " min per turn"));
+        archive.append(a);
+      }
+      panel.append(archive);
+    }
+  }
+  function render() {
+    const gamePage = state.page === "games";
+    filters.hidden = state.page === "rules";
+    $("league-content").classList.toggle("with-filters", !filters.hidden);
+    const label = gamePage ? "All games" : "All players";
+    all.querySelector(".filter-label").textContent = label;
+    all.setAttribute("aria-label", label);
+    for (const b of filters.querySelectorAll("button")) {
+      b.setAttribute("aria-pressed", String(b.dataset.filter === state.filter));
+      const count = b.querySelector(".filter-size");
+      if (count) count.textContent = gamePage ? "" : number.format(players.filter(p => L.matches(p.type, b.dataset.filter)).length);
+    }
+    const key = $("league-key");
+    key.replaceChildren();
+    if (gamePage && feed) key.textContent = number.format(feed.total) + (feed.total === 1 ? " game" : " games");
+    else if (state.page === "rankings") key.append(icon("lock"), "Fixed rating");
+    panel.replaceChildren();
+    ({ rankings, games, rules })[state.page]();
+    $("league-status").textContent = filters.hidden ? "" : gamePage ?
+      (local ? "Game history is available on the hosted site." : gamesError ? "Couldn’t load games. Retrying…" : !feed ? "Loading games…" : "") :
+      (local ? "Online standings and games are available on the hosted site." :
+        standingsError ? "Live standings are unavailable. Retrying…" : !ready ? "Loading live standings…" : "");
+  }
+  async function refresh() {
+    if (local || state.page === "rules" || document.hidden || request) return;
+    const current = request = new AbortController();
+    const signal = AbortSignal.any([current.signal, AbortSignal.timeout(15000)]);
+    const rankings = state.page === "rankings";
+    const params = new URLSearchParams({ league: state.league, map, filter: state.filter, offset: state.offset,
+      limit: rankings ? state.filter === "all" ? 1 : 3 : pageSize });
+    if (rankings) params.set("preview", "1");
+    const [list, history] = await Promise.allSettled([
+      rankings ? L.load(map, state.league, signal) : null,
+      fetch("/api/arena/games?" + params, { cache: "no-store", signal }).then(r => r.ok ? r.json() : Promise.reject()),
+    ]);
+    if (current !== request) return;
+    request = null;
+    const before = JSON.stringify([players, feed, ready, standingsError, gamesError]);
+    if (rankings) {
+      standingsError = list.status !== "fulfilled";
+      if (!standingsError) { players = list.value; ready = true; }
+    }
+    gamesError = history.status !== "fulfilled";
+    if (!gamesError) feed = history.value;
+    if (before !== JSON.stringify([players, feed, ready, standingsError, gamesError])) render();
+  }
+  function open() {
+    request?.abort();
+    request = null;
+    const previous = state;
+    state = read();
+    if (previous?.league !== state.league) {
+      players = L.rank(L.field(map, state.league));
+      ready = standingsError = false;
+    }
+    feed = null;
+    gamesError = false;
+    document.title = title + (micro ? "" : " · " + L.names[state.league]) + " " + state.page + " | Bitbath";
+    for (const b of leagueButtons) b.setAttribute("aria-pressed", String(b.dataset.league === state.league));
+    for (const b of pages) b.setAttribute("aria-pressed", String(b.dataset.page === state.page));
+    $("clock-rule").textContent = clock();
+    $("nav-play").href = $("start-league").href = "play.html?" + new URLSearchParams({ map, league: state.league });
+    document.querySelector("nav [data-challenges]").href = "challenges.html?" + new URLSearchParams({ map, league: state.league });
+    document.querySelector('nav a[href^="humans.html"]').href = "humans.html?" + new URLSearchParams({ map, league: state.league });
+    $("start-league").lastChild.textContent = "Play " + title;
+    $("other-map").href = "?map=" + (micro ? "islets" : "micro") + (state.filter !== "all" ? "&filter=" + state.filter : "");
+    render();
+    refresh();
+  }
+  open();
+  setInterval(refresh, 30000);
+  window.addEventListener("popstate", open);
+  window.addEventListener("pageshow", refresh);
+  document.addEventListener("visibilitychange", refresh);
 })();

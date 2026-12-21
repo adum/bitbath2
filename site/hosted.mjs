@@ -55,6 +55,7 @@ export async function hostedBots(env) {
  * 2, or 0 for either. `seed` picks the map, or else a random one does.
  */
 export async function startHosted(env, user, data) {
+  if (data?.league !== undefined && data.league !== "fast") return error("Hosted bots currently play Fast games.", 400);
   const { bot: name, seat = 0, rated = false, seed = crypto.getRandomValues(new Uint32Array(1))[0] } = data ?? {};
   if (typeof name !== "string" || ![0, 1, 2].includes(seat) || typeof rated !== "boolean" ||
       !Number.isInteger(seed) || seed < 0 || seed > 0xffffffff)
