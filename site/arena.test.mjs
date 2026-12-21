@@ -167,6 +167,43 @@ test("Astra's 1 Minute rating history follows its first rated games", async () =
   assert.equal((await get("bots/agent-astra?league=fast")).games.length, 0);
 });
 
+test("Luna's provisional 1 Minute Reasoning Eval comes only from its two games against Supply", async () => {
+  const env = { DB: localDatabase(16) };
+  const request = path => worker.fetch(new Request("https://test" + path), env);
+  const get = async path => (await request("/api/arena/" + path)).json();
+  const id = "gpt-6-luna-medium-codex-hand";
+  const { players } = await get("standings?league=minute");
+  const luna = players.find(p => p.id === id), supply = players.find(p => p.id === "supply");
+  assert.deepEqual([luna.name, luna.type, luna.games, luna.provisional, leagues.locked(luna, "minute")],
+    ["GPT‑6 Luna · medium · Codex", "reasoning-eval", 2, true, false]);
+  assert.equal(supply.rating, 138);
+  const profile = await get("bots/" + id + "?league=minute");
+  const { games } = await get("games?league=minute&filter=reasoning-eval&limit=50");
+  const matches = games.filter(g => g.seats.some(p => p.id === id));
+  assert.equal(matches.length, 2);
+  assert.equal(profile.games.length, 2);
+  assert.equal((await get("bots/" + id + "?league=fast")).games.length, 0);
+  const seats = new Set([1, 2]);
+  let weights = prior, turns = 0, ms = 0, wins = 0, draws = 0;
+  for (const game of matches) {
+    const seat = game.seats.findIndex(p => p.id === id) + 1;
+    assert.ok(seats.delete(seat));
+    assert.equal(game.seed, 8411);
+    assert.equal(game.seats[2 - seat].id, "supply");
+    assert.ok(profile.games.some(g => game.replay.endsWith("/" + g.name)));
+    for (const t of await publicTurns(request, game)) {
+      if (t.player === seat) { ms += t.used_ms; turns++; }
+    }
+    if (game.winner === seat) wins++;
+    if (!game.winner) draws++;
+    weights = againstBot(weights, supply.rating, game.winner ? Number(game.winner === seat) : .5);
+  }
+  assert.ok(Math.abs(luna.seconds - ms / turns / 1000) < 1e-6);
+  assert.deepEqual([luna.wins, luna.draws, luna.losses], [wins, draws, 2 - wins - draws]);
+  const { elo, deviation, interval } = estimate(weights);
+  assert.deepEqual([luna.rating, luna.deviation, luna.interval], [elo, deviation, interval]);
+});
+
 test("only provisional 1 Minute reasoning ratings can be recalibrated, and the lock is permanent", async () => {
   const env = { DB: localDatabase(), BITBATH_RUNNER_TOKEN: "runner-secret" };
   const save = async (rating, deviation, type = "reasoning-eval", league = "minute") => {
