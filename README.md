@@ -413,6 +413,8 @@ Start Docker with the Islets image and build the release runner as described abo
 
 This runs up to four rated games with `claude-opus-5-6` on Claude Code at **high** effort, one game at a time. You can also give a full model ID or `luna` for `gpt-6-luna` on Codex. Use `-Effort medium` to change effort. Add `-WhatIf` to preview the command without making any requests.
 
+The once-a-minute status and game result show the model's average thinking time, such as `avg think time 17.9 s/turn`. This includes tool calls, counts only the model's completed turns and resets each game.
+
 **Publishing is on by default.** The first run prompts privately for the site's existing `BITBATH_RUNNER_TOKEN`, checks it before contacting the model and saves it in `~/.bitbath/runner.json`. Use `-NewToken` to replace it or set the environment variable for a temporary override. Each run sends this player's missing verified games at startup and publishes each new result and rating to the site. Use `-NoPublish` to skip publishing for this run. A later publishing run includes any saved games that count.
 
 The site marks provisional ratings with a question mark. The first published estimate with a deviation of 150 Elo or less locks the public rating. Later games still update the record and replays. If a publish fails, the run stops with results saved. To retry just the upload for the example above, use `python benchmark.py play --league minute --publish --model claude-opus-5-6 --effort high --account`.

@@ -555,11 +555,14 @@ def title(spec):
 def outcome(record):
     """A finished game in a line."""
     result, void = record.get("result"), record.get("void")
-    price = f"; ${record['cost']['dollars']:.2f}" if record.get("cost") else ""
+    extra = f"; ${record['cost']['dollars']:.2f}" if record.get("cost") else ""
+    timing = record.get("runner") or {}
+    if record.get("turn_clock") and timing.get("turns") and timing.get("think_ms") is not None:
+        extra = games.think_time(timing["think_ms"] / timing["turns"] / 1000) + extra
     if void:
-        return f"doesn't count: {void}{price}"
+        return f"doesn't count: {void}{extra}"
     how = "a draw" if result["drawn"] else ("won" if result["won"] else "lost") + " by " + result["reason"]
-    return f"{how} in round {result['round']}{price}"
+    return f"{how} in round {result['round']}{extra}"
 
 
 def together(setup, specs, begin, at_once, most=None, before=0.0, say=print, plan=None):

@@ -664,12 +664,19 @@ def standing(binary, replay, side):
     """What each side of a game that is going has, by its replay so far, and
     the rules' last round: the model's `side` as the turn it is in began, and
     the other as its latest turn did. Neither is there where it can't be told.
+    Also return the referee's average seconds per completed model turn.
 
     These are the true numbers of both sides, for whoever runs the command.
     The model is told what its side can see, and these mustn't reach it."""
+    average = None
     try:
         data = Path(replay).read_bytes()
         lines = data[:data.rfind(b"\n") + 1].splitlines()     # a line still being written waits
+        # Count only real turns, before adding a synthetic turn for the board display.
+        times = [turn["used_ms"] for turn in map(json.loads, lines[1:])
+                 if turn["type"] == "turn" and turn["player"] == side and "used_ms" in turn]
+        if times:
+            average = sum(times) / len(times) / 1000
         last = json.loads(lines[-1])
         limit = next((int(line.split()[2]) for line in json.loads(lines[0])["setup"]
                       if line.startswith("RULE round_limit ")), None)
@@ -690,9 +697,13 @@ def standing(binary, replay, side):
                 if shown.returncode == 0:
                     break
     except (OSError, ValueError, LookupError, TypeError, subprocess.SubprocessError):
-        return {}, None
+        return {}, None, average
     return {int(player): {"army": int(army), "cities": int(cities), "units": int(units)}
-            for player, cities, units, army in HOLDS.findall(shown.stdout)}, limit
+            for player, cities, units, army in HOLDS.findall(shown.stdout)}, limit, average
+
+
+def think_time(average):
+    return f", avg think time {average:.1f} s/turn" if average is not None else ""
 
 
 def progress(setup, game):
@@ -703,7 +714,7 @@ def progress(setup, game):
     directory, side = game.directory, game.record["side"]
     summary = read_json(directory / "summary.json") or {}
     totals, done = summary.get("totals") or {}, summary.get("round", 0)
-    sides, last = standing(setup.binary, directory / "replay.bbr", side)
+    sides, last, average = standing(setup.binary, directory / "replay.bbr", side)
     line = f"round {min(done + 1, last)} of {last}" if last else f"round {done + 1}"
     try:
         since = time.time() - (directory / ("summary.json" if summary else "play.json")).stat().st_mtime
@@ -717,7 +728,11 @@ def progress(setup, game):
     usage = totals.get("usage") or {}
     if usage.get("output"):
         line += f"; {short(usage['input'])} tokens in, {short(usage['output'])} out"
-    return line, (last - done) * totals["seconds"] / totals["turns"] if last and totals.get("turns") else 0
+    pace = totals["seconds"] / totals["turns"] if totals.get("turns") else None
+    if game.record.get("turn_clock"):
+        # The player's summary can arrive before the referee flushes the replay.
+        line += think_time(average if average is not None else pace)
+    return line, (last - done) * pace if last and pace else 0
 
 
 def short(number):

@@ -1959,7 +1959,7 @@ class ThroughTheRunner(unittest.TestCase):
     def test_minute_reasoning_eval_resumes_with_separate_clocks_and_standings(self):
         args = ("--league", "minute", "--rated", "--against", "supply", "--model", "scripted")
         with mock.patch.object(minute, "ratings", side_effect=[{"supply": 138}, {"supply": 140}, {"supply": 150}]), \
-                contextlib.redirect_stdout(io.StringIO()):
+                contextlib.redirect_stdout(io.StringIO()) as out:
             play.play(arguments(*args, "--max-games", "1"))
             play.play(arguments(*args))
             play.play(arguments(*args))
@@ -1969,6 +1969,8 @@ class ThroughTheRunner(unittest.TestCase):
         self.assertFalse(rated.counted(minute.GROUP))
         self.assertFalse(rated.counted("islets-9-hand"))
         for game in games:
+            average = game["runner"]["think_ms"] / game["runner"]["turns"] / 1000
+            self.assertIn(f"in round 8, avg think time {average:.1f} s/turn", out.getvalue())
             self.assertEqual(game["limits"], dict(LIMITS, seconds=60))
             self.assertNotIn("agent", game)
             directory = play.PLAYS / game["id"]

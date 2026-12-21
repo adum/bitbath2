@@ -1708,7 +1708,7 @@ class HowAGameStands(unittest.TestCase):
 
     def progress(self, side=1, sides=None, last=300):
         sides = {1: self.ONE, 2: self.TWO} if sides is None else sides
-        with mock.patch.object(play, "standing", return_value=(sides, last)) as standing:
+        with mock.patch.object(play, "standing", return_value=(sides, last, None)) as standing:
             told = play.progress(SimpleNamespace(binary="a runner"), play.Game(self.directory, {"side": side}, [], {}))
         standing.assert_called_once_with("a runner", self.directory / "replay.bbr", side)
         return told
@@ -1727,6 +1727,24 @@ class HowAGameStands(unittest.TestCase):
         # With its last turn behind it, it isn't in a round after the last.
         self.file("summary.json", {"round": 300, "totals": {"turns": 300, "seconds": 9000.0, "usage": {}}})
         self.assertEqual(self.progress(sides={}), ("round 300 of 300", 0))
+
+    def test_model_think_time_averages_only_its_completed_turns(self):
+        setup = SimpleNamespace(binary=self.directory / "no-runner")
+        game = play.Game(self.directory, {"side": 2, "turn_clock": True}, [], {})
+        replay = self.directory / "replay.bbr"
+        header = b'{"type":"header","setup":["RULE round_limit 300"]}\n'
+        theirs = b'{"type":"turn","player":1,"round":1,"used_ms":59000}\n'
+        first = b'{"type":"turn","player":2,"round":1,"used_ms":15200}\n'
+        second = b'{"type":"turn","player":2,"round":2,"used_ms":21300}\n'
+        replay.write_bytes(header + theirs + first[:20])
+        self.assertEqual(play.progress(setup, game)[0], "round 1")
+        self.file("summary.json", {"round": 1, "totals": {"turns": 1, "seconds": 15.1}})
+        self.assertEqual(play.progress(setup, game)[0], "round 2, avg think time 15.1 s/turn")
+        replay.write_bytes(header + theirs + first + second[:-1])
+        self.assertEqual(play.progress(setup, game)[0], "round 2, avg think time 15.2 s/turn")
+        self.file("summary.json", {"round": 2, "totals": {"turns": 2, "seconds": 36.4, "usage": self.USAGE}})
+        replay.write_bytes(header + theirs + first + second)
+        self.assertEqual(play.progress(setup, game)[0], "round 3; 4.1M tokens in, 282k out, avg think time 18.2 s/turn")
 
     def test_a_long_turn_says_how_long_it_has_gone_on(self):
         self.file("play.json", {}, ago=110)
@@ -1788,7 +1806,7 @@ class HowAGameStands(unittest.TestCase):
             if written is not None:
                 replay.write_text(written, encoding="utf-8")
             # There is no runner there either, and that is no reason to stop a game.
-            self.assertEqual(play.standing(self.directory / "no-runner", replay, 1), ({}, None), written)
+            self.assertEqual(play.standing(self.directory / "no-runner", replay, 1), ({}, None, None), written)
 
 
 def runner_built():
@@ -2056,7 +2074,10 @@ class Games(unittest.TestCase):
             # With the next line half written, as it can be found while the game goes on.
             so_far.write_bytes(b"".join(lines[:at + 1]) + b"".join(lines[at + 1:at + 2])[:30])
             for side in (1, 2):
-                sides, last = play.standing(binary, so_far, side)
+                sides, last, average = play.standing(binary, so_far, side)
+                times = [t["used_ms"] for t in map(json.loads, lines[:at + 1])
+                         if t.get("type") == "turn" and t["player"] == side]
+                self.assertEqual(average, sum(times) / len(times) / 1000 if times else None)
                 # The latest turn of each side that has had one.
                 latest = {turn["player"]: turn["round"] for turn in map(json.loads, lines[2:at + 1]) if "player" in turn}
                 if at == len(lines) - 2:
