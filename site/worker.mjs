@@ -227,14 +227,25 @@ async function profile(db, id, viewer, params) {
     FROM ${participants} g LEFT JOIN rating_changes r ON r.game_id = g.id AND r.account_id=g.account_id WHERE g.account_id = ?
     AND outcome IS ${unfinished ? "NULL" : "NOT NULL"} ${own ? "" : "AND round >= 2"}
     ORDER BY updated_at DESC, g.id LIMIT ? OFFSET ?`).bind(id, limit + 1, offset);
-  const [record, playing, recent] = await db.batch([
+  // The graph covers the whole ledger, independent of the paged results.
+  // Only send it on the initial profile request. Settlement order can differ
+  // from the timestamps on games uploaded by a browser.
+  const [record, playing, recent, changes] = await db.batch([
     db.prepare(`SELECT COUNT(*) AS games, COUNT(outcome) AS finished,
       COUNT(CASE WHEN outcome='win' THEN 1 END) AS wins, COUNT(CASE WHEN outcome='loss' THEN 1 END) AS losses,
       COUNT(CASE WHEN outcome='draw' THEN 1 END) AS draws FROM ${participants} WHERE account_id = ?`).bind(id),
     games(true, active), games(false, finished),
+    ...(!active && !finished ? [db.prepare(`SELECT r.map_name, r.league, g.updated_at AS at,
+      r.elo_after AS elo, r.rating_low AS low, r.rating_high AS high
+      FROM rating_changes r JOIN games g ON g.id=r.game_id
+      WHERE r.account_id=? AND r.game_number IS NOT NULL
+      ORDER BY r.map_name, r.league, r.game_number`).bind(id)] : []),
   ]);
+  const ratingHistory = changes && { islets: [], minute: [], micro: [] };
+  for (const { map_name, league, ...point } of changes?.results ?? [])
+    ratingHistory[league === "minute" ? "minute" : map_name.toLowerCase()].push(point);
   const page = (rows, offset) => ({ games: rows.slice(0, limit), next: rows.length > limit ? offset + limit : null });
-  return json({ player, record: record.results[0], ratings: await personalRatings(db, id),
+  return json({ player, record: record.results[0], ratings: await personalRatings(db, id), ratingHistory,
     active: page(playing.results, active), finished: page(recent.results, finished) });
 }
 

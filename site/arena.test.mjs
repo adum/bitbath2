@@ -17,6 +17,9 @@ test("Islets clocks and filters keep each player's overall position", () => {
     { id: "b", name: "B", rating: 1110.7, type: "human" }, { id: "c", name: "C", rating: 1000, type: "reference" }]);
   assert.deepEqual(field.map(p => p.rank), [1, 1, 3]);
   assert.deepEqual(field.filter(p => leagues.matches(p.type, "benchmarks")).map(p => p.rank), [3]);
+  const account = { id: "a", account: true };
+  assert.equal(leagues.link(account, "micro", "fast"), "player.html?id=a&map=micro");
+  assert.equal(leagues.link(account, "islets", "minute"), "player.html?id=a&league=minute");
 });
 
 test("the 1 Minute field has balanced replays and reproducible Code ratings", async () => {
@@ -73,13 +76,20 @@ test("the 1 Minute field has balanced replays and reproducible Code ratings", as
   const opening = games.filter(g => g.seed <= 8408);
   const next = games.filter(g => g.seed > 8408).sort((a, b) => a.replay.localeCompare(b.replay));
   const points = (g, seat) => g.winner ? Number(g.winner === seat + 1) : .5;
+  const history = { riptide: [], fathom: [], deepwater: [] };
+  function record(id, game, distribution) {
+    const { elo, interval: [low, high] } = estimate(distribution);
+    history[id].push({ at: game.played, elo, low, high });
+  }
   function calibrated(id) {
     let weights = prior;
     for (const game of [...opening, ...next]) {
       const seat = game.seats.findIndex(s => s.id === id);
       if (seat === -1) continue;
       const opponent = ratings.get(game.seats[1 - seat].id);
-      if (opponent != null) weights = againstBot(weights, opponent, points(game, seat));
+      if (opponent == null) continue;
+      weights = againstBot(weights, opponent, points(game, seat));
+      record(id, game, weights);
     }
     return weights;
   }
@@ -90,6 +100,8 @@ test("the 1 Minute field has balanced replays and reproducible Code ratings", as
     const [a, b] = game.seats.map(p => p.id);
     if (!ratings.has(a) && !ratings.has(b)) {
       [weights[a], weights[b]] = againstHuman(weights[a], weights[b], points(game, 0));
+      record(a, game, weights[a]);
+      record(b, game, weights[b]);
     }
   }
   for (const p of code) {
@@ -97,7 +109,10 @@ test("the 1 Minute field has balanced replays and reproducible Code ratings", as
     assert.ok(Math.abs(p.seconds - t.ms / t.turns / 1000) < 1e-6);
     const { elo, deviation, interval } = estimate(weights[p.id]);
     assert.deepEqual([p.rating, p.deviation, p.interval, p.provisional], [elo, deviation, interval, deviation > provisionalThreshold]);
-    assert.equal((await get("bots/" + p.id + "?league=minute")).games.length, p.games);
+    const profile = await get("bots/" + p.id + "?league=minute");
+    assert.equal(profile.games.length, p.games);
+    assert.deepEqual(profile.ratingHistory, history[p.id]);
+    assert.deepEqual((await get("bots/" + p.id + "?league=fast")).ratingHistory, []);
     assert.equal((await get("bots/" + p.id + "?league=fast")).games.length, 0);
   }
 });
@@ -106,6 +121,7 @@ test("league publications have independent ratings, records, replays, and paged 
   const env = { DB: localDatabase(), BITBATH_RUNNER_TOKEN: "runner-secret" };
   // Exercise first publication on an empty board in this in-memory fixture.
   env.DB.prepare("DELETE FROM arena_games WHERE season='islets-minute'").run();
+  env.DB.prepare("DELETE FROM bot_rating_changes WHERE league='minute'").run();
   env.DB.prepare("DELETE FROM league_players WHERE league='minute'").run();
   const request = (path, data, token = env.BITBATH_RUNNER_TOKEN) => worker.fetch(new Request("https://test/api/" + path, {
     headers: { Authorization: "Bearer " + token }, method: data ? "POST" : "GET", body: JSON.stringify(data),
@@ -145,6 +161,19 @@ test("league publications have independent ratings, records, replays, and paged 
   assert.deepEqual(await board("fast"), before);
   const after = await board("minute"), agent = after.find(p => p.id === "agent");
   assert.equal(agent.interval, undefined);
+  const history = async id => (await get("arena/bots/" + id + "?league=minute")).ratingHistory;
+  const updates = await history("agent");
+  assert.deepEqual(updates.map(({ at, ...point }) => point), [
+    { elo: 1789, low: 1500, high: 2060 }, { elo: 1810, low: null, high: null },
+  ]);
+  assert.ok(updates.every(p => Number.isSafeInteger(p.at) && p.at > 0));
+  assert.equal((await history("code")).length, 1);
+  assert.deepEqual(await history("reasoning-eval"), []);
+  assert.deepEqual(await history("coding-eval"), []);
+  assert.deepEqual((await get("arena/bots/agent?league=fast")).ratingHistory, []);
+  assert.deepEqual((await get("arena/bots/agent?season=islets-minute")).ratingHistory, []);
+  assert.equal((await save({ players: [{ ...players[0], rating: 1810 }], games: [] })).status, 200);
+  assert.equal((await history("agent")).length, 3); // Same Elo, newly reported range.
   assert.deepEqual([agent.rating, agent.games, agent.wins, agent.draws, agent.losses], [1810, 2, 1, 1, 0]);
   assert.equal(after.find(p => p.id === "naval").losses, 1);
   const feed = "arena/games?league=minute&filter=";

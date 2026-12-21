@@ -40,7 +40,8 @@ const BitbathLeagues = (() => {
     });
   }
   function link(p, map, league) {
-    return p.account ? "player.html?" + new URLSearchParams({ id: p.id, league }) : bots.page(p.id, map, league);
+    if (!p.account) return bots.page(p.id, map, league);
+    return "player.html?" + new URLSearchParams(map === "micro" ? { id: p.id, map } : { id: p.id, league });
   }
   async function load(map, league, signal) {
     const response = await fetch("/api/arena/standings?" + new URLSearchParams({ map, league }),

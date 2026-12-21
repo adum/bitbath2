@@ -143,6 +143,18 @@ export const leaguePlayers = sqliteTable("league_players", {
   ratingHigh: integer("rating_high"),
 }, (p) => [primaryKey({ columns: [p.league, p.bot] })]);
 
+// Timed competitors and rated uploads share the Islets leaderboard. Each
+// uploaded version has its own bot ID. Publications can include many games.
+export const botRatingChanges = sqliteTable("bot_rating_changes", {
+  id: integer("id").primaryKey(),
+  league: text("league").notNull(),
+  bot: text("bot").notNull(),
+  ratedAt: integer("rated_at").notNull(),
+  rating: real("rating").notNull(),
+  low: real("rating_low"),
+  high: real("rating_high"),
+}, (r) => [index("bot_rating_history").on(r.league, r.bot, r.id)]);
+
 // Tournament games, for the bot pages (site/arena.mjs). The arena runs on a
 // PC, and its runner (bench/uploads.py) publishes each Islets season's games
 // and those of the uploads it plays. `winner` is 1 or 2, or 0 for a draw. The

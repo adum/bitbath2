@@ -5,6 +5,36 @@
 .profile-stats { display: flex; flex-wrap: wrap; gap: 12px 32px; border-block: 1px solid var(--border); padding: 12px 0; margin: 14px 0; }
 .profile-stats dt { font-size: .88rem; }
 .profile-stats dd { font: 600 1.18rem/1.6 var(--mono); margin: 0; }
+#rating-history { margin-block: 20px 24px; }
+.history-head, .history-legend, .history-legend span { display: flex; align-items: center; }
+.history-head { flex-wrap: wrap; gap: 8px 14px; margin-bottom: 10px; }
+.history-head h2 { margin: 0; }
+.history-name, .history-legend { font-size: .87rem; color: var(--muted); }
+.history-legend { margin-left: auto; gap: 16px; }
+.history-legend span { gap: 7px; }
+.history-legend span::before { content: ""; width: 20px; border-radius: 2px; background: var(--action); }
+.history-elo::before { height: 3px; }
+.history-range::before { height: 12px; opacity: .17; }
+.history-plot { position: relative; }
+.history-plot svg { display: block; width: 100%; height: clamp(215px, 28vw, 270px); touch-action: pan-y; cursor: crosshair; }
+.history-plot svg:focus-visible { outline: 2px solid var(--action); outline-offset: 4px; border-radius: 2px; }
+.history-plot text { font: .8rem var(--sans); font-variant-numeric: tabular-nums; fill: var(--muted); }
+.history-grid { stroke: var(--border); }
+.history-band { fill: var(--action); fill-opacity: .17; }
+.history-whisker { stroke: var(--action); stroke-opacity: .45; stroke-width: 3; }
+.history-line { fill: none; stroke: var(--action); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.history-cursor { stroke: var(--action); stroke-dasharray: 4 4; stroke-opacity: .65; }
+.history-point { fill: var(--action); }
+.history-dot { fill: var(--action); stroke: var(--panel); stroke-width: 2; }
+.history-tip {
+  position: absolute; pointer-events: none; display: grid; gap: 2px; width: max-content; max-width: 100%; padding: 8px 12px;
+  background: var(--panel); color: var(--muted); border: 1px solid var(--border); border-radius: 5px;
+  font-size: .82rem; font-variant-numeric: tabular-nums; box-shadow: 0 3px 12px #192a4417;
+}
+.history-tip strong { color: var(--action); font: 600 1rem/1.5 var(--mono); }
+@media (max-width: 650px) {
+  .history-legend { width: 100%; margin-left: 0; }
+}
 .profile small, .profile .muted, #email { color: var(--muted); }
 .profile .human-table { min-width: 530px; }
 .profile .human-table th, .profile .human-table td { white-space: nowrap; }

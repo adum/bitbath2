@@ -1,4 +1,4 @@
-/* global BitbathLeagues, TypeTips, RankedMaps, ISLETS_STANDINGS, ISLETS_HAND_STANDINGS, ISLETS_AGENT_STANDINGS, MICRO_STANDINGS, BitbathBotIndex, BitbathBots */
+/* global BitbathLeagues, TypeTips, RankedMaps, ISLETS_STANDINGS, ISLETS_HAND_STANDINGS, ISLETS_AGENT_STANDINGS, MICRO_STANDINGS, BitbathBotIndex, BitbathBots, RatingHistory */
 "use strict";
 // A bot's page: where it stands on a map's leaderboard, how it does against
 // each other bot, its tournament games with their replays (site/arena.mjs),
@@ -278,7 +278,7 @@
     for (const g of list) {
       const row = body.insertRow();
       const player = el("a", g.player);
-      player.href = "player.html?" + new URLSearchParams({id: g.playerId, league});
+      player.href = L.link({id: g.playerId, account: true}, map, league);
       row.insertCell().append(player);
       const where = row.insertCell();
       where.append(g.map, el("small", g.rated ? "Rated" : "Unrated"));
@@ -357,6 +357,10 @@
         ? "Open a saved replay.bbr on the Play page to watch a local game."
         : error.message + " Reload the page to try again.";
       return;
+    }
+    if (bot && !model && !micro && L.matches(bot.type, "competitors")) {
+      const ladder = league === "minute" ? "minute" : "islets";
+      RatingHistory.show({ [ladder]: data.ratingHistory }, ladder, { bot: true, upload: bot.kind === "guest" });
     }
     const list = data.games.map(g => {
       const side = g.p1 === id ? 1 : 2;

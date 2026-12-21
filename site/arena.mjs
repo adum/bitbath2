@@ -67,7 +67,7 @@ async function botGames(env, bot, url) {
   if (!SEASON.test(season)) return error("Invalid season.", 400);
   const name = (url.searchParams.get("name") || "").slice(0, 128);
   const db = env.DB;
-  const [games, people] = await db.batch([
+  const [games, people, changes] = await db.batch([
     db.prepare(`SELECT season, name, p1, p2, seed, winner, round, reason FROM arena_games
       WHERE season IN (SELECT value FROM json_each(?)) AND (p1 = ? OR p2 = ?) ORDER BY seed, name`).bind(JSON.stringify(keys), bot, bot),
     // A game against a bot has no second account. Its outcome is the person's.
@@ -78,8 +78,11 @@ async function botGames(env, bot, url) {
       WHERE (g.opponent = ? OR g.hosted_bot = ?) AND g.second_account_id IS NULL AND g.outcome IS NOT NULL AND g.round >= 2
         AND g.map_name = ? AND g.league = ?
       ORDER BY g.updated_at DESC, g.id LIMIT 100`).bind(name, bot, ranked.names[map], league),
+    ...(!archive && map === "islets" ? [db.prepare(`SELECT rated_at AS at, rating AS elo,
+      rating_low AS low, rating_high AS high FROM bot_rating_changes
+      WHERE league=? AND bot=? ORDER BY id`).bind(league, bot)] : []),
   ]);
-  return json({ season, bot, games: games.results, people: people.results });
+  return json({ season, bot, games: games.results, people: people.results, ratingHistory: changes?.results ?? [] });
 }
 
 /** A game's replay, as the viewer reads it. */

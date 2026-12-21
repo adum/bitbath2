@@ -103,6 +103,17 @@ test("uploads: versions, owners, limits, the runner's queue and ratings, and the
   assert.equal(table.season, "islets-3");
   assert.deepEqual(table.bots.map(b => [b.bot, b.name, b.version, b.owner, b.rating, b.interval]),
     [["otter-v1", "otter", 1, "Ana", 1234.5, [1184.5, 1284.5]]]);
+  const history = async id => (await (await call("arena/bots/" + id)).json()).ratingHistory;
+  for (const rating of [1234.5, 1300, 1300]) {
+    await call("runner/ratings", runner, { rows: [row("otter-v1", rating)] });
+  }
+  const updates = await history("otter-v1");
+  assert.deepEqual(updates.map(({ at, ...point }) => point), [
+    { elo: 1234.5, low: 1184.5, high: 1284.5 }, { elo: 1300, low: 1250, high: 1350 },
+  ]);
+  assert.equal(updates[0].at, v1.ratedAt);
+  for (const id of ["otter-v2", "otter-v1?league=minute", "otter-v1?map=micro", "naval"])
+    assert.deepEqual(await history(id), []);
   assert.equal((await call("uploads", ana.token, {}, "DELETE")).status, 405);
   assert.equal((await call("runner/nothing", runner)).status, 404);
 });

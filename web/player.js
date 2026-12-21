@@ -1,8 +1,10 @@
 "use strict";
 (() => {
   const $ = id => document.getElementById(id);
-  const requested = new URLSearchParams(location.search).get("id");
-  const league = new URLSearchParams(location.search).get("league") === "minute" ? "minute" : "fast";
+  const query = new URLSearchParams(location.search);
+  const requested = query.get("id");
+  const league = query.get("league") === "minute" ? "minute" : "fast";
+  const ladder = query.get("map") === "micro" ? "micro" : league === "minute" ? "minute" : "islets";
   if (league === "minute") {
     for (const a of document.querySelectorAll('nav a[href="/"], nav a[href="play.html"], nav a[href="humans.html"], nav [data-challenges], #new-match'))
       a.search = "map=islets&league=minute";
@@ -124,6 +126,7 @@
       }
       for (const group of ["active", "finished"]) history(group, data[group], id, session, seq);
       $("details").hidden = false;
+      RatingHistory.show(data.ratingHistory, ladder);
       if (!PlayerAccount.local && session?.user.id !== id) {
         $("challenge-player").href="challenges.html?"+new URLSearchParams({player:id,league});
         $("challenge-player").hidden=false;

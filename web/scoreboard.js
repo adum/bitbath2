@@ -77,7 +77,7 @@
     link.setAttribute("aria-label", g.outcome ? link.textContent + " · watch " + match : "View latest position · " + match);
     // A match, or a game against a bot the arena's PC hosts, shows no board until it ends.
     const liveMatch = (g.opponentId || g.hosted) && !g.outcome;
-    const tr = row([playerLink(g.playerId, g.player || "Guest", g.league), playerLink(g.opponentId,g.opponent,g.league), gameLabel(g), g.round,
+    const tr = row([playerLink(g.playerId, g.player || "Guest", g), playerLink(g.opponentId, g.opponent, g), gameLabel(g), g.round,
       liveMatch ? "In progress" : link, time]);
     const mode = document.createElement("small");
     mode.className = "game-mode";
@@ -91,10 +91,10 @@
     return tr;
   }
 
-  function playerLink(id, name, league) {
+  function playerLink(id, name, game) {
     if (!id) return name;
     const link = document.createElement("a");
-    link.href = PlayerAccount.profileUrl(id) + (league === "minute" ? "&league=minute" : "");
+    link.href = PlayerAccount.profileUrl(id) + (game?.map === "Micro" ? "&map=micro" : game?.league === "minute" ? "&league=minute" : "");
     link.textContent = name;
     return link;
   }
@@ -122,7 +122,7 @@
       elo.textContent = number.format(p.elo) + (p.provisional ? "?" : "");
       if (p.interval) elo.title = (p.provisional ? "Provisional · " : "") +
         "90% credible interval " + p.interval.map(n => number.format(n)).join("–");
-      return row([p.rank, playerLink(p.playerId, p.name, p.league), elo, p.games]);
+      return row([p.rank, playerLink(p.playerId, p.name, p), elo, p.games]);
     }), 4, "No rated " + selected + " games have finished yet.");
   }
   for (const button of document.querySelectorAll("[data-ladder]")) button.onclick = () => { selected = button.dataset.ladder; showLadder(); };

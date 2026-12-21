@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Bitbath rating history</title>
+<link rel="stylesheet" href="../web/home.css">
+<link rel="stylesheet" href="../web/player.css">
+<p id="result">Testing rating history…</p>
+<main class="profile" style="width:320px">
+  <section id="rating-history" aria-labelledby="rating-history-title" hidden></section>
+</main>
+<script src="../web/rating-history.js"></script>
+<script>
+"use strict";
+async function test() {
+  function check(ok, message) {
+    if (!ok) throw new Error(message);
+  }
+  const section = document.getElementById("rating-history");
+  const find = query => section.querySelector(query);
+  const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const points = [1000, 1150, 1100, 1250, 1200].map((elo, i) => ({
+    at: Date.UTC(2026, 10, i + 1), elo, high: elo + 100, low: elo - 100,
+  }));
+  RatingHistory.show({ islets: [points[0]], minute: [points[1], points[1]], micro: [] }, "islets");
+  check(section.hidden, "Empty, single and unchanged ratings shouldn't have charts");
+
+  RatingHistory.show({ islets: points, minute: points.slice(0, 2) }, "minute");
+  await paint();
+  const chart = find("svg");
+  check(chart.getAttribute("aria-valuemax") === "2", "Wrong initial league");
+  find("button").click();
+  check(chart.getAttribute("aria-valuemax") === "5", "League switch didn't replace the series");
+  chart.dispatchEvent(new KeyboardEvent("keydown", { key: "Home" }));
+  check(chart.getAttribute("aria-valuenow") === "1" && !find(".history-tip").hidden, "Keyboard did not reveal the first point");
+  chart.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+  check(chart.getAttribute("aria-valuenow") === "2", "Arrow key didn't move to the next game");
+  const box = chart.getBoundingClientRect();
+  chart.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "touch", clientX: box.left + box.width * .55 }));
+  const tip = find(".history-tip").getBoundingClientRect(), dot = find(".history-dot").getBoundingClientRect();
+  check(chart.getAttribute("aria-valuenow") === "3", "Touch didn't select the nearest game");
+  check(tip.left >= box.left && tip.right <= box.right && (tip.bottom <= dot.top || tip.top >= dot.bottom),
+    "Mobile tooltip overlaps the marker or clips");
+
+  const missing = points.map((p, i) => i === 2 ? { ...p, low: null, high: null } : p);
+  RatingHistory.show({ islets: missing }, "islets", { bot: true });
+  await paint();
+  check(section.querySelectorAll(".history-band").length === 2, "Missing uncertainty must break the band");
+  check(!find(".history-line").getAttribute("d").includes("NaN"), "A missing interval broke the rating line");
+  check(!find("button"), "Stale league controls after changing profile");
+}
+const result = document.getElementById("result");
+test().then(() => result.textContent = "PASS", error => { result.textContent = "FAIL — " + error.message; throw error; });
+</script>

@@ -122,6 +122,8 @@ test("human invitations, private turns and two-sided map ratings", async () => {
       assert.equal(profile.finished.games.find(g=>g.id===id).outcome,p===first?"win":"loss");
       assert.equal(profile.ratings.micro.games,1);assert.equal(profile.ratings.islets.games,0);
       if(rated) assert.equal(profile.ratings.micro.elo,p===first?1168:832);
+      const { elo, interval: [low, high] } = profile.ratings.micro;
+      assert.deepEqual(profile.ratingHistory.micro.map(({ at, ...point }) => point), [{ elo, low, high }]);
     }
   }
   const board=await (await req("scoreboard")).json();
@@ -415,6 +417,30 @@ test("upgrade replays settled games once, in ledger order, on independent ladder
   assert.equal(ledger.filter(r => r.posterior).length, 3);
   assert.deepEqual(ledger.filter(r => r.account_id === "a" && r.map_name === "Islets")
     .map(r => [r.elo_before, r.elo_after]), [[1000, 1319], [1319, 1628], [1628, 1810]]);
+});
+
+test("profile charts follow the ledger across result pages without exposing game or posterior data", async () => {
+  const DB = localDatabase();
+  const id = crypto.randomUUID();
+  DB.prepare("INSERT INTO accounts (id, name, email, password_hash) VALUES (?, 'Test', 'test@example.test', 'x')").bind(id).all();
+  const points = [];
+  let weights = prior;
+  for (let i = 0; i < 21; i++) {
+    const game = crypto.randomUUID(), at = 1000 - i;
+    const before = estimate(weights).elo;
+    weights = againstBot(weights, 1000, i % 2);
+    const { elo, interval: [low, high], deviation } = estimate(weights);
+    DB.prepare(`INSERT INTO games (id,account_id,opponent,map_name,human_seat,started_at,updated_at,round,header,outcome,opponent_elo)
+      VALUES (?,?,'Naval','Islets',1,1,?,5,'{}',?,1000)`).bind(game, id, at, i % 2 ? "win" : "loss").all();
+    DB.prepare(`INSERT INTO rating_changes (game_id, account_id, map_name, elo_before, elo_after, game_number, deviation, rating_low, rating_high)
+      VALUES (?,?,'Islets',?,?,?,?,?,?)`).bind(game, id, before, elo, i + 1, deviation, low, high).all();
+    points.push({ at, elo, low, high });
+  }
+  const profile = async query => (await worker.fetch(new Request("https://test/api/players/" + id + query), { DB })).json();
+  const page = await profile("");
+  assert.equal(page.finished.games.length, 15);
+  assert.deepEqual(page.ratingHistory, { islets: points, minute: [], micro: [] });
+  assert.equal((await profile("?finished=" + page.finished.next)).ratingHistory, undefined);
 });
 
 test("browser and API settings share an owner-scoped public profile description", async () => {
@@ -722,6 +748,13 @@ test("personal API keys, private games, revisions and full server matches", asyn
   assert.equal(me.minute.games, 1);
   assert.equal(me.minute.elo, 1213);
   assert.equal(me.islets.games, 4);
+  const { ratingHistory } = await (await api("players/" + account.id)).json();
+  for (const [ladder, rating] of Object.entries(me)) {
+    const history = ratingHistory[ladder];
+    assert.equal(history.length, rating.games);
+    const { elo, low, high } = history.at(-1);
+    assert.deepEqual([elo, low, high], [rating.elo, ...rating.interval]);
+  }
   const minuteGames = async filter => (await (await api("arena/games?league=minute&filter=" + filter)).json()).games;
   const [slowGame] = await minuteGames("reference");
   assert.equal(slowGame.winner, 2);
