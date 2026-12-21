@@ -275,16 +275,19 @@ class Hand(bb.Bot):
         self.refused = 0        # orders refused, here or by the referee, all game
         self.partial = False    # the most recent order stopped part-way
         self._turn_start = time.monotonic()
+        self.clock = None
 
     # The protocol, through the kit.
 
     def _send(self, line):
+        if self.clock:
+            return self.clock.send(line)
         self.write(line)
 
     def _order(self, line):
         """Sends an order and reads its reply, noting what it reveals. The
-        kit's own stops sending when a bot's clock runs low, which is no
-        concern of a player off the clock."""
+        kit's own stops sending when a bot's clock runs low. For timed
+        play, _send checks the shared deadline before each order."""
         self.revealed = []
         self._send(line)
         self.sent += 1

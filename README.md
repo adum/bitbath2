@@ -378,7 +378,33 @@ python benchmark.py arena --track islets --guest otter-2
 
 ### A model playing by hand
 
-`play` has a model play a game itself, where the rest of the benchmark has it build a bot. The model is told the rules and the map, gets a report at the start of each of its turns, and gives its orders by calling tools. With `--against` it plays one game of Islets against one of the season's bots, as a trial. With `--rated` it plays the games that rate it.
+`play` runs a Reasoning Eval. The model reads the rules, map and its own view of the board, then gives orders through the game's tools. It has no code execution, workspace or postgame review. Use `--against` for a trial or `--rated` for games that count toward a local rating.
+
+#### 1 Minute Reasoning Eval
+
+For a first timing check, run five rounds against Naval. This uses the [Codex sign-in and Islets Docker image](#an-openai-model-on-a-chatgpt-account). Use `--model scripted` without `--account` for a dry run with no model calls.
+
+```bash
+python benchmark.py play --league minute --model gpt-6-luna --effort medium --account --against naval --seed 8411 --rounds 5
+```
+
+The referee gives **both players 60 seconds per turn with no bank**. Thinking, retries and tools use that time. Luna sees the remaining time after each reply. The player ends the turn just before the deadline, keeps completed orders and discards late replies. The summary shows average and peak turn times, refused orders and token usage. A shortened game tests the opening only and earns no rating.
+
+For one full game, start with Supply. Repeat the first command to play the other seat. The second command shows local results.
+
+```bash
+python benchmark.py play --league minute --rated --model gpt-6-luna --effort medium --account --against supply --max-games 1 --max-plan 50
+python benchmark.py play --league minute --standings
+```
+
+- The example starts one game if every account usage window is below 50%, including prior use. A game in progress finishes by default. Add `--stop-at-max-plan` to interrupt it at the next usage check. For API play, replace `--account --max-plan 50` with a dollar budget such as `--max-cost 5`.
+- Rated games keep the standard Reasoning Eval limits of eight replies, 32,000 output tokens including reasoning and 2,000 characters of next-turn notes. Each model, effort and provider has its own rating in `islets-minute-hand`. Earlier trials and agent results stay separate.
+- Choose opponents with `--against supply,forager,naval`, or omit `--against` for the staged schedule. The first three stages cover the seven reference bots in [the usual order](#rated-games). The last uses the [league builds of Fathom, Deepwater and Riptide](COMBO.md#play-in-1-minute). Half the points in a stage advances the player. The runner starts at seed 8411 and records each opponent's live league Elo. Use `--maps N` for more maps and `--at-once 1` to run games sequentially. Each pairing, seat and seed counts once.
+- Runs stay local. **First publication locks the rating.** After calibration, a runner with the site token can publish just that player with `python benchmark.py play --league minute --publish --model gpt-6-luna --effort medium --account`. The runner verifies the replays and removes private commands, notes and diagnostics.
+
+#### Earlier long-clock trials
+
+Omit `--league` to use the historical settings. The `--turn-seconds` flag changes only the model's soft budget for these trials.
 
 ```bash
 python benchmark.py play --model gpt-6-luna --against naval
@@ -395,7 +421,7 @@ python benchmark.py play --publish
 ```
 
 - **Where it runs.** The built runner plays the game on this machine. The model writes no code and runs none, and it sees only its own side of the game, so there is nothing of its to sandbox. `play` refuses a runner that is older than its source. Two sorts of game need Docker: one on an account's sign-in, for the model's side of it (see below), and one against an LLM entry or a guest.
-- **The opponent.** `--against` takes any bot of the season that the homepage shows, by its name in the arena's ratings. The track's reference bots run on this machine, from `bots/`. One that has to be built, as Forager does, is built in `target/hand/` when its source is newer than its program there. An LLM entry or a guest runs in the track's image, in a container of its own with no network, as in the arena ([bench/entrant.py](bench/entrant.py)). It is built there from the files the arena played, by the arena's record of the season, so such a game is played on the machine that holds the arena, and the container is removed after it. Whatever bot it names, a game with `--against` is a trial, which doesn't count toward a player's rating.
+- **The opponent.** `--against` takes any bot of the season that the homepage shows, by its name in the arena's ratings. The track's reference bots run on this machine, from `bots/`. One that has to be built, as Forager does, is built in `target/hand/` when its source is newer than its program there. An LLM entry or a guest runs in the track's image, in a container of its own with no network, as in the arena ([bench/entrant.py](bench/entrant.py)). It is built there from the files the arena played, by the arena's record of the season, so such a game is played on the machine that holds the arena, and the container is removed after it. Without `--rated`, a game with `--against` is a trial and doesn't count toward a player's rating.
 - **What the model is told.** Once, the rules with this game's numbers and the whole map. Each turn, a report: what the enemy did, its cities and units, the enemy units in view, the notes it left itself last turn, the orders it gave then, and what that turn's end captured for it. It remembers nothing else from one turn to the next.
 - **Its tools.** `orders` gives orders in words: `move 3 to 5,2`, `attack 3 17`, `capture 3`, `build 0 infantry`, `load 4`, `unload 4`. A move to a hex more than a turn away goes as far toward it as the unit can. `reach`, `route`, `forecast`, and `look` answer what the Play page shows a person: where a unit can go, how far off a hex is, what an attack would do, and what stands where. They show nothing the player can't see. A player is told what a city or a site holds as a turn begins. When one comes into view during the turn, `look` says that it isn't known until the next turn, because the protocol doesn't tell a bot either. The Play page shows a person at once. `end_turn` ends the turn and takes the notes for the next one.
 - **Time.** The model's seat is off the rules' clock, and the opponent keeps it. In the clock's place a turn has a budget: 8 replies, 32,000 tokens of output with the reasoning counted, and 600 seconds. `--turn-replies`, `--turn-tokens`, and `--turn-seconds` change them. When one runs out the turn ends, and the orders given so far stand. A model can take a minute or more over a turn, so a bot that goes on thinking while its opponent moves has far longer for that than in the arena.

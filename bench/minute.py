@@ -1,4 +1,4 @@
-"""Islets 1 Minute agents. Match the public Code builds and keep their sources private."""
+"""Islets 1 Minute players. Match the public Code builds and keep their sources private."""
 
 import base64
 import gzip
@@ -7,6 +7,7 @@ import io
 import json
 import math
 import os
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -15,12 +16,16 @@ from pathlib import Path
 
 from . import agent, play_store, uploads
 from .entrant import Entrant
+from .player import LIMITS as PLAYER_LIMITS
 from .sandbox import BenchmarkError, archive_of
+from .through import PROGRAMS
 
 LEAGUE = "minute"
 BOARD = "islets-minute"
 GROUP = BOARD + "-agent"  # local history key, distinct from the earlier long-clock trials
 LIMITS = dict(agent.LIMITS, seconds=60)
+HAND_GROUP = BOARD + "-hand"
+HAND_LIMITS = dict(PLAYER_LIMITS, seconds=60)
 FIRST_SEED = 8411  # the opening Code games used 8401 through 8410
 ORDER = ("trident", "fathom", "breakwater", "deepwater", "armada", "riptide",
          "brigantine", "naval", "forager", "supply")
@@ -76,11 +81,21 @@ def clocks(header):
     return [p.get("turn_ms") for p in header.get("players", [])] == [60000, 60000]
 
 
+def display_name(player):
+    """Use the same model, effort and account labels as web/bot-names.js."""
+    if player.get("agent"):
+        return player["agent"].capitalize()
+    model = player["model"].split("/")[-1].replace("gpt-", "GPT‑", 1)
+    model = re.sub(r"(\d)-(\d)(?=-|$)", r"\1.\2", model)
+    title = " ".join(part[:1].upper() + part[1:] for part in model.split("-"))
+    return " · ".join(filter(None, (title, player["effort"], PROGRAMS.get(player["provider"]))))
+
+
 def public_game(record, path, binary):
     """Validate and replay exactly the bytes that will go on the site."""
     from . import rated
     sides = [record["rated"]["player"], record["opponent"]]
-    names = [record["agent"].capitalize(), record["opponent"].capitalize()]
+    names = [display_name(record), record["opponent"].capitalize()]
     if record["side"] == 2:
         sides.reverse()
         names.reverse()
@@ -112,16 +127,19 @@ def public_game(record, path, binary):
     return dict(name=record["id"], seed=record["seed"], p1=sides[0], p2=sides[1], replay=packed, **result)
 
 
-def publications(root, have, name=None):
-    """Pair the agent's complete local rating with its missing public games."""
+def publications(root, have, name=None, *, agents=True):
+    """Pair each selected player's complete local rating with its missing public games."""
     from . import play, rated
-    rows = rated.standings(root, "islets", agents=True, timed=True)["rows"]
-    counted = rated.counted(GROUP)
+    table = rated.standings(root, "islets", agents=agents, timed=True)
+    rows = table["rows"]
+    if not agents and not any(row["player"] == name for row in rows):
+        raise BenchmarkError(f"No rated 1 Minute Reasoning Eval games for {name}")
+    counted = rated.counted(table["season"])
     for row in rows:
-        if name and row["agent"] != name:
+        if name and row.get("agent", row["player"]) != name:
             continue
         bot = row["player"]
-        player = dict(id=bot, name=row["agent"].capitalize(), type="agent",
+        player = dict(id=bot, name=display_name(row), type="agent" if agents else "reasoning-eval",
                       **{k: row[k] for k in ("rating", "seconds", "deviation", "interval")})
         missing = [r for r in counted if r["rated"]["player"] == bot and r["id"] not in have]
         if not missing:
@@ -139,15 +157,15 @@ def publications(root, have, name=None):
         yield dict(league=LEAGUE, players=[player], games=batch)
 
 
-def publish(root, to=None, name=None):
+def publish(root, to=None, name=None, *, agents=True):
     from . import rated
     to = to or rated.site()
     have = set(to.call("/api/runner/games?league=minute")["names"])
     sent = 0
-    for payload in publications(root, have, name):
+    for payload in publications(root, have, name, agents=agents):
         to.call("/api/runner/games", payload)
         sent += len(payload["games"])
-    print(f"Published {sent} new 1 Minute agent games.")
+    print(f"Published {sent} new 1 Minute {'agent' if agents else 'Reasoning Eval'} games.")
     return sent
 
 

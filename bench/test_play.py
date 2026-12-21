@@ -1014,6 +1014,47 @@ class Turns(unittest.TestCase):
         self.assertEqual(referee.sent, ["READY", "END 1"])
         self.assertEqual((self.records("turns.jsonl")[0]["ended"], self.model.asked), ("time", []))
 
+    def test_minute_deadline_stops_a_batch_and_discards_late_notes(self):
+        referee = Referee(INIT, TURN_1).answer("OK 9").then(TURN_1.replace("TURN 1", "TURN 2")).then("GAMEOVER 0 draw")
+        player = self.player(referee, say(give("build 0 I", "move 1 to 2,1"), end("late")), say(end("on time")),
+                             turn_clock=True, limits={"seconds": 60})
+        now = [0]
+
+        def write(line):
+            referee.write(line)
+            if line == "B 0 I":
+                now[0] = 60
+
+        player.hand.write = write
+        with mock.patch("time.monotonic", lambda: now[0]):
+            player.play()
+        self.assertIsNone(player.stopped)
+        self.assertEqual(referee.sent, ["READY", "B 0 I", "END 1", "END 2"])
+        self.assertEqual(player.totals["ended"], {"time": 1, "player": 1})
+        self.assertEqual(player.notes, "on time")
+        briefing, tools = self.model.begun
+        self.assertIn("60 seconds per turn with no time bank", briefing)
+        self.assertEqual([t["name"] for t in tools], ["orders", "end_turn", "reach", "route", "forecast", "look"])
+        self.assertIn("seconds remaining", self.model.reports[0])
+        self.assertIn("built infantry 9", self.model.reports[1])
+        self.assertNotIn("late", self.model.reports[1])
+
+    def test_minute_late_reply_cannot_replace_notes(self):
+        referee = Referee(INIT, TURN_1).then("GAMEOVER 0 draw")
+        player = self.player(referee, turn_clock=True, limits={"seconds": 60})
+        now = [0]
+
+        def late(tokens):
+            now[0] = 60
+            return say(end("late"))
+
+        self.model.ask = late
+        with mock.patch("time.monotonic", lambda: now[0]):
+            player.play()
+        self.assertIsNone(player.stopped)
+        self.assertEqual(referee.sent, ["READY", "END 1"])
+        self.assertEqual((player.notes, player.cut_short), ("", "time"))
+
     def test_nothing_is_done_after_end_turn(self):
         referee = Referee(INIT, TURN_1).then("GAMEOVER 0 draw")
         self.player(referee, say(end("done"), give("move 1 to 2,1"))).play()
@@ -1844,6 +1885,19 @@ class Games(unittest.TestCase):
             play.play(arguments("--model", "scripted", "--against", "naval", *given))
         directory, = (self.tmp / "plays").iterdir()
         return directory, json.loads((directory / "play.json").read_text(encoding="utf-8")), out.getvalue()
+
+    def test_minute_trial_gives_each_seat_a_fresh_minute_without_rating_it(self):
+        directory, record, said = self.play("--league", "minute", "--rounds", "3", "--side", "2")
+        self.assertIsNone(record["void"])
+        self.assertNotIn("rated", record)
+        self.assertIn("scripted 60 seconds, naval 60 seconds", said)
+        self.assertIn("Referee time per turn averaged", said)
+        self.assertIn("The clock ended 0 turns.", said)
+        self.assertTrue(play.read_json(directory / "settings.json")["turn_clock"])
+        rows = list(map(json.loads, (directory / "replay.bbr").read_bytes().splitlines()))
+        self.assertEqual([p["turn_ms"] for p in rows[0]["players"]], [60000, 60000])
+        self.assertEqual([(t["time_ms"], t["bank_ms"]) for t in rows if t["type"] == "turn"], [(60000, 0)] * 6)
+        self.assertEqual(record["runner"]["late"], 0)
 
     def test_a_game_isnt_played_twice(self):
         """Started again, as a replay's Redo would start it, the player refuses and leaves the record alone."""

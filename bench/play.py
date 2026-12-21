@@ -4,7 +4,8 @@ the season (SPEC §5, mode 1). It measures how well the model plays, where
 the rest of the benchmark measures the bot it can build.
 
 `player.py` is the model's side of a game. The runner starts it like any
-bot and takes its seat off the clock. The by-hand player writes no code.
+bot. In 1 Minute it enforces a fixed clock for both players. The by-hand
+player writes no code.
 `combo play` uses the same runner and model providers with another set of
 tools, including a separate container for its programs (agent.py). The
 opponent runs here too if it is one of the repository's own bots. Any other
@@ -37,7 +38,7 @@ import threading
 import time
 from pathlib import Path, PurePosixPath
 
-from . import play_store, tracks, uploads
+from . import minute, play_store, tracks, uploads
 from .entrant import KINDS, Entrant
 from .harnesses import KEYS_FILE, PROVIDERS, keys_file
 from .models import PRICES, ModelError, OpenAI, cost
@@ -277,7 +278,9 @@ def ready(args, opponents, limits=None):
         raise BenchmarkError(f"--max-cost needs prices, and there are none on file for {args.model}: give "
                              "--prices too")
     binary = runner()
-    others = {name: across(track, name) for name in opponents}
+    timed = getattr(args, "league", None) == minute.LEAGUE
+    others = {name: minute.CodeBot(name) if timed and name in minute.BUILDS else across(track, name)
+              for name in opponents}
     effort = None if provider == "scripted" else args.effort
     key = None
     if provider == "openai":
@@ -306,10 +309,12 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
     the rules for the agent's bank. The person plays without a deadline."""
     track, limits, other = setup.track, setup.limits, other or setup.opponents[against]
     if rated:
-        from . import minute
-        if rated.get("season") == minute.GROUP:
-            if (not setup.agent or track["name"] != "islets" or not setup.turn_clock or human_clock or rounds
-                    or limits != minute.LIMITS or setup.opponent_seconds != minute.LIMITS["seconds"]):
+        if rated.get("season") in (minute.GROUP, minute.HAND_GROUP):
+            if (rated["season"] != (minute.GROUP if setup.agent else minute.HAND_GROUP)
+                    or rated.get("league") != minute.LEAGUE or track["name"] != "islets"
+                    or not setup.turn_clock or human_clock or rounds
+                    or limits != (minute.LIMITS if setup.agent else minute.HAND_LIMITS)
+                    or setup.opponent_seconds != limits["seconds"]):
                 raise BenchmarkError("1 Minute requires a full Islets game with both clocks set to 60 seconds")
         elif setup.turn_clock or setup.opponent_seconds is not None or human_clock:
             raise BenchmarkError("custom clocks are for trials only")
@@ -428,8 +433,7 @@ def finish(setup, game, void_as=None):
             void=void_as or void(summary, result, side, record["opponent"]),
             totals=summary.get("totals"),
             runner=result["stats"][side - 1])
-    if (record.get("rated") or {}).get("league") == "minute" and not record.get("void"):
-        from . import minute
+    if (record.get("rated") or {}).get("league") == minute.LEAGUE and not record.get("void"):
         if not minute.clocks(header):
             record["void"] = "the referee did not give both players 60 seconds"
     if summary.get("through"):
@@ -447,6 +451,9 @@ def finish(setup, game, void_as=None):
 def play(args):
     if args.list:
         return listing()
+    if args.league == minute.LEAGUE and not getattr(args, "agent", None):
+        args.turn_clock = True
+        args.turn_seconds = args.opponent_seconds = minute.HAND_LIMITS["seconds"]
     if args.max_plan is not None:
         if not (args.rated and args.account):
             raise BenchmarkError("--max-plan is for --rated with --account: how much of the plan may be used, in "
@@ -468,7 +475,8 @@ def play(args):
     other, room = setup.opponents[args.against], None
     try:
         if isinstance(other, Entrant):
-            print(f"Building {args.against}, one of {other.season}'s {KINDS[other.bot['kind']]}, in a container with no "
+            kind = KINDS.get(other.bot["kind"], "Code players")
+            print(f"Building {args.against}, one of {other.season}'s {kind}, in a container with no "
                   "network, as in the arena.", flush=True)
             other.open()
         if setup.provider in PROGRAMS:
@@ -535,7 +543,7 @@ def follow_game(args, setup, game):
     if setup.turn_clock or setup.opponent_seconds:
         mine = f"{limits['seconds']} seconds" if setup.turn_clock else "normal agent budget"
         theirs = f"{setup.opponent_seconds} seconds" if setup.opponent_seconds else "tournament clock"
-        print(f"  Trial clocks per turn: {setup.agent} {mine}, {args.against} {theirs}.")
+        print(f"  Trial clocks per turn: {setup.agent or setup.model} {mine}, {args.against} {theirs}.")
     print("  Once a minute it says how the game stands, with the model's numbers before the bot's.")
 
     def status():
@@ -806,6 +814,11 @@ def describe(record):
             lines.append(f"  Tokens: {usage['input']:,} in, {usage['cached']:,} of them from the cache, and "
                          f"{usage['output']:,} out, {usage['reasoning']:,} of them reasoning{price}.")
         lines.append(f"  Its turns took {totals['seconds'] / 60:.1f} minutes in all.")
+        runner = record.get("runner") or {}
+        if record.get("turn_clock") and runner.get("turns"):
+            mean = runner["think_ms"] / runner["turns"] / 1000
+            lines.append(f"  Referee time per turn averaged {mean:.1f} s and peaked at "
+                         f"{runner['max_think_ms'] / 1000:.1f} s. The clock ended {some(ended.get('time', 0), 'turn')}.")
     if program:
         through = record.get("through") or {}
         lines.append(f"  Played through {program} {record[record['provider']]['version']} on the account's sign-in"
@@ -904,9 +917,8 @@ def add_arguments(p):
     p.add_argument("--model", help="the model that plays, such as gpt-6-luna or, with --account, claude-opus-5-5; "
                                    "`scripted` plays by a few fixed rules with no model, to try the harness out")
     p.add_argument("--against", metavar="BOT",
-                   help="the bot it plays, by its name in the arena's ratings: one of the track's reference bots, or an "
-                        "LLM entry or a guest of the season the homepage shows, which plays in a container as it does "
-                        "in the arena")
+                   help="a reference bot, entry or guest for a trial. In 1 Minute you can also play a league Code "
+                        "bot. With --rated --league minute, select one or more opponents separated by commas")
     p.add_argument("--track", default="islets", choices=TRACKS, help="the game they play (default: islets)")
     p.add_argument("--provider", default="openai", choices=("openai",), help="whose API the model is behind (default: openai)")
     p.add_argument("--effort", default="medium", help="the model's reasoning effort (default: medium)")
@@ -919,8 +931,11 @@ def add_arguments(p):
                    help=f"the model's replies in a turn, each a round of tool calls (default: {LIMITS['replies']})")
     p.add_argument("--turn-tokens", type=int, default=LIMITS["tokens"], metavar="N",
                    help=f"its tokens of output in a turn, reasoning counted (default: {LIMITS['tokens']})")
-    p.add_argument("--turn-seconds", type=int, default=LIMITS["seconds"], metavar="N",
-                   help=f"how long it has for a turn (default: {LIMITS['seconds']})")
+    timing = p.add_mutually_exclusive_group()
+    timing.add_argument("--league", choices=[minute.LEAGUE],
+                        help="use the Islets 1 Minute clock for both players, with no bank")
+    timing.add_argument("--turn-seconds", type=int, default=LIMITS["seconds"], metavar="N",
+                        help=f"model's soft time budget per turn (default: {LIMITS['seconds']})")
     p.add_argument("--notes", type=int, default=LIMITS["notes"], metavar="N",
                    help=f"characters of notes it can leave itself for its next turn (default: {LIMITS['notes']})")
     p.add_argument("--max-cost", type=float, metavar="DOLLARS",
@@ -941,11 +956,9 @@ def add_arguments(p):
     p.add_argument("--verbose", action="store_true", help="print each turn's orders and notes as it's played")
     p.add_argument("--list", action="store_true", help="list the games played so far")
     p.add_argument("--rated", action="store_true",
-                   help="play the model's rated games, which every player plays the same way: those it hasn't "
-                        "played yet against the reference bots and then the season's best LLM entry and guest, "
-                        "weakest first, from both sides, several at once. Takes --model, --effort, and --max-cost; "
-                        "or, with --account, --max-plan. A model on the account is a player of its own, apart from "
-                        "the same model on a key")
+                   help="play missing games from both seats, starting with the weakest reference bots by default. "
+                        "Use --max-cost for API use or --account with --max-plan. Each model, effort and provider "
+                        "has its own rating in each league")
     add_plan_arguments(p)
     p.add_argument("--max-games", type=int, metavar="N",
                    help="with --rated, the most games that this run plays, the weakest bots' first (default: as many "
@@ -955,6 +968,7 @@ def add_arguments(p):
     p.add_argument("--maps", type=int, default=1, metavar="N",
                    help="with --rated, how many of the tournament's maps the model plays each bot on (default: 1)")
     p.add_argument("--standings", action="store_true",
-                   help="rate the players from their rated games, print the table, and write it for the site")
+                   help="show local ratings. Without --league, also write the historical table for the site")
     p.add_argument("--publish", action="store_true",
-                   help="send the site the rated games it doesn't have, for the players' pages")
+                   help="send missing rated games to the site. In 1 Minute, select one calibrated player with "
+                        "--model, --effort and optionally --account. First publication locks its Elo")

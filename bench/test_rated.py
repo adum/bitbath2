@@ -27,10 +27,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from bench import arena, cli, play, rated, uploads
+from bench import arena, cli, minute, play, rated, uploads
 from bench.player import LIMITS
 from bench.sandbox import ROOT, BenchmarkError, archive_of
-from bench.test_play import (Box, a_season, arguments, entered, held, no_containers, pauser, runner_built,
+from bench.test_play import (IDLER, Box, a_season, arguments, entered, held, no_containers, pauser, runner_built,
                              standings_line, unstamped)
 
 # The reference bots' ratings as the bots' table has them, and as a rated game takes them.
@@ -1017,6 +1017,24 @@ class Rating:
 class TheRun(Rating, unittest.TestCase):
     """The command, for a model behind an API."""
 
+    def test_minute_defaults_to_the_weakest_stage_and_uses_league_code_opponents(self):
+        self.assertEqual({bot for stage in rated.MINUTE_STAGES for bot in stage}, set(minute.ORDER))
+        first = [(bot, side, 8411) for bot in ("supply", "forager", "naval") for side in (1, 2)]
+        self.assertEqual(rated.schedule("islets", {}, [8411], timed=True), (1, first, None))
+        self.assertEqual(rated.schedule("islets", dict.fromkeys(first, 0), [8411], timed=True)[1], [])
+        wins = {(bot, side, 8411): 1 for bot in RATINGS for side in (1, 2)}
+        self.assertEqual(rated.schedule("islets", wins, [8411], timed=True),
+                         (4, [(bot, side, 8411) for bot in minute.BUILDS for side in (1, 2)], None))
+
+    def test_minute_refuses_shortened_ratings_and_nonleague_opponents(self):
+        with mock.patch.object(minute, "ratings") as request:
+            for option, value in (("--rounds", "5"), ("--notes", "4000"), ("--turn-replies", "12"),
+                                  ("--turn-tokens", "96000"), ("--side", "2"), ("--seed", "8411"),
+                                  ("--against", "unknown"), ("--against", "supply,supply")):
+                with self.subTest(option=option), self.assertRaises(BenchmarkError):
+                    self.rate("--model", "scripted", "--league", "minute", option, value)
+            request.assert_not_called()
+
     def test_a_players_rated_games(self):
         player = "gpt-6-luna-medium-hand"
         self.runner.results = {("supply", 1, 1001): 1, ("supply", 2, 1001): 1, ("forager", 1, 1001): 1}
@@ -1880,6 +1898,74 @@ class ThroughTheRunner(unittest.TestCase):
                                     (rated, "STAGES", {"islets": (("supply",), ("naval",))}),
                                     (play.tracks, "load", lambda name: {**load(name), "check_config": str(short)})):
             entered(self, mock.patch.object(module, name, value))
+
+    def test_minute_reasoning_eval_resumes_with_separate_clocks_and_standings(self):
+        args = ("--league", "minute", "--rated", "--against", "supply", "--model", "scripted")
+        with mock.patch.object(minute, "ratings", side_effect=[{"supply": 138}, {"supply": 140}, {"supply": 150}]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            play.play(arguments(*args, "--max-games", "1"))
+            play.play(arguments(*args))
+            play.play(arguments(*args))
+        games = rated.counted(minute.HAND_GROUP)
+        self.assertEqual([(g["seed"], g["side"], g["rated"]["opponent_rating"]) for g in games],
+                         [(8411, 1, 138), (8411, 2, 140)])
+        self.assertFalse(rated.counted(minute.GROUP))
+        self.assertFalse(rated.counted("islets-9-hand"))
+        for game in games:
+            self.assertEqual(game["limits"], dict(LIMITS, seconds=60))
+            self.assertNotIn("agent", game)
+            directory = play.PLAYS / game["id"]
+            self.assertTrue(minute.clocks(play.replay_ends(directory / "replay.bbr")[0]))
+            for bad in (dict(turn_clock=False), dict(bank={"start": 1}), dict(opponent_turn_seconds=30),
+                        dict(limits=minute.LIMITS), dict(limits=LIMITS), dict(runner={}), dict(round_limit=5)):
+                self.assertTrue(rated.uncounted(dict(game, **bad)))
+        self.assertFalse(rated.standings(self.root, "islets", timed=True)["rows"])
+        table = rated.standings(self.root, "islets", scripted=True, timed=True)
+        self.assertEqual((table["season"], table["limits"]), (minute.HAND_GROUP, minute.HAND_LIMITS))
+        row, = table["rows"]
+        scores = [(138, rated.points(games[0])), (140, rated.points(games[1]))]
+        self.assertEqual(row["rating"], rated.rating(scores)["rating"])
+        self.assertAlmostEqual(row["seconds"], sum(g["runner"]["think_ms"] for g in games) /
+                               sum(g["runner"]["turns"] for g in games) / 1000)
+        with mock.patch.object(rated, "refresh") as refresh, contextlib.redirect_stdout(io.StringIO()) as out:
+            play.play(arguments("--league", "minute", "--standings"))
+            self.assertIn(minute.HAND_GROUP, out.getvalue())
+            refresh.assert_not_called()
+
+    def test_minute_publishes_only_the_selected_reasoning_eval_on_request(self):
+        script = self.tmp / "idler.py"
+        script.write_text(IDLER, encoding="utf-8", newline="\n")
+
+        def standin(settings):
+            return " ".join(play.quoted(p) for p in (sys.executable, script, settings, ROOT))
+
+        site = FakeSite()
+        player = ("--model", "gpt-6-luna", "--league", "minute", "--account")
+        with mock.patch("bench.codex.Room", Room.fresh()), mock.patch.object(play, "player_command", standin), \
+                mock.patch.object(minute, "ratings", return_value={b: ELO.get(b, 1800) for b in minute.ORDER}), \
+                mock.patch.object(rated, "site", return_value=site), contextlib.redirect_stdout(io.StringIO()) as out:
+            for effort in ("medium", "high"):
+                play.play(arguments(*player, "--effort", effort, "--rated", "--max-games", "1", "--max-plan", "40"))
+            self.assertIn("s per turn", out.getvalue())
+            self.assertFalse(site.asked)
+            with self.assertRaisesRegex(BenchmarkError, "locks"):
+                play.play(arguments("--publish", "--league", "minute"))
+            play.play(arguments(*player, "--publish"))
+            play.play(arguments(*player, "--publish"))
+        self.assertEqual(site.asked, ["/api/runner/games?league=minute"] * 2)
+        (path, batch), = site.sent
+        self.assertEqual((path, batch["league"]), ("/api/runner/games", "minute"))
+        published, = batch["players"]
+        self.assertEqual((published["id"], published["type"], published["name"]),
+                         ("gpt-6-luna-medium-codex-hand", "reasoning-eval", "GPT‑6 Luna · medium · Codex"))
+        game, = batch["games"]
+        self.assertEqual((game["p1"], game["p2"]), (published["id"], "supply"))
+        data = gzip.decompress(base64.b64decode(game["replay"]))
+        self.assertNotIn(b"settings.json", data)
+        self.assertNotIn(b"idler.py", data)
+        rows = list(map(json.loads, data.splitlines()))
+        self.assertTrue(minute.clocks(rows[0]))
+        self.assertFalse(any(t.get("debug") or any(t.get("stderr", [])) or t.get("note") for t in rows))
 
     def test_a_players_games(self):
         out = io.StringIO()

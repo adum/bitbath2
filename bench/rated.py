@@ -43,6 +43,10 @@ runner's token (uploads.py).
 Offline agents (combo.py) use their own budgets, player IDs, -agent season
 and table. They can also play a single opponent from both sides. Their
 games are serial because the workspace and the rating evolve with play.
+
+In 1 Minute both modes use the referee's fixed clocks, the league's
+opponents and their ratings at game time. Reasoning Eval keeps the
+by-hand tools and staged schedule, with league Code players in stage four.
 """
 
 import base64
@@ -71,8 +75,9 @@ from .through import PROGRAMS
 # The bots that a track's players meet, in order, a stage at a time: the reference bots, then the season's best LLM
 # entry and its best guest, each rated above them all. The two are named here, and stay when a better bot joins the
 # season, so that every player meets the same bots. A season without them needs others in their place.
-STAGES = {"islets": (("supply", "forager", "naval"), ("brigantine", "armada"), ("breakwater", "trident"),
-                     ("gemini-4-neon-high-8h", "bitbath-mcts-v1"))}
+REFERENCES = (("supply", "forager", "naval"), ("brigantine", "armada"), ("breakwater", "trident"))
+STAGES = {"islets": (*REFERENCES, ("gemini-4-neon-high-8h", "bitbath-mcts-v1"))}
+MINUTE_STAGES = (*REFERENCES, tuple(minute.BUILDS))
 # For each track, the bots' table on the site and the players'.
 BOTS = {"islets": "islets-standings.js"}
 TABLE = {"islets": "islets-hand-standings.js"}
@@ -142,6 +147,12 @@ def records(season):
     return [r for r in found if r and (r.get("rated") or {}).get("season") == season]
 
 
+def turn_limits(agents, timed):
+    if timed:
+        return minute.LIMITS if agents else minute.HAND_LIMITS
+    return agent.LIMITS if agents else LIMITS
+
+
 def uncounted(record):
     """Why a rated game doesn't count toward its player's rating, or None if
     it does."""
@@ -158,15 +169,16 @@ def uncounted(record):
         return "the player belongs to another mode"
     if is_agent and record["rated"]["player"] != agent.player_id(record["agent"]):
         return "the game belongs to another agent"
-    timed = record["rated"]["season"] == minute.GROUP
+    timed = record["rated"]["season"] in (minute.GROUP, minute.HAND_GROUP)
     if timed and (record["rated"].get("league") != minute.LEAGUE or record.get("track") != "islets"
                   or not record.get("turn_clock") or record.get("bank")
                   or record.get("opponent_turn_seconds") != 60 or record.get("opponent") not in minute.ORDER
                   or not isinstance(record["rated"].get("opponent_rating"), int)):
         return "invalid 1 Minute opponent or clock"
-    if timed and not (record.get("runner") or {}).get("turns"):
+    timing = record.get("runner") or {}
+    if timed and (not timing.get("turns") or timing.get("think_ms") is None):
         return "missing referee timing"
-    if record.get("limits") != (minute.LIMITS if timed else agent.LIMITS if is_agent else LIMITS):
+    if record.get("limits") != turn_limits(is_agent, timed):
         return "it was played with another budget for a turn than the standing one"
     return None
 
@@ -231,11 +243,11 @@ def same_bot(track, against, name):
     return sha256
 
 
-def schedule(track, done, seeds, opponent=None):
+def schedule(track, done, seeds, opponent=None, *, timed=False):
     """What a player plays next, from its games that count: the stage's
     number, the games of it still to play as (bot, side, seed), and, where
     there are none, why the player is through."""
-    stages = ((opponent,),) if opponent else STAGES[track]
+    stages = ((opponent,),) if opponent else MINUTE_STAGES if timed else STAGES[track]
     for number, bots in enumerate(stages, 1):
         stage = [(bot, side, seed) for bot in bots for seed in seeds for side in (1, 2)]
         due = [game for game in stage if game not in done]
@@ -313,9 +325,11 @@ def standings(root, track, scripted=False, *, agents=False, timed=False):
     rule isn't a player unless `scripted` says so."""
     if timed:
         season, elo, built = minute.BOARD, minute.ORDER, {}
+        groups = (minute.ORDER,) if agents else MINUTE_STAGES
     else:
         season, elo = leaderboard(root, track, agents=agents)
         built = built_by(root, season)
+        groups = STAGES[track]
     by_player = collections.defaultdict(list)
     group = season + ("-agent" if agents else "-hand")
     for record in counted(group):
@@ -360,8 +374,8 @@ def standings(root, track, scripted=False, *, agents=False, timed=False):
     rows.sort(key=lambda row: (-row["rating"], row["player"]))
     finished = [r["finished"] for theirs in by_player.values() for r in theirs]
     return {"season": group, "against": season, "date": max(finished)[:10] if finished else None,
-            "limits": dict(minute.LIMITS if timed else agent.LIMITS if agents else LIMITS),
-            "stages": [list(minute.ORDER)] if timed else [list(stage) for stage in STAGES[track]],
+            "limits": dict(turn_limits(agents, timed)),
+            "stages": [list(stage) for stage in groups],
             "rows": rows}
 
 
@@ -396,15 +410,22 @@ def shown(table):
     """The players' table as it's printed."""
     if not table["rows"]:
         return f"No rated game counts yet in {table['season']}."
+    minute_hand = table["season"] == minute.HAND_GROUP
     rows = [("#", "player", "rating", "90% range", "W", "D", "L", "tokens a turn", "ran out", "a game")]
+    if minute_hand:
+        rows[0] += ("s per turn",)
     for place, row in enumerate(table["rows"], 1):
         rows.append((place, row["player"], f"{row['rating']}{'?' if row['provisional'] else ''}",
                      f"{row['interval'][0]}..{row['interval'][1]}", row["wins"], row["draws"], row["losses"],
                      f"{row['tokens']:,}", f"{row['short']} of {row['turns']:,}",
                      "-" if row["dollars"] is None else f"${row['dollars']:.2f}"))
+        if minute_hand:
+            rows[-1] += (f"{row['seconds']:.1f}",)
     widths = [max(len(str(row[i])) for row in rows) for i in range(len(rows[0]))]
     heading = "Agents" if table["season"].endswith("-agent") else "Played by hand"
     lines = [f"{heading} against the bots of {table['against']}; a rating with a ? is provisional:"]
+    if minute_hand:
+        lines = ["1 Minute Reasoning Eval. A ? marks a provisional rating."]
     lines += ["  " + "  ".join(str(cell).ljust(width) for cell, width in zip(row, widths)).rstrip() for row in rows]
     return "\n".join(lines)
 
@@ -631,9 +652,9 @@ def play_rated(args):
     if not args.model:
         raise BenchmarkError("play --rated needs --model, and --effort unless it is medium")
     name = getattr(args, "agent", None)
-    timed = bool(name and getattr(args, "league", None) == minute.LEAGUE)
-    limits = minute.LIMITS if timed else agent.LIMITS if name else LIMITS
-    selected = args.against if name else None
+    timed = args.league == minute.LEAGUE
+    limits = turn_limits(bool(name), timed)
+    selected = args.against if name or timed else None
     defaults = (("--against", args.against, selected), ("--seed", args.seed, 1), ("--side", args.side, 1),
                 ("--rounds", args.rounds, None), ("--turn-replies", args.turn_replies, limits["replies"]),
                 ("--turn-tokens", args.turn_tokens, limits["tokens"]),
@@ -694,7 +715,7 @@ def play_rated(args):
 def stages(args, setup, against, player, seeds, minute_ratings=None):
     agents = bool(setup.agent)
     timed = minute_ratings is not None
-    publisher = site() if timed and args.publish_each else None
+    publisher = site() if timed and agents and args.publish_each else None
     track, limits, season = setup.track["name"], setup.limits, against + ("-agent" if agents else "-hand")
     on_account = setup.provider in PROGRAMS
     print(f"{player}: {args.model}" + (f" at {setup.effort} effort" if setup.effort else "") +
@@ -721,11 +742,11 @@ def stages(args, setup, against, player, seeds, minute_ratings=None):
             if expired():
                 print("The --hours window has ended. No more games will start.")
                 break
-            if timed:
+            if timed and (agents or args.against):
                 number, through = 1, "played both seats on all selected maps"
                 due = minute.schedule(minute_ratings, played(season, player), seeds)
             else:
-                number, due, through = schedule(track, played(season, player), seeds, args.against)
+                number, due, through = schedule(track, played(season, player), seeds, args.against, timed=timed)
             if not due:
                 print(f"{player} has no more games to play: {through}.")
                 break
@@ -839,7 +860,7 @@ def stages(args, setup, against, player, seeds, minute_ratings=None):
             enough = stopped
     finally:
         # Whatever ended the run, the table has the games that were played to their ends.
-        table = standings(ROOT, track, agents=True, timed=True) if timed else refresh(ROOT, track, agents=agents)
+        table = standings(ROOT, track, agents=agents, timed=True) if timed else refresh(ROOT, track, agents=agents)
     if setup.prices:
         print(f"This run cost ${before:.2f}.")
     elif tries and games.plan_use(heard):
@@ -852,8 +873,10 @@ def stages(args, setup, against, player, seeds, minute_ratings=None):
             print(f"{player} plays by rule, so it isn't in the table. It would stand at {mine['rating']}, "
                   f"{mine['interval'][0]}..{mine['interval'][1]}, with {mine['wins']} won of "
                   f"{mine['wins'] + mine['draws'] + mine['losses']}.")
-    elif timed:
+    elif timed and agents:
         print("Publish the timed games with python benchmark.py combo publish --league minute.")
+    elif timed:
+        print("Check local 1 Minute Reasoning Eval results with python benchmark.py play --league minute --standings.")
     elif any(row["player"] == player for row in table["rows"]):
         filename, command = (AGENT_TABLE[track], "combo publish") if agents else (TABLE[track], "play --publish")
         print(f"The table is in web/{filename}. `{command}` sends the games to the site; the table gets "
@@ -950,10 +973,11 @@ def command(args):
     track = args.track
     if track not in STAGES:
         raise BenchmarkError(f"rated games are played on these tracks so far: {', '.join(STAGES)}")
+    timed = args.league == minute.LEAGUE
     if args.standings:
-        table = refresh(ROOT, track)
+        table = standings(ROOT, track, timed=True) if timed else refresh(ROOT, track)
         print(shown(table))
-        _, elo = leaderboard(ROOT, track)
+        elo = minute.ORDER if timed else leaderboard(ROOT, track)[1]
         for record in records(table["season"]):
             why = uncounted(record)
             if not why and record["opponent"] not in elo:
@@ -961,4 +985,16 @@ def command(args):
             if why:
                 print(f"  doesn't count: {record['id']}: {why}")
     if args.publish:
+        if timed:
+            # The site fixes benchmark Elo at first publication. Select a single
+            # calibrated player explicitly, never every experiment on disk.
+            if not args.model or args.model == "scripted":
+                raise BenchmarkError("Publishing locks a 1 Minute rating. Select the calibrated player with "
+                                     "--model, --effort and, for an account, --account")
+            identity = args.model, args.effort, games.provider_of(args)
+            player = player_name(*identity)
+            with hold(player):
+                if whose(minute.HAND_GROUP, player) != identity:
+                    raise BenchmarkError(f"No 1 Minute record for {said(*identity)}")
+                return minute.publish(ROOT, name=player, agents=False)
         publish(ROOT, track)

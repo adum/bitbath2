@@ -92,6 +92,14 @@ class Player:
             self.hand = AgentHand(read, write, settings)
         else:
             self.hand = Hand(read, write)
+            if settings.get("turn_clock"):
+                self.hand.memory += f"""
+== Turn clock ==
+You have {self.limits['seconds']} seconds per turn with no time bank. Thinking and tool calls count.
+The countdown includes a small safety margin. Give your most important orders early, in batches.
+Leave time for end_turn with short notes. When time runs out, orders already played stand and
+late replies are discarded.
+"""
         # What the player remembers from its last turn.
         self.notes, self.cut_short, self.last_orders = "", False, []
         self.usage = Usage()
@@ -197,7 +205,7 @@ class Player:
                 results, done = [], []
                 try:
                     for call in reply.calls:
-                        if self.settings.get("agent") and time.monotonic() >= (
+                        if (clock or self.settings.get("agent")) and time.monotonic() >= (
                                 clock.deadline if clock else started + limits["seconds"]):
                             ended = "time"
                         if ended is not None or hand.won:

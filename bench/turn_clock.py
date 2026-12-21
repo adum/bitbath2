@@ -1,4 +1,4 @@
-"""A fixed or banked clock for agent trials. Only the referee can grant time."""
+"""A fixed or banked clock for model players. Only the referee can grant time."""
 
 import threading
 import time

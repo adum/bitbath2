@@ -214,7 +214,6 @@ order strings to execute with play=true. Inspect each result and adapt.
         self.opponent = settings["opponent"]
         self.container = settings.get("code_container")
         self.seconds = settings["limits"]["seconds"]
-        self.clock = None
         if settings.get("turn_clock"):
             budget = f"You have {self.seconds} seconds per turn."
             if settings.get("bank"):
@@ -238,11 +237,6 @@ At the deadline the turn ends automatically. Orders already played stand. Late r
             if "finish.py" not in self.files:
                 source = Path(__file__).with_name("finish.py").read_text(encoding="utf-8")
                 self.file_tool("write_file", {"name": "finish.py", "content": source})
-
-    def _send(self, line):
-        if self.clock:
-            return self.clock.send(line)
-        super()._send(line)
 
     def begin_turn(self, first):
         super().begin_turn(first)
