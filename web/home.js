@@ -184,7 +184,7 @@
         rating.prepend(icon("lock"));
         rating.setAttribute("aria-label", "Fixed rating " + rating.textContent);
       }
-      if (p.interval) rating.title = (p.account ? "90%" : "95%") + " range " + p.interval.map(Math.round).join("–");
+      if (p.interval) rating.title = (p.account || p.deviation != null ? "90%" : "95%") + " range " + p.interval.map(Math.round).join("–");
       cell(row, number.format(p.games), "played");
       cell(row, p.games ? [p.wins, p.draws, p.losses].join("–") : "—", "record");
       const avg = p.type === "human" ? "Untimed" : p.seconds == null ? "—" : p.seconds.toFixed(p.seconds < 1 ? 2 : 1) + "s";

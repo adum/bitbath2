@@ -142,7 +142,7 @@
     if (!bot) return;
     $("rating-label").textContent = model ? "Historical Elo" : mapName + " Elo";
     $("rating").textContent = number.format(Math.round(bot.rating));
-    if (model) $("interval").textContent = "90%: " + bot.interval.join("–") + (bot.provisional ? " · provisional" : "");
+    if (model || bot.deviation != null) $("interval").textContent = "90% range " + bot.interval.join("–") + (bot.provisional ? " · provisional" : "");
     else if (board.anchor?.bot === id && bot.kind !== "guest") $("interval").textContent = "Fixed: the scale's anchor";
     else if (bot.interval) $("interval").textContent = "95%: " + bot.interval.map(Math.round).join("–");
     const all = model ? models.filter(row => row.kind === model.kind) : field;

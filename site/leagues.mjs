@@ -1,6 +1,7 @@
 import leagues from "../web/leagues.js";
 import ranked from "../web/ranked-maps.js";
 import { backfillRatings, ratedAccounts } from "./ratings.mjs";
+import { provisionalThreshold } from "./rating-model.mjs";
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
@@ -28,9 +29,13 @@ async function roster(db, map, league) {
       ...u, id: u.bot, name: u.name + " v" + u.version, kind: "guest", type: "code",
     });
   }
-  const { results } = await db.prepare("SELECT bot AS id, name, type, rating, seconds FROM league_players WHERE league=?")
+  const { results } = await db.prepare(`SELECT bot AS id, name, type, rating, seconds, deviation, rating_low, rating_high
+    FROM league_players WHERE league=?`)
     .bind(league).all();
-  return field.concat(results.map(p => ({ ...p, kind: p.type, games: 0, wins: 0, draws: 0, losses: 0 })));
+  return field.concat(results.map(({ deviation, rating_low, rating_high, ...p }) => ({
+    ...p, kind: p.type, games: 0, wins: 0, draws: 0, losses: 0,
+    ...(deviation == null ? {} : { deviation, interval: [rating_low, rating_high], provisional: deviation > provisionalThreshold }),
+  })));
 }
 
 // Runner ratings come from its evaluation, as with uploaded code. Count
@@ -136,14 +141,23 @@ export async function playerWrites(db, league, players, games) {
         typeof p.type !== "string" || !Object.hasOwn(leagues.types, p.type) || p.type === "human" || !Number.isFinite(p.rating) ||
         (p.seconds != null && (!Number.isFinite(p.seconds) || p.seconds < 0 || (league === "minute" && p.seconds > 60))))
       return null;
+    // Optional Bayesian estimate, as for accounts. Replace the whole estimate
+    // when re-rating a bot, so a new Elo can't retain an old interval.
+    if (p.deviation != null || p.interval != null) {
+      if (!Number.isSafeInteger(p.deviation) || p.deviation < 0 || !Array.isArray(p.interval) ||
+          p.interval.length !== 2 || !p.interval.every(Number.isSafeInteger) ||
+          p.interval[0] > p.rating || p.interval[1] < p.rating) return null;
+    }
     const old = known.get(p.id);
     if (old && (old.bot || old.type !== p.type || (leagues.fixed(p.type) && old.rating !== p.rating))) return null;
     known.set(p.id, p);
     seen.add(p.id);
-    writes.push(db.prepare(`INSERT INTO league_players (league, bot, name, type, rating, seconds)
-      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (league, bot) DO UPDATE SET name=excluded.name, seconds=excluded.seconds,
+    writes.push(db.prepare(`INSERT INTO league_players (league, bot, name, type, rating, seconds, deviation, rating_low, rating_high)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (league, bot) DO UPDATE SET name=excluded.name, seconds=excluded.seconds,
+        deviation=excluded.deviation, rating_low=excluded.rating_low, rating_high=excluded.rating_high,
         rating=CASE WHEN league_players.type IN ('code','agent') THEN excluded.rating ELSE league_players.rating END
-        WHERE league_players.type=excluded.type`).bind(league, p.id, p.name.trim(), p.type, p.rating, p.seconds ?? null));
+        WHERE league_players.type=excluded.type`).bind(league, p.id, p.name.trim(), p.type, p.rating, p.seconds ?? null,
+      p.deviation ?? null, p.interval?.[0] ?? null, p.interval?.[1] ?? null));
   }
   return games.every(g => g.p1 !== g.p2 && known.has(g.p1) && known.has(g.p2)) ? writes : null;
 }

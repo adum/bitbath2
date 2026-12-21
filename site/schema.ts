@@ -138,6 +138,9 @@ export const leaguePlayers = sqliteTable("league_players", {
   type: text("type").notNull(),
   rating: real("rating").notNull(),
   seconds: real("seconds"),
+  deviation: integer("deviation"),
+  ratingLow: integer("rating_low"),
+  ratingHigh: integer("rating_high"),
 }, (p) => [primaryKey({ columns: [p.league, p.bot] })]);
 
 // Tournament games, for the bot pages (site/arena.mjs). The arena runs on a
