@@ -451,6 +451,8 @@ def finish(setup, game, void_as=None):
 def play(args):
     if args.list:
         return listing()
+    if args.effort is None and not getattr(args, "agent", None):
+        args.effort = "high" if args.league == minute.LEAGUE and args.model == "gpt-6-luna" else "medium"
     if args.league == minute.LEAGUE and not getattr(args, "agent", None):
         args.turn_clock = True
         args.turn_seconds = args.opponent_seconds = minute.HAND_LIMITS["seconds"]
@@ -921,7 +923,7 @@ def add_arguments(p):
                         "bot. With --rated --league minute, select one or more opponents separated by commas")
     p.add_argument("--track", default="islets", choices=TRACKS, help="the game they play (default: islets)")
     p.add_argument("--provider", default="openai", choices=("openai",), help="whose API the model is behind (default: openai)")
-    p.add_argument("--effort", default="medium", help="the model's reasoning effort (default: medium)")
+    p.add_argument("--effort", help="reasoning effort (default: high for gpt-6-luna in 1 Minute, medium otherwise)")
     p.add_argument("--seed", type=int, default=1, help="the map's seed (default: 1)")
     p.add_argument("--side", type=int, default=1, choices=(1, 2), help="which player the model is; 1 moves first (default: 1)")
     p.add_argument("--rounds", type=int, metavar="N",

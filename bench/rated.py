@@ -650,7 +650,7 @@ def together(setup, specs, begin, at_once, most=None, before=0.0, say=print, pla
 def play_rated(args):
     """Plays the rated games a player hasn't played yet, a stage at a time."""
     if not args.model:
-        raise BenchmarkError("play --rated needs --model, and --effort unless it is medium")
+        raise BenchmarkError("play --rated needs --model")
     name = getattr(args, "agent", None)
     timed = args.league == minute.LEAGUE
     limits = turn_limits(bool(name), timed)

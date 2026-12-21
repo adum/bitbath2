@@ -382,10 +382,10 @@ python benchmark.py arena --track islets --guest otter-2
 
 #### 1 Minute Reasoning Eval
 
-For a first timing check, run five rounds against Naval. This uses the [Codex sign-in and Islets Docker image](#an-openai-model-on-a-chatgpt-account). Use `--model scripted` without `--account` for a dry run with no model calls.
+For a first timing check, run five rounds against Naval. This uses the [Codex sign-in and Islets Docker image](#an-openai-model-on-a-chatgpt-account). Luna defaults to high effort in 1 Minute. Use `--effort medium` to select its separate medium-effort record. Other models default to medium. Use `--model scripted` without `--account` for a dry run with no model calls.
 
 ```bash
-python benchmark.py play --league minute --model gpt-6-luna --effort medium --account --against naval --seed 8411 --rounds 5
+python benchmark.py play --league minute --model gpt-6-luna --effort high --account --against naval --seed 8411 --rounds 5
 ```
 
 The referee gives **both players 60 seconds per turn with no bank**. Thinking, retries and tools use that time. Luna sees the remaining time after each reply. The player ends the turn just before the deadline, keeps completed orders and discards late replies. The summary shows average and peak turn times, refused orders and token usage. A shortened game tests the opening only and earns no rating.
@@ -393,14 +393,14 @@ The referee gives **both players 60 seconds per turn with no bank**. Thinking, r
 For one full game, start with Supply. Repeat the first command to play the other seat. The second command shows local results.
 
 ```bash
-python benchmark.py play --league minute --rated --model gpt-6-luna --effort medium --account --against supply --max-games 1 --max-plan 50
+python benchmark.py play --league minute --rated --model gpt-6-luna --effort high --account --against supply --max-games 1 --max-plan 50
 python benchmark.py play --league minute --standings
 ```
 
 - The example starts one game if every account usage window is below 50%, including prior use. A game in progress finishes by default. Add `--stop-at-max-plan` to interrupt it at the next usage check. For API play, replace `--account --max-plan 50` with a dollar budget such as `--max-cost 5`.
 - Rated games keep the standard Reasoning Eval limits of eight replies, 32,000 output tokens including reasoning and 2,000 characters of next-turn notes. Each model, effort and provider has its own rating in `islets-minute-hand`. Earlier trials and agent results stay separate.
 - Choose opponents with `--against supply,forager,naval`, or omit `--against` for the staged schedule. The first three stages cover the seven reference bots in [the usual order](#rated-games). The last uses the [league builds of Fathom, Deepwater and Riptide](COMBO.md#play-in-1-minute). Half the points in a stage advances the player. The runner starts at seed 8411 and records each opponent's live league Elo. Use `--maps N` for more maps and `--at-once 1` to run games sequentially. Each pairing, seat and seed counts once.
-- Runs stay local until published. A runner with the site token can publish just that player with `python benchmark.py play --league minute --publish --model gpt-6-luna --effort medium --account`. The runner verifies the replays and removes private commands, notes and diagnostics. A question mark means the rating is provisional. More rated games can update it until the first published estimate with a deviation of 150 Elo or less, which locks the rating.
+- Runs stay local until published. A runner with the site token can publish just that player with `python benchmark.py play --league minute --publish --model gpt-6-luna --effort high --account`. The runner verifies the replays and removes private commands, notes and diagnostics. A question mark means the rating is provisional. More rated games can update it until the first published estimate with a deviation of 150 Elo or less, which locks the rating.
 
 #### Earlier long-clock trials
 

@@ -1366,6 +1366,18 @@ RESULT = {"type": "result", "winner": 2, "reason": "cities", "round": 300,
 
 
 class TheCommand(unittest.TestCase):
+    def test_only_minute_luna_defaults_to_high(self):
+        for model, options, expected in (
+                ("gpt-6-luna", ["--league", "minute"], "high"),
+                ("gpt-6-luna", ["--league", "minute", "--effort", "medium"], "medium"),
+                ("gpt-6-luna", [], "medium"),
+                ("gpt-6.3-astra", ["--league", "minute"], "medium")):
+            with self.subTest(model=model, options=options), \
+                    mock.patch.object(play, "ready", side_effect=BenchmarkError("stop before model setup")) as setup:
+                with self.assertRaisesRegex(BenchmarkError, "stop before model setup"):
+                    play.play(arguments("--model", model, "--against", "supply", *options))
+                self.assertEqual(setup.call_args.args[0].effort, expected)
+
     def test_a_missing_git_executable_leaves_the_game_revision_unknown(self):
         with mock.patch.object(play.subprocess, "run", side_effect=FileNotFoundError):
             self.assertIsNone(play.commit())

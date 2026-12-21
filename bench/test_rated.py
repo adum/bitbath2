@@ -1295,7 +1295,7 @@ class TheRun(Rating, unittest.TestCase):
 
     def test_what_it_refuses(self):
         for given, said in (
-                ((), "play --rated needs --model, and --effort unless it is medium"),
+                ((), "play --rated needs --model"),
                 (("--model", "gpt-6-luna", "--max-cost", "9", "--against", "naval"),
                  "every player's rated games are played the same way, so --rated doesn't take --against"),
                 (("--model", "gpt-6-luna", "--max-cost", "9", "--seed", "2", "--side", "2", "--rounds", "40",
@@ -1944,14 +1944,15 @@ class ThroughTheRunner(unittest.TestCase):
         with mock.patch("bench.codex.Room", Room.fresh()), mock.patch.object(play, "player_command", standin), \
                 mock.patch.object(minute, "ratings", return_value={b: ELO.get(b, 1800) for b in minute.ORDER}), \
                 mock.patch.object(rated, "site", return_value=site), contextlib.redirect_stdout(io.StringIO()) as out:
-            for effort in ("medium", "high"):
-                play.play(arguments(*player, "--effort", effort, "--rated", "--max-games", "1", "--max-plan", "40"))
+            for effort in (("--effort", "medium"), ()):
+                play.play(arguments(*player, *effort, "--rated", "--max-games", "1", "--max-plan", "40"))
+            self.assertEqual({g["effort"] for g in rated.counted(minute.HAND_GROUP)}, {"medium", "high"})
             self.assertIn("s per turn", out.getvalue())
             self.assertFalse(site.asked)
             with self.assertRaisesRegex(BenchmarkError, "locks"):
                 play.play(arguments("--publish", "--league", "minute"))
-            play.play(arguments(*player, "--publish"))
-            play.play(arguments(*player, "--publish"))
+            play.play(arguments(*player, "--effort", "medium", "--publish"))
+            play.play(arguments(*player, "--effort", "medium", "--publish"))
         self.assertEqual(site.asked, ["/api/runner/games?league=minute"] * 2)
         (path, batch), = site.sent
         self.assertEqual((path, batch["league"]), ("/api/runner/games", "minute"))
