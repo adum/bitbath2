@@ -37,7 +37,8 @@ const TypeTips = (() => {
     title.textContent = name;
     title.setAttribute("aria-hidden", "true");
     const kind = document.createElement("span");
-    kind.textContent = L.fixed(type) ? "Benchmark · Fixed rating" : "Competitor · Dynamic rating";
+    kind.textContent = type === "reasoning-eval" ? "Benchmark · Fixed after calibration" :
+      L.fixed(type) ? "Benchmark · Fixed rating" : "Competitor · Dynamic rating";
     tip.append(title, kind, document.createTextNode(explanation));
     tip.onpointerenter = () => clearTimeout(timer);
     tip.onpointerleave = leave;

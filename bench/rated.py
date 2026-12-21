@@ -986,10 +986,10 @@ def command(args):
                 print(f"  doesn't count: {record['id']}: {why}")
     if args.publish:
         if timed:
-            # The site fixes benchmark Elo at first publication. Select a single
-            # calibrated player explicitly, never every experiment on disk.
+            # Select a single evaluator explicitly. Its first non-provisional
+            # publication fixes its rating.
             if not args.model or args.model == "scripted":
-                raise BenchmarkError("Publishing locks a 1 Minute rating. Select the calibrated player with "
+                raise BenchmarkError("Publishing a non-provisional rating locks it. Select one player with "
                                      "--model, --effort and, for an account, --account")
             identity = args.model, args.effort, games.provider_of(args)
             player = player_name(*identity)

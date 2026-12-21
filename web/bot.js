@@ -99,7 +99,7 @@
     if (type) origin.append(TypeTips.button(type));
     else if (kind) origin.append(kind);
     if (model) origin.append(" · Historical trial · " + model.limits.seconds / 60 + " min per turn");
-    else if (!micro) origin.append(" · " + L.names[league] + (bot && L.fixed(bot.type) ? " · Fixed rating" : ""));
+    else if (!micro) origin.append(" · " + L.names[league] + (bot && L.locked(bot, league) ? " · Fixed rating" : ""));
     if (bot && !model && !indexed?.about) {
       $("about").textContent = L.types[bot.type][1];
       $("about").hidden = false;

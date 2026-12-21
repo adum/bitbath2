@@ -970,5 +970,5 @@ def add_arguments(p):
     p.add_argument("--standings", action="store_true",
                    help="show local ratings. Without --league, also write the historical table for the site")
     p.add_argument("--publish", action="store_true",
-                   help="send missing rated games to the site. In 1 Minute, select one calibrated player with "
-                        "--model, --effort and optionally --account. First publication locks its Elo")
+                   help="send missing rated games to the site. In 1 Minute, select one player with "
+                        "--model, --effort and optionally --account. The first non-provisional Elo is fixed")

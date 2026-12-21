@@ -167,6 +167,37 @@ test("Astra's 1 Minute rating history follows its first rated games", async () =
   assert.equal((await get("bots/agent-astra?league=fast")).games.length, 0);
 });
 
+test("only provisional 1 Minute reasoning ratings can be recalibrated, and the lock is permanent", async () => {
+  const env = { DB: localDatabase(), BITBATH_RUNNER_TOKEN: "runner-secret" };
+  const save = async (rating, deviation, type = "reasoning-eval", league = "minute") => {
+    const p = { type, id: "trial-" + type, name: "Trial", rating, provisional: true };
+    if (deviation != null) Object.assign(p, { deviation, interval: [rating - 300, rating + 300] });
+    return (await worker.fetch(new Request("https://test/api/runner/games", {
+      method: "POST", headers: { Authorization: "Bearer runner-secret" },
+      body: JSON.stringify({ league, players: [p], games: [] }),
+    }), env)).status;
+  };
+  async function check(rating, provisional) {
+    const board = await worker.fetch(new Request("https://test/api/arena/standings?league=minute"), env);
+    const p = (await board.json()).players.find(row => row.id === "trial-reasoning-eval");
+    assert.deepEqual([p.rating, p.provisional, leagues.locked(p, "minute")], [rating, provisional, !provisional]);
+  }
+  assert.equal(await save(800, 250), 200);
+  await check(800, true);
+  assert.equal(await save(810, null), 400);
+  assert.equal(await save(825, provisionalThreshold + 1), 200);
+  await check(825, true);
+  assert.equal(await save(840, provisionalThreshold), 200);
+  await check(840, false);
+  assert.equal(await save(840, 230), 400);
+  assert.equal(await save(841, 145), 400);
+  await check(840, false);
+  for (const [type, league] of [["coding-eval", "minute"], ["reference", "minute"], ["reasoning-eval", "fast"]]) {
+    assert.equal(await save(900, 240, type, league), 200);
+    assert.equal(await save(940, 230, type, league), 400);
+  }
+});
+
 test("league publications have independent ratings, records, replays, and paged two-seat filters", async () => {
   const env = { DB: localDatabase(), BITBATH_RUNNER_TOKEN: "runner-secret" };
   // Exercise first publication on an empty board in this in-memory fixture.

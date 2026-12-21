@@ -130,7 +130,8 @@ export function leaguePage(env, page, params) {
 }
 
 // Only the authenticated runner can introduce timed bots. A type belongs to
-// one player identity. Benchmark ratings are locked at first publication.
+// one player identity. A provisional 1 Minute Reasoning Eval can receive
+// further calibration results until its first non-provisional estimate.
 export async function playerWrites(db, league, players, games) {
   if (!Array.isArray(players) || players.length > 50) return null;
   const known = new Map((await roster(db, "islets", league)).map(p => [p.id, p]));
@@ -149,15 +150,27 @@ export async function playerWrites(db, league, players, games) {
           p.interval[0] > p.rating || p.interval[1] < p.rating) return null;
     }
     const old = known.get(p.id);
-    if (old && (old.bot || old.type !== p.type || (leagues.fixed(p.type) && old.rating !== p.rating))) return null;
+    if (old && (old.bot || old.type !== p.type)) return null;
+    if (old && leagues.fixed(p.type)) {
+      // Derive provisional status from the estimate, never from a submitted flag.
+      const next = { type: p.type, provisional: p.deviation > provisionalThreshold };
+      if (leagues.locked(old, league)) {
+        if (old.rating !== p.rating || !leagues.locked(next, league)) return null;
+      } else if (p.deviation == null) return null;
+    }
     known.set(p.id, p);
     seen.add(p.id);
     writes.push(db.prepare(`INSERT INTO league_players (league, bot, name, type, rating, seconds, deviation, rating_low, rating_high)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (league, bot) DO UPDATE SET name=excluded.name, seconds=excluded.seconds,
         deviation=excluded.deviation, rating_low=excluded.rating_low, rating_high=excluded.rating_high,
-        rating=CASE WHEN league_players.type IN ('code','agent') THEN excluded.rating ELSE league_players.rating END
-        WHERE league_players.type=excluded.type`).bind(league, p.id, p.name.trim(), p.type, p.rating, p.seconds ?? null,
-      p.deviation ?? null, p.interval?.[0] ?? null, p.interval?.[1] ?? null));
+        rating=excluded.rating
+        WHERE league_players.type=excluded.type AND (
+          league_players.type IN ('code','agent') OR
+          (league_players.league='minute' AND league_players.type='reasoning-eval' AND league_players.deviation > ?) OR
+          (league_players.rating=excluded.rating AND (league_players.league<>'minute' OR
+            league_players.type<>'reasoning-eval' OR COALESCE(excluded.deviation,0) <= ?)))`)
+      .bind(league, p.id, p.name.trim(), p.type, p.rating, p.seconds ?? null,
+        p.deviation ?? null, p.interval?.[0] ?? null, p.interval?.[1] ?? null, provisionalThreshold, provisionalThreshold));
   }
   return games.every(g => g.p1 !== g.p2 && known.has(g.p1) && known.has(g.p2)) ? writes : null;
 }

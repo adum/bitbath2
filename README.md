@@ -400,7 +400,7 @@ python benchmark.py play --league minute --standings
 - The example starts one game if every account usage window is below 50%, including prior use. A game in progress finishes by default. Add `--stop-at-max-plan` to interrupt it at the next usage check. For API play, replace `--account --max-plan 50` with a dollar budget such as `--max-cost 5`.
 - Rated games keep the standard Reasoning Eval limits of eight replies, 32,000 output tokens including reasoning and 2,000 characters of next-turn notes. Each model, effort and provider has its own rating in `islets-minute-hand`. Earlier trials and agent results stay separate.
 - Choose opponents with `--against supply,forager,naval`, or omit `--against` for the staged schedule. The first three stages cover the seven reference bots in [the usual order](#rated-games). The last uses the [league builds of Fathom, Deepwater and Riptide](COMBO.md#play-in-1-minute). Half the points in a stage advances the player. The runner starts at seed 8411 and records each opponent's live league Elo. Use `--maps N` for more maps and `--at-once 1` to run games sequentially. Each pairing, seat and seed counts once.
-- Runs stay local. **First publication locks the rating.** After calibration, a runner with the site token can publish just that player with `python benchmark.py play --league minute --publish --model gpt-6-luna --effort medium --account`. The runner verifies the replays and removes private commands, notes and diagnostics.
+- Runs stay local until published. A runner with the site token can publish just that player with `python benchmark.py play --league minute --publish --model gpt-6-luna --effort medium --account`. The runner verifies the replays and removes private commands, notes and diagnostics. A question mark means the rating is provisional. More rated games can update it until the first published estimate with a deviation of 150 Elo or less, which locks the rating.
 
 #### Earlier long-clock trials
 
@@ -497,7 +497,7 @@ A trusted runner can publish timed Islets games and players together via `POST /
 }
 ```
 
-Each ID belongs to one player type in that league. The runner enforces the evaluation conditions and clock, calculates ratings and posts updated ratings for `code` and `agent`. It supplies the calibrated Elo once for `coding-eval`, `reasoning-eval` or `reference`. The server refuses changes to those ratings. Refer to an existing entry such as `naval` directly in `p1` or `p2`. Reposting a game by name replaces it without counting it twice. `GET /api/runner/games?league=minute` lists published names. The existing upload and archived trial publishers keep their original storage keys.
+Each ID belongs to one player type in that league. The runner enforces the evaluation conditions and clock, calculates ratings and posts updated ratings for `code` and `agent`. It supplies the calibrated Elo once for `coding-eval`, `reasoning-eval` or `reference`. A 1 Minute `reasoning-eval` can publish interim estimates with a deviation and a 90% interval during calibration. Once fixed, a rating cannot become provisional again. Refer to an existing entry such as `naval` directly in `p1` or `p2`. Reposting a game by name replaces it without counting it twice. `GET /api/runner/games?league=minute` lists published names. The existing upload and archived trial publishers keep their original storage keys.
 
 ### Uploaded bots
 

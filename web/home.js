@@ -180,9 +180,11 @@
       cell(row, main, "entry");
       cell(row, TypeTips.button(p.type), "category");
       const rating = cell(row, number.format(Math.round(p.rating)) + (p.provisional ? "?" : ""), "league-elo");
-      if (L.fixed(p.type)) {
+      if (L.locked(p, state.league)) {
         rating.prepend(icon("lock"));
         rating.setAttribute("aria-label", "Fixed rating " + rating.textContent);
+      } else if (p.provisional) {
+        rating.setAttribute("aria-label", "Provisional rating " + number.format(Math.round(p.rating)));
       }
       if (p.interval) rating.title = (p.account || p.deviation != null ? "90%" : "95%") + " range " + p.interval.map(Math.round).join("–");
       cell(row, number.format(p.games), "played");
@@ -261,7 +263,7 @@
     for (const [group, types] of Object.entries(L.groups)) {
       const column = el("section");
       const head = el("h2", groupNames[group]);
-      head.append(el("small", group === "competitors" ? "Dynamic ratings" : "Fixed ratings"));
+      head.append(el("small", group === "competitors" ? "Dynamic ratings" : "Fixed after calibration"));
       column.append(head);
       for (const type of types) {
         const item = el("div"), info = el("div");
