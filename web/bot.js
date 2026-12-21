@@ -214,6 +214,7 @@
   /** The games list, with its filters and a page at a time. */
   function gameList(list, bots, season) {
     const hasEffort = list.some(g => g.effort);
+    const hasStarts = list.some(g => g.startedAt != null);
     const opponents = [...new Set(list.map(g => g.opponent))]
       .sort((a, b) => (bots.get(b)?.rating ?? -Infinity) - (bots.get(a)?.rating ?? -Infinity) || a.localeCompare(b));
     const order = new Map(opponents.map((other, i) => [other, i]));
@@ -230,6 +231,7 @@
       $("games-count").textContent = number.format(chosen.length) + " game" + (chosen.length === 1 ? "" : "s");
       const headings = ["Map", "Opponent", "Side", "Result", "Rounds", "How it ended"];
       if (hasEffort) headings.push("Effort");
+      if (hasStarts) headings.push("Started");
       const { wrap, body } = table([...headings, ""], "arena-games");
       for (const g of chosen.slice(0, shown)) {
         const row = body.insertRow();
@@ -246,6 +248,17 @@
         row.insertCell().textContent = String(g.round);
         row.insertCell().textContent = ENDINGS[g.reason]?.[g.result === "loss" ? 1 : 0] ?? g.reason;
         if (hasEffort) row.insertCell().textContent = g.effort ?? "—";
+        if (hasStarts) {
+          const cell = row.insertCell();
+          if (g.startedAt == null) cell.textContent = "—";
+          else {
+            const start = new Date(g.startedAt);
+            const time = el("time", date.format(start));
+            time.dateTime = start.toISOString();
+            time.title = start.toLocaleString(undefined, { timeZoneName: "short" });
+            cell.append(time);
+          }
+        }
         const replay = el("a", "Replay");
         replay.href = "play.html?" + context + "&replay=" + encodeURIComponent("/api/arena/replays/" + encodeURIComponent(g.season ?? season) + "/" + encodeURIComponent(g.name));
         row.insertCell().append(replay);

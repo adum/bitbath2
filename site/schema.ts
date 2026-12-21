@@ -169,6 +169,7 @@ export const arenaGames = sqliteTable("arena_games", {
   round: integer("round").notNull(),
   reason: text("reason").notNull(),
   replay: text("replay").notNull(),
+  startedAt: integer("started_at"),
   publishedAt: integer("published_at").notNull(),
 }, (g) => [primaryKey({ columns: [g.season, g.name] }), index("arena_games_p1").on(g.season, g.p1),
   index("arena_games_recent").on(g.season, g.publishedAt, g.name),

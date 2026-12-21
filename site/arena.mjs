@@ -19,6 +19,32 @@ const GAME = /^[a-z0-9][a-z0-9_.-]{0,159}$/i;
 const BATCH = 50;
 const MAX_REPLAY = 1500 * 1024;
 
+function replayStream(encoded) {
+  const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+  return new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+}
+
+// Read the runner's Unix seconds once, at publication. An upload may be
+// delayed or retried, and the game ID is assigned before the match starts.
+async function replayStart(encoded) {
+  try {
+    let header = "";
+    for await (const chunk of replayStream(encoded).pipeThrough(new TextDecoderStream())) {
+      header += chunk;
+      const end = header.indexOf("\n");
+      if (end >= 0) {
+        const { started } = JSON.parse(header.slice(0, end));
+        const ms = started * 1000;
+        return Number.isSafeInteger(started) && started > 0 && Number.isFinite(new Date(ms).getTime()) ? ms : null;
+      }
+      if (header.length > 65536) break;
+    }
+  } catch {
+    // Replays without a readable header still have a result to display.
+  }
+  return null;
+}
+
 /** The runner: the names of the games the site has of a season, so it sends only the rest. */
 export async function publishedGames(env, url) {
   const league = url.searchParams.get("league");
@@ -48,12 +74,13 @@ export async function addGames(env, data) {
   const db = env.DB, now = Date.now();
   const players = league ? await playerWrites(db, league, data.players ?? [], games) : [];
   if (!players) return error("Invalid league players, unknown opponent or change to a fixed rating.", 400);
-  if (games.length || players.length) await db.batch([...players, ...games.map(g => db.prepare(`INSERT INTO arena_games
-      (season, name, p1, p2, seed, winner, round, reason, replay, published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  const starts = await Promise.all(games.map(g => replayStart(g.replay)));
+  if (games.length || players.length) await db.batch([...players, ...games.map((g, i) => db.prepare(`INSERT INTO arena_games
+      (season, name, p1, p2, seed, winner, round, reason, replay, published_at, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (season, name) DO UPDATE SET p1 = excluded.p1, p2 = excluded.p2, seed = excluded.seed,
       winner = excluded.winner, round = excluded.round, reason = excluded.reason, replay = excluded.replay,
-      published_at = excluded.published_at`)
-    .bind(season, g.name, g.p1, g.p2, g.seed, g.winner, g.round, g.reason, g.replay, now))]);
+      published_at = excluded.published_at, started_at = excluded.started_at`)
+    .bind(season, g.name, g.p1, g.p2, g.seed, g.winner, g.round, g.reason, g.replay, now, starts[i]))]);
   return json({ added: games.length });
 }
 
@@ -70,7 +97,9 @@ async function botGames(env, bot, url) {
   const name = (url.searchParams.get("name") || "").slice(0, 128);
   const db = env.DB;
   const [games, people, changes] = await db.batch([
-    db.prepare(`SELECT season, name, p1, p2, seed, winner, round, reason FROM arena_games
+    db.prepare(`SELECT season, name, p1, p2, seed, winner, round, reason, started_at AS startedAt,
+        CASE WHEN started_at IS NULL AND season = 'islets-minute' THEN replay END AS missingStart
+      FROM arena_games
       WHERE season IN (SELECT value FROM json_each(?)) AND (p1 = ? OR p2 = ?) ORDER BY seed, name`).bind(JSON.stringify(keys), bot, bot),
     // A game against a bot has no second account. Its outcome is the person's.
     // A game against it where the arena's PC hosts it has its name.
@@ -84,6 +113,12 @@ async function botGames(env, bot, url) {
       rating_low AS low, rating_high AS high FROM bot_rating_changes
       WHERE league=? AND bot=? ORDER BY id`).bind(league, bot)] : []),
   ]);
+  // A 1 Minute game can also be published directly in a SQL migration.
+  // Read the header only for missing starts. Never send replays in the list.
+  for (const g of games.results) {
+    if (g.missingStart) g.startedAt = await replayStart(g.missingStart);
+    delete g.missingStart;
+  }
   // The original seat in each game name retains the effort used for that replay.
   if (season === publication("minute") && bot === leagues.luna) {
     for (const g of games.results) g.effort = g.name.match(/-gpt-6-luna-([a-z]+)-codex-hand-vs-/)?.[1];
@@ -95,8 +130,7 @@ async function botGames(env, bot, url) {
 async function replay(env, season, name) {
   const row = await env.DB.prepare("SELECT replay FROM arena_games WHERE season = ? AND name = ?").bind(season, name).first();
   if (!row) return error("No such game.", 404);
-  const bytes = Uint8Array.from(atob(row.replay), c => c.charCodeAt(0));
-  return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")), {
+  return new Response(replayStream(row.replay), {
     headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=3600" },
   });
 }

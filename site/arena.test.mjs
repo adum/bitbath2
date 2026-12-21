@@ -163,6 +163,16 @@ test("Astra's 1 Minute rating history follows its first rated games", async () =
     [elo, deviation, interval, deviation > provisionalThreshold]);
   const profile = await get("bots/agent-astra?league=minute");
   assert.equal(profile.games.length, total);
+  for (const row of profile.games) {
+    const game = games.find(g => g.replay.endsWith("/" + row.name));
+    assert.equal(row.startedAt, game.played);
+    assert.ok(!("missingStart" in row));
+  }
+  // Direct SQL publications can omit the new column, and the upload time
+  // alone is not the time at which the runner began playing.
+  env.DB.prepare("UPDATE arena_games SET started_at=NULL, published_at=1 WHERE name=?")
+    .bind(profile.games[0].name).run();
+  assert.deepEqual((await get("bots/agent-astra?league=minute")).games, profile.games);
   assert.deepEqual(profile.ratingHistory, history);
   assert.equal((await get("bots/agent-astra?league=fast")).games.length, 0);
 });
@@ -349,7 +359,10 @@ test("league publications have independent ratings, records, replays, and paged 
 function localDatabase(through = Infinity) {
   const db = new DatabaseSync(":memory:");
   const migrations = new URL("./drizzle/", import.meta.url);
-  for (const file of readdirSync(migrations).filter(n => n.endsWith(".sql") && parseInt(n, 10) <= through).sort())
+  // Historical fixture cutoffs restrict the published games, not the columns
+  // that the current bot profile queries.
+  for (const file of readdirSync(migrations).filter(n => n.endsWith(".sql") &&
+    (parseInt(n, 10) <= through || n.endsWith("_arena_start_times.sql"))).sort())
     db.exec(readFileSync(new URL(file, migrations), "utf8"));
   return {
     prepare(sql) {
@@ -389,7 +402,9 @@ test("arena games: the runner publishes them, and the bot pages read them and th
     replay: replay(`{"bitbath":"0.1.0","seed":${seed}}\nreplay of ${p1} against ${p2}\n`), ...extra,
   });
 
-  const games = [game("forager", "supply", 1001, 1), game("supply", "forager", 1001, 2), game("naval", "supply", 1002, 0)];
+  const started = 1797894588;
+  const games = [game("forager", "supply", 1001, 1, { replay: replay(`{"type":"header","started":${started}}\n{}\n`) }),
+    game("supply", "forager", 1001, 2), game("naval", "supply", 1002, 0)];
   assert.equal((await call("runner/games", null, { season: "islets-3", games })).status, 401);
   assert.equal((await call("runner/games", "runner-secret", { season: "islets-3", games: [{ ...games[0], winner: 3 }] })).status, 400);
   assert.equal((await call("runner/games", "runner-secret", { season: "Not a season!", games })).status, 400);
@@ -402,6 +417,7 @@ test("arena games: the runner publishes them, and the bot pages read them and th
 
   const forager = await (await call("arena/bots/forager?season=islets-3")).json();
   assert.deepEqual(forager.games.map(g => [g.p1, g.p2, g.seed, g.winner]), [["forager", "supply", 1001, 1], ["supply", "forager", 1001, 2]]);
+  assert.deepEqual(forager.games.map(g => g.startedAt), [started * 1000, null]);
   assert.deepEqual(forager.people, []);
   const naval = await (await call("arena/bots/naval?season=islets-3")).json();
   assert.deepEqual(naval.games.map(g => g.winner), [1]);
