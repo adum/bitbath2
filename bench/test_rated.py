@@ -2011,6 +2011,7 @@ class ThroughTheRunner(unittest.TestCase):
             self.assertEqual(len(site.sent), 4)
             player, = site.players
             self.assertEqual(player, rated.player_name("claude-opus-5-6", "high", "claude-code"))
+            self.assertEqual(site.players[player]["name"], "Opus 5.6")
             records = {r["id"]: r for r in rated.counted(minute.HAND_GROUP)}
             self.assertEqual(len(records), 4)
             self.assertEqual({(r["side"], r["seed"]) for r in records.values()},

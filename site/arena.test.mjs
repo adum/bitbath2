@@ -224,6 +224,22 @@ test("Luna has one rating for both medium Supply games and both xhigh Naval game
   await checkLuna(1797892561, { supply: [138, "medium"], naval: [1000, "xhigh"] });
 });
 
+test("older runner uploads keep the short Opus 5.6 profile name while updating its rating", async () => {
+  const env = { DB: localDatabase(), BITBATH_RUNNER_TOKEN: "runner-secret" };
+  const id = "claude-opus-5-6-high-cc-hand";
+  for (const [name, rating] of [["Opus 5.6", 1213], ["Claude Opus 5.6 · high · Claude Code", 1300]]) {
+    const p = { id, name, type: "reasoning-eval", rating, deviation: 200, interval: [800, 1700] };
+    const response = await worker.fetch(new Request("https://test/api/runner/games", {
+      method: "POST", headers: { Authorization: "Bearer runner-secret" },
+      body: JSON.stringify({ league: "minute", players: [p], games: [] }),
+    }), env);
+    assert.equal(response.status, 200);
+  }
+  const board = await worker.fetch(new Request("https://test/api/arena/standings?league=minute"), env);
+  const opus = (await board.json()).players.filter(p => p.id === id);
+  assert.deepEqual(opus.map(p => [p.name, p.rating]), [["Opus 5.6", 1300]]);
+});
+
 test("only provisional 1 Minute reasoning ratings can be recalibrated, and the lock is permanent", async () => {
   const env = { DB: localDatabase(), BITBATH_RUNNER_TOKEN: "runner-secret" };
   const save = async (rating, deviation, type = "reasoning-eval", league = "minute") => {

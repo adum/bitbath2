@@ -29,6 +29,7 @@ HAND_GROUP = BOARD + "-hand"
 HAND_LIMITS = dict(PLAYER_LIMITS, seconds=60)
 FIRST_SEED = 8411  # the opening Code games used 8401 through 8410
 RUNNER_GAMES = "/api/runner/games?league=minute"
+PROFILE_NAMES = json.loads(Path(__file__).with_name("minute-names.json").read_text(encoding="utf-8"))
 ORDER = ("trident", "fathom", "breakwater", "deepwater", "armada", "riptide",
          "brigantine", "naval", "forager", "supply")
 
@@ -105,11 +106,11 @@ def clocks(header):
 
 
 def display_name(player):
-    """Luna has one profile. Individual replays still show the actual effort."""
+    """Use short profile names. Individual replays still show the actual effort."""
     if player.get("agent"):
         return player["agent"].capitalize()
-    if player.get("player") == "gpt-6-luna-codex-hand":
-        return "Luna"
+    if player.get("player") in PROFILE_NAMES:
+        return PROFILE_NAMES[player["player"]]
     model = player["model"].split("/")[-1].replace("gpt-", "GPT‑", 1)
     model = re.sub(r"(\d)-(\d)(?=-|$)", r"\1.\2", model)
     title = " ".join(part[:1].upper() + part[1:] for part in model.split("-"))

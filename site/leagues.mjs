@@ -1,5 +1,6 @@
 import leagues from "../web/leagues.js";
 import ranked from "../web/ranked-maps.js";
+import minuteNames from "../bench/minute-names.json" with { type: "json" };
 import { backfillRatings, ratedAccounts } from "./ratings.mjs";
 import { provisionalThreshold } from "./rating-model.mjs";
 
@@ -162,6 +163,9 @@ export async function playerWrites(db, league, players, games) {
     }
     known.set(p.id, p);
     seen.add(p.id);
+    // A runner already playing may still send the longer model, effort and provider label.
+    const name = league === "minute" && p.type === "reasoning-eval" && Object.hasOwn(minuteNames, p.id)
+      ? minuteNames[p.id] : p.name.trim();
     writes.push(db.prepare(`INSERT INTO league_players (league, bot, name, type, rating, seconds, deviation, rating_low, rating_high)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (league, bot) DO UPDATE SET name=excluded.name, seconds=excluded.seconds,
         deviation=excluded.deviation, rating_low=excluded.rating_low, rating_high=excluded.rating_high,
@@ -171,7 +175,7 @@ export async function playerWrites(db, league, players, games) {
           (league_players.league='minute' AND league_players.type='reasoning-eval' AND league_players.deviation > ?) OR
           (league_players.rating=excluded.rating AND (league_players.league<>'minute' OR
             league_players.type<>'reasoning-eval' OR COALESCE(excluded.deviation,0) <= ?)))`)
-      .bind(league, p.id, p.name.trim(), p.type, p.rating, p.seconds ?? null,
+      .bind(league, p.id, name, p.type, p.rating, p.seconds ?? null,
         p.deviation ?? null, p.interval?.[0] ?? null, p.interval?.[1] ?? null, provisionalThreshold, provisionalThreshold));
   }
   return games.every(g => g.p1 !== g.p2 && known.has(g.p1) && known.has(g.p2)) ? writes : null;
