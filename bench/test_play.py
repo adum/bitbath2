@@ -1483,10 +1483,12 @@ class TheCommand(unittest.TestCase):
                 self.assertNotIn("OPENROUTER_API_KEY", os.environ)      # the file's other keys stay in the file
                 os.environ["OPENAI_API_KEY"] = "sk-environment"
                 self.assertEqual(play.provider_key("OPENAI_API_KEY"), "sk-environment")
-        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-old", "ANTHROPIC_API_KEY": "sk-ant", "PLAIN": "1"}):
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-old", "ANTHROPIC_API_KEY": "sk-ant",
+                                          "BITBATH_RUNNER_TOKEN": "runner", "PLAIN": "1"}):
             env = play.environment("OPENAI_API_KEY", "sk-new")
             self.assertEqual((env["OPENAI_API_KEY"], env["PLAIN"], "ANTHROPIC_API_KEY" in env), ("sk-new", "1", False))
             self.assertNotIn("OPENAI_API_KEY", play.environment("OPENAI_API_KEY", None))
+            self.assertNotIn("BITBATH_RUNNER_TOKEN", env)
 
     def test_a_file_is_followed_a_whole_line_at_a_time(self):
         with tempfile.TemporaryDirectory() as tmp:

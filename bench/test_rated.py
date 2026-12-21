@@ -331,6 +331,21 @@ class Players(unittest.TestCase):
 
 
 class TheSchedule(unittest.TestCase):
+    def test_minute_draw_uses_nearby_opponents_and_new_balanced_fixtures(self):
+        with mock.patch.object(minute.play_store, "LINKED", None):
+            bots = minute.opponents(None, matchmake=True)
+            self.assertEqual(set(bots), set(RATINGS) - {"supply"})
+        elo = {bot: ELO[bot] for bot in bots}
+        with mock.patch.object(minute.random, "choices", return_value=["naval"]) as draw:
+            spec = minute.match(elo, 1000, {("naval", 1, 8411), ("naval", 2, 8411), ("forager", 1, 8411)})
+        self.assertEqual(spec, ("naval", 2, 8412))
+        weights = dict(zip(draw.call_args.args[0], draw.call_args.kwargs["weights"]))
+        self.assertEqual(set(weights), {"naval", "forager", "brigantine"})
+        self.assertGreater(weights["naval"], weights["brigantine"])
+        self.assertGreater(weights["brigantine"], weights["forager"])
+        self.assertEqual(minute.match(elo, 189, set())[0], "forager")
+        self.assertEqual(minute.match(elo, 2500, set())[0], "trident")
+
     def stage(self, bots, *took, seed=1001):
         return dict(zip(((bot, side, seed) for bot in bots for side in (1, 2)), took))
 
@@ -1033,6 +1048,15 @@ class TheRun(Rating, unittest.TestCase):
                                   ("--against", "unknown"), ("--against", "supply,supply")):
                 with self.subTest(option=option), self.assertRaises(BenchmarkError):
                     self.rate("--model", "scripted", "--league", "minute", option, value)
+            request.assert_not_called()
+
+    def test_matchmaking_requires_a_bounded_rated_minute_run(self):
+        with mock.patch.object(minute, "ratings") as request:
+            for options in (("--matchmake", "--max-games", "4"), ("--league", "minute", "--matchmake"),
+                            ("--league", "minute", "--matchmake", "--max-games", "2", "--maps", "2"),
+                            ("--league", "minute", "--publish-each"), ("--new-token",)):
+                with self.subTest(options=options), self.assertRaises(BenchmarkError):
+                    self.rate("--model", "scripted", *options)
             request.assert_not_called()
 
     def test_a_players_rated_games(self):
@@ -1745,13 +1769,19 @@ class FakeSite:
 
     def __init__(self, names=()):
         self.names, self.asked, self.sent = list(names), [], []
+        self.players = {}
 
     def call(self, path, data=None):
         if data is None:
             self.asked.append(path)
+            if path == "/api/arena/standings?league=minute":
+                return {"players": list(self.players.values())}
             return {"names": self.names}
         self.sent.append((path, data))
         self.names += [game["name"] for game in data["games"]]
+        for player in data.get("players", []):
+            games = self.players.get(player["id"], {}).get("games", 0) + len(data["games"])
+            self.players[player["id"]] = dict(player, games=games, provisional=player["deviation"] > rated.PROVISIONAL)
         return {"stored": len(data["games"])}
 
 
@@ -1760,6 +1790,33 @@ class Publishing(unittest.TestCase):
         self.tmp = Path(entered(self, tempfile.TemporaryDirectory()))
         entered(self, mock.patch.object(play, "PLAYS", self.tmp / "plays"))
         self.root = site_files(self.tmp / "root")
+
+    def test_eval_validates_before_saving_a_token_or_contacting_claude(self):
+        saved = self.tmp / "settings" / "runner.json"
+        args = arguments("--rated", "--league", "minute", "--account", "--model", "claude-opus-5-6",
+                         "--max-plan", "50", "--max-games", "4", "--matchmake", "--publish-each")
+        with mock.patch.object(uploads, "SETTINGS", saved), mock.patch.dict(os.environ, BITBATH_SITE=FakeSite.url), \
+                mock.patch.object(uploads.getpass, "getpass", side_effect=["bad", "token", "bad"]) as prompt, \
+                mock.patch.object(uploads.Site, "call", side_effect=BenchmarkError("denied")) as check, \
+                mock.patch.object(play, "ready") as ready, contextlib.redirect_stdout(io.StringIO()):
+            os.environ.pop("BITBATH_RUNNER_TOKEN", None)
+            with self.assertRaisesRegex(BenchmarkError, "denied"):
+                play.play(args)
+            ready.assert_not_called()
+            self.assertFalse(saved.exists())
+            check.assert_called_once_with(minute.RUNNER_GAMES)
+            check.side_effect = None
+            check.return_value = {"names": []}
+            for _ in range(2):
+                self.assertEqual(minute.eval_site(args).token, "token")
+            self.assertEqual(prompt.call_count, 2)
+            os.environ["BITBATH_RUNNER_TOKEN"] = "temporary"
+            self.assertEqual(minute.eval_site(args).token, "temporary")
+            args.new_token = True
+            check.side_effect = BenchmarkError("denied")
+            with self.assertRaisesRegex(BenchmarkError, "denied"):
+                minute.eval_site(args)
+            self.assertEqual(json.loads(saved.read_text()), {"site": FakeSite.url, "token": "token"})
 
     def test_a_replay_is_published_without_this_machines_paths(self):
         commands = ('"C:\\Users\\someone\\python.exe" "C:\\Users\\someone\\bitbath\\bench\\player.py" '
@@ -1932,6 +1989,54 @@ class ThroughTheRunner(unittest.TestCase):
             self.assertIn(minute.HAND_GROUP, out.getvalue())
             refresh.assert_not_called()
 
+    def test_minute_matchmakes_each_new_game_and_publishes_only_verified_results(self):
+        script = self.tmp / "idler.py"
+        script.write_text(IDLER, encoding="utf-8", newline="\n")
+
+        def standin(settings):
+            return " ".join(play.quoted(p) for p in (sys.executable, script, settings, ROOT))
+
+        site = FakeSite()
+        rooms = ClaudeRoom.fresh()
+        run = ("--model", "claude-opus-5-6", "--effort", "high", "--league", "minute", "--rated", "--account",
+               "--max-plan", "50", "--matchmake", "--against", "naval")
+        with mock.patch("bench.claude.Room", rooms), mock.patch.object(play, "player_command", standin), \
+                mock.patch.object(minute, "ratings", return_value={"naval": 1000}), \
+                mock.patch.object(minute, "eval_site", return_value=site) as publisher, \
+                mock.patch.object(minute, "match", wraps=minute.match) as draw, \
+                contextlib.redirect_stdout(io.StringIO()):
+            play.play(arguments(*run, "--max-games", "4", "--publish-each"))
+            self.assertEqual(len(site.sent), 4)
+            player, = site.players
+            self.assertEqual(player, rated.player_name("claude-opus-5-6", "high", "claude-code"))
+            records = {r["id"]: r for r in rated.counted(minute.HAND_GROUP)}
+            self.assertEqual(len(records), 4)
+            self.assertEqual({(r["side"], r["seed"]) for r in records.values()},
+                             {(1, 8411), (2, 8411), (1, 8412), (2, 8412)})
+            results = []
+            for call, (_, payload) in zip(draw.call_args_list, site.sent, strict=True):
+                self.assertEqual(call.args[1], rated.rating(results)["rating"])
+                game, = payload["games"]
+                results.append((1000, rated.points(records[game["name"]])))
+                self.assertEqual(payload["players"][0]["rating"], rated.rating(results)["rating"])
+                self.assertNotIn(b"idler.py", gzip.decompress(base64.b64decode(game["replay"])))
+            # A later invocation adds games. Catch up on a local game before
+            # starting the next one, preserving a rating already fixed by the site.
+            site.players[player].update(rating=825, deviation=120, interval=[620, 1015], provisional=False)
+            play.play(arguments(*run, "--max-games", "1"))
+            publisher.assert_called_once()
+            self.assertEqual(len(site.sent), 4)
+            play.play(arguments(*run, "--max-games", "1", "--publish-each"))
+            self.assertEqual(len(site.sent), 6)
+            self.assertEqual(len(set(site.names)), 6)
+            self.assertEqual(site.players[player]["games"], 6)
+            self.assertEqual(site.players[player]["rating"], 825)
+            site.players[player]["games"] += 1
+            before = Room.asked
+            with self.assertRaisesRegex(BenchmarkError, "6 of 7"):
+                play.play(arguments(*run, "--max-games", "1", "--publish-each"))
+            self.assertEqual(Room.asked, before)
+
     def test_minute_luna_shares_schedule_and_rating_across_codex_efforts_only(self):
         script = self.tmp / "idler.py"
         script.write_text(IDLER, encoding="utf-8", newline="\n")
@@ -1967,7 +2072,7 @@ class ThroughTheRunner(unittest.TestCase):
                 play.play(arguments("--publish", "--league", "minute"))
             play.play(arguments(*player, "--publish"))
             play.play(arguments(*player, "--effort", "medium", "--publish"))
-        self.assertEqual(site.asked, ["/api/runner/games?league=minute"] * 2)
+        self.assertEqual(site.asked, [minute.RUNNER_GAMES, "/api/arena/standings?league=minute"] * 2)
         (path, batch), = site.sent
         self.assertEqual((path, batch["league"]), ("/api/runner/games", "minute"))
         published, = batch["players"]

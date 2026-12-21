@@ -7,6 +7,7 @@ import io
 import json
 import math
 import os
+import random
 import re
 import subprocess
 import tarfile
@@ -27,6 +28,7 @@ LIMITS = dict(agent.LIMITS, seconds=60)
 HAND_GROUP = BOARD + "-hand"
 HAND_LIMITS = dict(PLAYER_LIMITS, seconds=60)
 FIRST_SEED = 8411  # the opening Code games used 8401 through 8410
+RUNNER_GAMES = "/api/runner/games?league=minute"
 ORDER = ("trident", "fathom", "breakwater", "deepwater", "armada", "riptide",
          "brigantine", "naval", "forager", "supply")
 
@@ -39,16 +41,19 @@ BUILDS = {
 }
 
 
-def opponents(selected):
+def opponents(selected, *, matchmake=False):
+    if matchmake and not selected:
+        # Supply can leave an idle player on the board for all 300 rounds.
+        return [bot for bot in ORDER if bot != "supply" and (bot not in BUILDS or play_store.LINKED)]
     names = selected.split(",") if selected else list(ORDER)
     if len(set(names)) != len(names) or not set(names).issubset(ORDER):
         raise BenchmarkError("Choose each 1 Minute opponent once from " + ", ".join(ORDER))
     return names
 
 
-def ratings(names):
+def ratings(names, url=None):
     """Snapshot the league's own opponent ratings at the start of the run."""
-    url = (os.environ.get("BITBATH_SITE") or uploads.SITE).rstrip("/")
+    url = (url or os.environ.get("BITBATH_SITE") or uploads.SITE).rstrip("/")
     request = urllib.request.Request(url + "/api/arena/standings?league=minute",
                                      headers={"User-Agent": "bitbath-runner/1"})
     try:
@@ -68,6 +73,24 @@ def ratings(names):
             raise BenchmarkError(f"No 1 Minute rating for {name}")
         result[name] = math.floor(value + 0.5)
     return result
+
+
+def match(elo, level, played):
+    """Favor close games and balance the seats across runs, including odd game counts."""
+    gaps = {bot: abs(value - level) for bot, value in elo.items()}
+    # Within 400 Elo the underdog has at least a 1 in 11 chance. At the edges
+    # of the field, always include the closest available opponent.
+    limit = max(400, min(gaps.values()))
+    pool = [bot for bot in elo if gaps[bot] <= limit]
+    # Expected information for an Elo result is proportional to p * (1 - p).
+    odds = [10 ** (-gaps[bot] / 400) for bot in pool]
+    bot, = random.choices(pool, weights=[q / (1 + q) ** 2 for q in odds])
+    counts = {side: sum(s == side for _, s, _ in played) for side in (1, 2)}
+    side = random.choice([s for s in counts if counts[s] == min(counts.values())])
+    seed = FIRST_SEED
+    while (bot, side, seed) in played:
+        seed += 1
+    return bot, side, seed
 
 
 def schedule(names, done, seeds):
@@ -130,20 +153,29 @@ def public_game(record, path, binary):
     return dict(name=record["id"], seed=record["seed"], p1=sides[0], p2=sides[1], replay=packed, **result)
 
 
-def publications(root, have, name=None, *, agents=True):
+def publications(root, have, name=None, *, agents=True, current=None):
     """Pair each selected player's complete local rating with its missing public games."""
     from . import play, rated
+    if not agents and not name:
+        raise BenchmarkError("Select one Reasoning Eval player to publish")
     table = rated.standings(root, "islets", agents=agents, timed=True)
     rows = table["rows"]
-    if not agents and not any(row["player"] == name for row in rows):
-        raise BenchmarkError(f"No rated 1 Minute Reasoning Eval games for {name}")
     counted = rated.counted(table["season"])
+    if current:
+        known = {r["id"] for r in counted if rated.rating_player(r) == name} & have
+        if current["type"] != "reasoning-eval" or len(known) != current["games"]:
+            raise BenchmarkError(f"Check the local results for {name} before publishing. They cover "
+                                 f"{len(known)} of {current['games']} games on the site.")
     for row in rows:
         if name and row.get("agent", row["player"]) != name:
             continue
         bot = row["player"]
         player = dict(id=bot, name=display_name(row), type="agent" if agents else "reasoning-eval",
                       **{k: row[k] for k in ("rating", "seconds", "deviation", "interval")})
+        if current and not current.get("provisional"):
+            # The site locks the first non-provisional estimate. New replays
+            # and the average time still update the same profile.
+            player.update({k: current.get(k) for k in ("rating", "deviation", "interval")})
         missing = [r for r in counted if rated.rating_player(r) == bot and r["id"] not in have]
         if not missing:
             continue
@@ -160,14 +192,31 @@ def publications(root, have, name=None, *, agents=True):
         yield dict(league=LEAGUE, players=[player], games=batch)
 
 
+def eval_site(args):
+    """Check the token before saving it or allowing the first model request."""
+    def check(site):
+        if not isinstance(site.call(RUNNER_GAMES).get("names"), list):
+            raise BenchmarkError(f"Unexpected 1 Minute game list from {site.url}")
+
+    return uploads.Site(*uploads.settings(args, verify=check))
+
+
 def publish(root, to=None, name=None, *, agents=True):
     from . import rated
     to = to or rated.site()
-    have = set(to.call("/api/runner/games?league=minute")["names"])
+    have = set(to.call(RUNNER_GAMES)["names"])
+    current = None
+    if not agents:
+        players = to.call("/api/arena/standings?league=minute")["players"]
+        current = next((p for p in players if not p.get("account") and p["id"] == name), None)
     sent = 0
-    for payload in publications(root, have, name, agents=agents):
+    for payload in publications(root, have, name, agents=agents, current=current):
         to.call("/api/runner/games", payload)
         sent += len(payload["games"])
+        if not agents:
+            player, = payload["players"]
+            status = "provisional" if (player["deviation"] or 0) > rated.PROVISIONAL else "fixed"
+            print(f"{player['name']} on {to.url} has {player['rating']} Elo ({status}).")
     print(f"Published {sent} new 1 Minute {'agent' if agents else 'Reasoning Eval'} games.")
     return sent
 

@@ -401,22 +401,25 @@ python benchmark.py play --league minute --standings
 - Rated games keep the standard Reasoning Eval limits of eight replies, 32,000 output tokens including reasoning and 2,000 characters of next-turn notes. Each model, effort and provider normally has its own rating in `islets-minute-hand`. Earlier trials and agent results stay separate.
 - **Luna** through Codex shares a single 1 Minute rating and schedule across all reasoning efforts. For example, `--effort xhigh` changes how Luna plays its next game. The game record and replay keep the effort used. Standings and publication combine all completed rated games for this player, counting each opponent, seat and seed once.
 - Choose opponents with `--against supply,forager,naval`, or omit `--against` for the staged schedule. The first three stages cover the seven reference bots in [the usual order](#rated-games). The last uses the [league builds of Fathom, Deepwater and Riptide](COMBO.md#play-in-1-minute). Half the points in a stage advances the player. The runner starts at seed 8411 and records each opponent's live league Elo. Use `--maps N` for more maps and `--at-once 1` to run games sequentially. Each pairing, seat and seed counts once.
-- Runs stay local until published. A runner with the site token can publish just that player with `python benchmark.py play --league minute --publish --model gpt-6-luna --effort high --account`. The runner verifies the replays and removes private commands, notes and diagnostics. A question mark means the rating is provisional. More rated games can update it until the first published estimate with a deviation of 150 Elo or less, which locks the rating.
+- The Python command keeps results local by default. Add `--publish-each` to a rated 1 Minute run to publish automatically. To publish saved results for one player without starting a game, use `python benchmark.py play --league minute --publish --model gpt-6-luna --effort high --account` with a configured runner token. The runner verifies the replays and removes private commands, notes and diagnostics.
 
-#### PowerShell queue for 1 Minute
+#### Run a 1 Minute Reasoning Eval in PowerShell
 
-Start Docker and use the Islets image and release runner described above. For Claude, use the [one-time Claude sign-in](#a-claude-model-on-a-claude-account). Select full model IDs available on your plan. Preview the commands with `-WhatIf` before running them.
+Start Docker with the Islets image and build the release runner as described above. For Claude, complete the [one-time Claude sign-in](#a-claude-model-on-a-claude-account). From the repository root, give one model and the number of **new games** to play.
 
 ```powershell
-$models = 'claude-opus-5-6', 'claude-sonnet-5-5'
-.\scripts\Invoke-ReasoningEval.ps1 -Model $models -WhatIf
-.\scripts\Invoke-ReasoningEval.ps1 -Model $models
-python benchmark.py play --league minute --standings
+.\runeval.ps1 -Model 'opus-5.6' 4
 ```
 
-The script runs each model at high effort against Naval, once per seat on seed 8411, one game at a time. Use `-Effort medium`, `-Against naval,brigantine` or `-AtOnce 2` to change the setup. Each model finishes its queue before the next one starts. Rerunning skips completed matchups. Results stay local until you publish them.
+This runs up to four rated games with `claude-opus-5-6` on Claude Code at **high** effort, one game at a time. You can also give a full model ID or `luna` for `gpt-6-luna` on Codex. Use `-Effort medium` to change effort. Add `-WhatIf` to preview the command without making any requests.
 
-`-MaxPlan 50` is the default. It blocks new game starts once any reported usage window reaches 50%, including earlier usage. Games already underway can take usage higher. Add `-StopAtMaxPlan` to interrupt and void them at the next check. Claude Code needs a small model reply to check the plan. `-WhatIf` makes no requests.
+**Publishing is on by default.** The first run prompts privately for the site's existing `BITBATH_RUNNER_TOKEN`, checks it before contacting the model and saves it in `~/.bitbath/runner.json`. Use `-NewToken` to replace it or set the environment variable for a temporary override. Each run sends this player's missing verified games at startup and publishes each new result and rating to the site. Use `-NoPublish` to skip publishing for this run. A later publishing run includes any saved games that count.
+
+The site marks provisional ratings with a question mark. The first published estimate with a deviation of 150 Elo or less locks the public rating. Later games still update the record and replays. If a publish fails, the run stops with results saved. To retry just the upload for the example above, use `python benchmark.py play --league minute --publish --model claude-opus-5-6 --effort high --account`.
+
+**Matchmaking** uses live opponent ratings at startup and recalculates the model's local Elo before every game, starting a new player at 1000. It draws randomly within 400 Elo, favors closer opponents and falls back to the nearest available bot. It balances seats and skips previously counted combinations of opponent, seat and map. Supply is excluded by default because it can take all 300 rounds against an idle player. Use `-Against naval,brigantine` to choose the pool. The Python equivalent is `--matchmake --max-games 4` on a rated 1 Minute run.
+
+**Plan limits** default to `-MaxPlan 50`. No new game starts once any reported usage window reaches 50%, including earlier usage. Games in progress can take usage higher. Add `-StopAtMaxPlan` to interrupt at the next check. A void game uses one of the requested attempts and earns no rating. Claude Code needs a small model reply to check the plan.
 
 #### Earlier long-clock trials
 

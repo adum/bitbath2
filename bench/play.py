@@ -451,6 +451,15 @@ def finish(setup, game, void_as=None):
 def play(args):
     if args.list:
         return listing()
+    if not getattr(args, "agent", None):
+        if (args.matchmake or args.publish_each) and not (args.rated and args.league == minute.LEAGUE):
+            raise BenchmarkError("--matchmake and --publish-each need --rated --league minute")
+        if args.matchmake and (args.max_games is None or args.maps != 1):
+            raise BenchmarkError("--matchmake needs --max-games N and chooses its own maps")
+        if args.publish_each and args.model == "scripted":
+            raise BenchmarkError("scripted games cannot be published")
+        if args.new_token and not args.publish_each:
+            raise BenchmarkError("--new-token needs --publish-each")
     if args.effort is None and not getattr(args, "agent", None):
         args.effort = "high" if args.league == minute.LEAGUE and args.model == "gpt-6-luna" else "medium"
     if args.league == minute.LEAGUE and not getattr(args, "agent", None):
@@ -599,6 +608,7 @@ def environment(name, key):
     too. One in a container isn't given it: `docker exec` passes on only
     what it is told to."""
     secret = {key_name for _, names in PROVIDERS.values() for key_name in names}
+    secret.add("BITBATH_RUNNER_TOKEN")
     env = {k: v for k, v in os.environ.items() if k not in secret}
     if key:
         env[name] = key
@@ -965,6 +975,14 @@ def add_arguments(p):
     p.add_argument("--max-games", type=int, metavar="N",
                    help="with --rated, the most games that this run plays, the weakest bots' first (default: as many "
                         "as the player has left). A game that doesn't count is one of them. Run it again to go on")
+    p.add_argument("--matchmake", action="store_true",
+                   help="with --rated --league minute --max-games N, draw one opponent near the player's "
+                        "current Elo before each game. Use --against to restrict the pool")
+    p.add_argument("--publish-each", action="store_true",
+                   help="with --rated --league minute, verify publishing access and send this player's missing "
+                        "games at startup and after each game. The first non-provisional Elo is fixed")
+    p.add_argument("--new-token", action="store_true",
+                   help="with --publish-each, prompt again for the Bitbath runner token")
     p.add_argument("--at-once", type=int, default=6, metavar="N",
                    help="with --rated, how many games are played at once (default: 6)")
     p.add_argument("--maps", type=int, default=1, metavar="N",

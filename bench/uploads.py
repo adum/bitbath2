@@ -59,23 +59,30 @@ def say(text):
     print(f"[{datetime.now():%H:%M:%S}] {text}", flush=True)
 
 
-def settings(args):
+def settings(args, *, verify=None):
     """The site's address and the runner token, from the command line, the
     environment, or ~/.bitbath/runner.json, where they are kept once asked for."""
     try:
         saved = json.loads(SETTINGS.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         saved = {}
-    site = (args.site or os.environ.get("BITBATH_SITE") or saved.get("site") or SITE).rstrip("/")
+    site = (getattr(args, "site", None) or os.environ.get("BITBATH_SITE") or saved.get("site") or SITE).rstrip("/")
     token = os.environ.get("BITBATH_RUNNER_TOKEN") or (saved.get("token") if saved.get("site") == site else None)
-    if not token or getattr(args, "new_token", False):
+    prompted = not token or getattr(args, "new_token", False)
+    if prompted:
         print(f"The runner token is the BITBATH_RUNNER_TOKEN secret that {site} is deployed with: "
               "the same string in both places.")
-        token = getpass.getpass("Runner token: ").strip()
+        try:
+            token = getpass.getpass("Runner token: ").strip()
+        except EOFError:
+            raise BenchmarkError("give the runner token interactively or set BITBATH_RUNNER_TOKEN") from None
         if not token:
             raise BenchmarkError("the runner needs the site's runner token")
-    if saved != {"site": site, "token": token}:
-        HOME.mkdir(parents=True, exist_ok=True)
+    if verify:
+        verify(Site(site, token))
+    # A one-off environment override for an eval shouldn't replace a saved token.
+    if (prompted or not verify) and saved != {"site": site, "token": token}:
+        SETTINGS.parent.mkdir(parents=True, exist_ok=True)
         SETTINGS.write_text(json.dumps({"site": site, "token": token}, indent=2) + "\n", encoding="utf-8")
         try:
             os.chmod(SETTINGS, 0o600)

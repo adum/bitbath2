@@ -46,8 +46,8 @@ and table. They can also play a single opponent from both sides. Their
 games are serial because the workspace and the rating evolve with play.
 
 In 1 Minute both modes use the referee's fixed clocks, the league's
-opponents and their ratings at game time. Reasoning Eval keeps the
-by-hand tools and staged schedule, with league Code players in stage four.
+opponents and their ratings at game time. Reasoning Eval can use a
+staged schedule or draw a new opponent near its current Elo before each game.
 """
 
 import base64
@@ -223,6 +223,14 @@ def played(season, player):
     the points it took}."""
     return {(record["opponent"], record["side"], record["seed"]): points(record)
             for record in counted(season) if rating_player(record) == player}
+
+
+def matchup(player, elo):
+    """Use the same counted games and historical opponent ratings as the standings."""
+    history = [r for r in counted(minute.HAND_GROUP) if rating_player(r) == player]
+    level = rating([(r["rated"]["opponent_rating"], points(r)) for r in history])["rating"]
+    taken = {(r["opponent"], r["side"], r["seed"]) for r in history}
+    return level, minute.match(elo, level, taken)
 
 
 def here(track, name, root=None):
@@ -700,9 +708,12 @@ def play_rated(args):
             raise BenchmarkError(f"rated games need prices, and there are none on file for {args.model}: give --prices")
         if args.max_cost is None:
             raise BenchmarkError("play --rated needs --max-cost: the most the whole run may cost, in dollars")
+    publisher = None
     if timed:
-        bots = minute.opponents(selected)
-        season, elo = minute.BOARD, minute.ratings(bots)
+        bots = minute.opponents(selected, matchmake=getattr(args, "matchmake", False))
+        if args.publish_each:
+            publisher = site() if name else minute.eval_site(args)
+        season, elo = minute.BOARD, minute.ratings(bots, url=publisher.url if publisher else None)
     else:
         season, elo = leaderboard(ROOT, track, agents=bool(name))
         bots = [selected] if selected else [bot for stage in STAGES[track] for bot in stage]
@@ -727,17 +738,17 @@ def play_rated(args):
                              f"{said(*mine)} too: the two would be rated as one player")
     held = hold(player)
     try:
-        return stages(args, setup, season, player, seeds, minute_ratings=elo if timed else None)
+        return stages(args, setup, season, player, seeds, minute_ratings=elo if timed else None, publisher=publisher)
     finally:
         held.close()
 
 
-def stages(args, setup, against, player, seeds, minute_ratings=None):
+def stages(args, setup, against, player, seeds, minute_ratings=None, publisher=None):
     agents = bool(setup.agent)
     timed = minute_ratings is not None
     # Keep the effort in filenames and replay headers, including for shared ratings.
     seat = player_name(setup.model, setup.effort, setup.provider) if timed and not agents else player
-    publisher = site() if timed and agents and args.publish_each else None
+    matchmake = getattr(args, "matchmake", False)
     track, limits, season = setup.track["name"], setup.limits, against + ("-agent" if agents else "-hand")
     on_account = setup.provider in PROGRAMS
     print(f"{player}: {args.model}" + (f" at {setup.effort} effort" if setup.effort else "") +
@@ -757,14 +768,23 @@ def stages(args, setup, against, player, seeds, minute_ratings=None):
     def expired():
         return deadline is not None and time.monotonic() >= deadline
 
+    def publish():
+        minute.publish(ROOT, publisher, setup.agent if agents else player, agents=agents)
+
     try:
         if publisher:
-            minute.publish(ROOT, publisher, setup.agent)
+            publish()
         while True:
             if expired():
                 print("The --hours window has ended. No more games will start.")
                 break
-            if timed and (agents or args.against):
+            if matchmake:
+                if over == args.max_games:
+                    print(f"Finished {games.some(over, 'game')} in this run.")
+                    break
+                level, spec = matchup(player, minute_ratings)
+                number, due = next(i for i, group in enumerate(MINUTE_STAGES, 1) if spec[0] in group), [spec]
+            elif timed and (agents or args.against):
                 number, through = 1, "played both seats on all selected maps"
                 due = minute.schedule(minute_ratings, played(season, player), seeds)
             else:
@@ -777,8 +797,8 @@ def stages(args, setup, against, player, seeds, minute_ratings=None):
                       f"the {games.some(over, 'game')} that --max-games allows. Run this again to go on.")
                 break
             specs = due if args.max_games is None else due[:args.max_games - over]
-            if agents:
-                # Each game reads the workspace written by its predecessor.
+            if agents or publisher:
+                # Review and publication each finish before the next game starts.
                 specs = specs[:1]
             if most is not None and before >= most:
                 raise BenchmarkError(f"the run reached the ${most:g} it was allowed to cost, after ${before:.2f}, with "
@@ -805,7 +825,9 @@ def stages(args, setup, against, player, seeds, minute_ratings=None):
                 if on_account:
                     enough = reached(games.plan_used([heard["last"]]), plan)
             if enough:
-                print(f"The run ends with {games.some(len(due), 'game')} of stage {number} still to play: {enough}. Run "
+                left = (f"{args.max_games - over} of {args.max_games} games" if matchmake else
+                        f"{games.some(len(due), 'game')} of stage {number}")
+                print(f"The run ends with {left} still to play: {enough}. Run "
                       "this again with a higher --max-plan, or once the limit has reset, to go on.")
                 break
             again = [spec for spec in due if tries[spec] >= TRIES]
@@ -816,11 +838,16 @@ def stages(args, setup, against, player, seeds, minute_ratings=None):
                                      f"first against {title(again[0])}: see why in {location}/, and run this again "
                                      "to go on")
             tries.update(specs)
-            heading = "1 Minute" if timed else f"Stage {number} of {1 if args.against else len(STAGES[track])}"
-            print(f"{heading}: "
-                  + (f"{len(specs)} of the {len(due)} games still to play" if len(specs) < len(due)
-                     else games.some(len(due), "game"))
-                  + f", {min(args.at_once, len(specs))} at a time.", flush=True)
+            if matchmake:
+                bot, side, seed = spec
+                print(f"1 Minute game {over + 1} of {args.max_games}. {player} ({level} Elo) plays "
+                      f"{bot} ({minute_ratings[bot]} Elo) as P{side} on seed {seed}.", flush=True)
+            else:
+                heading = "1 Minute" if timed else f"Stage {number} of {1 if args.against else len(STAGES[track])}"
+                print(f"{heading}: "
+                      + (f"{len(specs)} of the {len(due)} games still to play" if len(specs) < len(due)
+                         else games.some(len(due), "game"))
+                      + f", {min(args.at_once, len(specs))} at a time.", flush=True)
 
             def begin(spec, number=number):
                 bot, side, seed = spec
@@ -870,7 +897,7 @@ def stages(args, setup, against, player, seeds, minute_ratings=None):
                 before += review.get("cost", {}).get("dollars", 0)
                 hear(heard, [review])
             if publisher and done:
-                minute.publish(ROOT, publisher, setup.agent)
+                publish()
             if stopped and not done and expired():
                 break
             if stopped and not on_account:
@@ -1016,7 +1043,7 @@ def command(args):
             identity = rating_identity(minute.HAND_GROUP, args.model, args.effort, games.provider_of(args))
             player = player_name(*identity)
             with hold(player):
-                if whose(minute.HAND_GROUP, player) != identity:
+                if whose(minute.HAND_GROUP, player) != identity or not played(minute.HAND_GROUP, player):
                     raise BenchmarkError(f"No 1 Minute record for {said(*identity)}")
                 return minute.publish(ROOT, name=player, agents=False)
         publish(ROOT, track)
