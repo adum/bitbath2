@@ -1,40 +1,40 @@
 main { padding-block: 22px; }
 h1 { margin: 0; font: 650 1.35rem/1.25 var(--display); letter-spacing: -.025em; }
-.section-name { margin-left: 14px; padding-left: 14px; border-left: 1px solid var(--line); color: var(--soft); font-size: .87rem; }
+.section-name { margin-left: 14px; padding-left: 14px; border-left: 1px solid var(--border); color: var(--muted); font-size: .87rem; }
 input, select, #refresh, #lock, #paging button {
-  border: 1px solid #404b45; color: var(--paper); background: var(--surface); border-radius: 4px;
-  padding: 5px 10px; font-size: .85rem; line-height: 1.4; color-scheme: dark;
+  border: 1px solid var(--control-border); color: var(--text); background: var(--bg); border-radius: 4px;
+  padding: 5px 10px; font-size: .85rem; line-height: 1.4;
 }
 select { cursor: pointer; max-width: 240px; }
 #lock { margin-left: 16px; }
 button:disabled { opacity: .55; cursor: default; }
-#refresh:hover, #lock:hover, #paging button:enabled:hover, select:hover { border-color: var(--soft); }
+#refresh:hover, #lock:hover, #paging button:enabled:hover, select:hover { border-color: var(--muted); }
 #login { max-width: 360px; margin: clamp(25px, 12vh, 110px) auto 0; }
-#login svg { color: var(--flame); margin-bottom: 10px; }
+#login svg { color: var(--action); margin-bottom: 10px; }
 #login h1 { font-size: 1.6rem; }
-#login p, #login small, .tools label, #updated, #page { color: var(--soft); font-size: .85rem; }
+#login p, #login small, .tools label, #updated, #page { color: var(--muted); font-size: .85rem; }
 #login p { margin: 8px 0 22px; font-size: .95rem; }
 #login label { font-size: .88rem; font-weight: 600; }
 #token { display: block; width: 100%; font-size: 1rem; padding-block: 8px; margin: 5px 0 7px; }
 #token-help { display: block; }
 #unlock { width: 100%; padding: 10px; margin-top: 18px; }
-#login #login-error, #notice { color: #ffb594; font-size: .875rem; }
+#login #login-error, #notice { color: var(--danger); font-size: .875rem; }
 #notice:empty { display: none; }
 .heading, .tools, #paging { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-#count { font: 600 1.1rem var(--mono); color: var(--flame); }
-.readonly { border-left: 1px solid var(--line); padding-left: 10px; font-size: .8rem; color: #a8dfc8; }
+#count { font: 600 1.1rem var(--mono); color: var(--action); }
+.readonly { border-left: 1px solid var(--border); padding-left: 10px; font-size: .8rem; color: var(--green); }
 #updated, #order { margin-left: auto; }
 .tools { margin: 14px 0 10px; gap: 12px; }
 .tools label { display: flex; gap: 8px; align-items: center; }
 #paging { justify-content: flex-end; margin-top: 10px; }
 .human-table :is(th, td) { white-space: nowrap; padding-block: 7px; }
 .human-table :is(th, td):nth-child(-n+5) { text-align: left; }
-.human-table tbody tr:hover { background: var(--surface); }
+.human-table tbody tr:hover { background: var(--bg); }
 .human-table td:is(:nth-child(1), :nth-child(2)) { max-width: 175px; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
-.human-table :is(td:nth-child(3), .muted, time) { color: var(--soft); font-size: .82rem; }
-.human-table a { color: var(--flame); font-weight: 600; text-decoration: none; }
+.human-table :is(td:nth-child(3), .muted, time) { color: var(--muted); font-size: .82rem; }
+.human-table a { color: var(--action); font-weight: 600; text-decoration: none; }
 .human-table a:hover { text-decoration: underline; }
-.dot { display: inline-block; background: #a8dfc8; width: 6px; height: 6px; vertical-align: middle; border-radius: 50%; margin-right: 5px; }
+.dot { display: inline-block; background: var(--green); width: 6px; height: 6px; vertical-align: middle; border-radius: 50%; margin-right: 5px; }
 .table-note { margin: 8px 0 0; font-size: .78rem; }
 .table-note + .table-note { margin-top: 2px; }
 @media (max-width: 720px) {
@@ -44,7 +44,7 @@ button:disabled { opacity: .55; cursor: default; }
   .tools { gap: 8px; }
   .tools label { width: 100%; }
   #player { flex: 1; max-width: none; min-width: 0; }
-  .human-table td:last-child, .human-table th:last-child { position: sticky; right: 0; background: var(--ink); box-shadow: -1px 0 var(--line); }
+  .human-table td:last-child, .human-table th:last-child { position: sticky; right: 0; background: var(--panel); box-shadow: -1px 0 var(--border); }
 }
 @media (max-width: 480px) {
   .readonly, .source { display: none; }

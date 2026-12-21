@@ -5,7 +5,7 @@ button.type-label {
   text-decoration-color: color-mix(in srgb, currentColor 55%, transparent); text-underline-offset: .24em;
 }
 button.type-label:is(:hover, :focus-visible, [data-tip-open]) {
-  color: var(--action, var(--accent, var(--paper))); text-decoration-color: currentColor;
+  color: var(--action, var(--accent)); text-decoration-color: currentColor;
 }
 .type-tip {
   position: fixed; z-index: 1000; box-sizing: border-box; width: min(19rem, 100% - 20px);
