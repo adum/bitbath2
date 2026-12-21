@@ -22,8 +22,24 @@ test("Islets clocks and filters keep each player's overall position", () => {
   assert.equal(leagues.link(account, "islets", "minute"), "player.html?id=a&league=minute");
 });
 
+// Check each publication at the migration that introduced it. Later opponents
+// add games to both seats, even when only one player is being rated.
+async function publicTurns(request, game) {
+  const replay = await request(game.replay);
+  assert.equal(replay.status, 200);
+  const rows = (await replay.text()).trim().split("\n").map(line => JSON.parse(line));
+  const head = rows[0], end = rows.at(-1);
+  assert.deepEqual(head.players, game.seats.map(p => ({ name: p.name, command: "", turn_ms: 60000 })));
+  assert.deepEqual([head.seed, head.started * 1000, end.winner, end.round], [game.seed, game.played, game.winner, game.round]);
+  assert.ok(!rows[1].notes.some(Boolean) && !end.stderr.some(Boolean));
+  const turns = rows.slice(2, -1);
+  for (const turn of turns)
+    assert.ok(turn.time_ms === 60000 && turn.bank_ms === 0 && !turn.debug && !turn.stderr && !turn.note);
+  return turns;
+}
+
 test("the 1 Minute field has balanced replays and reproducible Code ratings", async () => {
-  const env = { DB: localDatabase() };
+  const env = { DB: localDatabase(14) };
   const request = path => worker.fetch(new Request("https://test" + path), env);
   const get = async path => (await request("/api/arena/" + path)).json();
   const { players } = await get("standings?league=minute");
@@ -57,15 +73,7 @@ test("the 1 Minute field has balanced replays and reproducible Code ratings", as
   const timing = new Map(code.map(p => [p.id, { ms: 0, turns: 0 }]));
   for (const game of games) {
     assert.ok(expected.delete([game.seed, ...game.seats.map(p => p.id)].join("/")));
-    const replay = await request(game.replay);
-    assert.equal(replay.status, 200);
-    const rows = (await replay.text()).trim().split("\n").map(line => JSON.parse(line));
-    const head = rows[0], end = rows.at(-1);
-    assert.deepEqual(head.players, game.seats.map(p => ({ name: p.name, command: "", turn_ms: 60000 })));
-    assert.deepEqual([head.seed, head.started * 1000, end.winner, end.round], [game.seed, game.played, game.winner, game.round]);
-    assert.ok(!rows[1].notes.some(Boolean) && !end.stderr.some(Boolean));
-    for (const turn of rows.slice(2, -1)) {
-      assert.ok(turn.time_ms === 60000 && turn.bank_ms === 0 && !turn.debug && !turn.stderr);
+    for (const turn of await publicTurns(request, game)) {
       const t = timing.get(game.seats[turn.player - 1].id);
       if (t) { t.ms += turn.used_ms; t.turns++; }
     }
@@ -115,6 +123,48 @@ test("the 1 Minute field has balanced replays and reproducible Code ratings", as
     assert.deepEqual((await get("bots/" + p.id + "?league=fast")).ratingHistory, []);
     assert.equal((await get("bots/" + p.id + "?league=fast")).games.length, 0);
   }
+});
+
+test("Astra's 1 Minute rating history follows its first rated games", async () => {
+  const env = { DB: localDatabase(15) };
+  const request = path => worker.fetch(new Request("https://test" + path), env);
+  const get = async path => (await request("/api/arena/" + path)).json();
+  const { players } = await get("standings?league=minute");
+  const astra = players.find(p => p.id === "agent-astra");
+  assert.deepEqual([astra.name, astra.type], ["Astra", "agent"]);
+  const opponents = players.filter(p => ["code", "reference"].includes(p.type));
+  assert.equal(opponents.length, 10);
+  const expected = new Set(["trident/1", "fathom/1", "breakwater/1"]);
+  const { games, total } = await get("games?league=minute&filter=agent&limit=50");
+  assert.equal(total, expected.size);
+  assert.equal((await get("games?league=minute&filter=code")).total, 108 + 1);
+  const history = [];
+  let weights = prior, ms = 0, turns = 0, wins = 0, draws = 0;
+  for (const game of games.reverse()) {
+    assert.equal(game.seed, 8411);
+    const side = game.seats.findIndex(p => p.id === astra.id) + 1;
+    assert.ok(side === 1 || side === 2);
+    const opponent = opponents.find(p => p.id === game.seats[2 - side].id);
+    assert.ok(expected.delete(opponent.id + "/" + side));
+    for (const t of await publicTurns(request, game)) {
+      if (t.player === side) { ms += t.used_ms; turns++; }
+    }
+    if (game.winner === side) wins++;
+    if (!game.winner) draws++;
+    weights = againstBot(weights, opponent.rating, game.winner ? Number(game.winner === side) : .5);
+    const { elo, interval: [low, high] } = estimate(weights);
+    history.push({ at: game.played, elo, low, high });
+  }
+  assert.equal(expected.size, 0);
+  assert.deepEqual([astra.games, astra.wins, astra.draws, astra.losses], [total, wins, draws, total - wins - draws]);
+  assert.ok(Math.abs(astra.seconds - ms / turns / 1000) < 1e-6);
+  const { elo, deviation, interval } = estimate(weights);
+  assert.deepEqual([astra.rating, astra.deviation, astra.interval, astra.provisional],
+    [elo, deviation, interval, deviation > provisionalThreshold]);
+  const profile = await get("bots/agent-astra?league=minute");
+  assert.equal(profile.games.length, total);
+  assert.deepEqual(profile.ratingHistory, history);
+  assert.equal((await get("bots/agent-astra?league=fast")).games.length, 0);
 });
 
 test("league publications have independent ratings, records, replays, and paged two-seat filters", async () => {
@@ -192,10 +242,10 @@ test("league publications have independent ratings, records, replays, and paged 
 });
 
 // D1 as worker.test.mjs fakes it: every migration, in order, in memory.
-function localDatabase() {
+function localDatabase(through = Infinity) {
   const db = new DatabaseSync(":memory:");
   const migrations = new URL("./drizzle/", import.meta.url);
-  for (const file of readdirSync(migrations).filter(n => n.endsWith(".sql")).sort())
+  for (const file of readdirSync(migrations).filter(n => n.endsWith(".sql") && parseInt(n, 10) <= through).sort())
     db.exec(readFileSync(new URL(file, migrations), "utf8"));
   return {
     prepare(sql) {
