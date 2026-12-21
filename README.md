@@ -403,6 +403,21 @@ python benchmark.py play --league minute --standings
 - Choose opponents with `--against supply,forager,naval`, or omit `--against` for the staged schedule. The first three stages cover the seven reference bots in [the usual order](#rated-games). The last uses the [league builds of Fathom, Deepwater and Riptide](COMBO.md#play-in-1-minute). Half the points in a stage advances the player. The runner starts at seed 8411 and records each opponent's live league Elo. Use `--maps N` for more maps and `--at-once 1` to run games sequentially. Each pairing, seat and seed counts once.
 - Runs stay local until published. A runner with the site token can publish just that player with `python benchmark.py play --league minute --publish --model gpt-6-luna --effort high --account`. The runner verifies the replays and removes private commands, notes and diagnostics. A question mark means the rating is provisional. More rated games can update it until the first published estimate with a deviation of 150 Elo or less, which locks the rating.
 
+#### PowerShell queue for 1 Minute
+
+Start Docker and use the Islets image and release runner described above. For Claude, use the [one-time Claude sign-in](#a-claude-model-on-a-claude-account). Select full model IDs available on your plan. Preview the commands with `-WhatIf` before running them.
+
+```powershell
+$models = 'claude-opus-5-6', 'claude-sonnet-5-5'
+.\scripts\Invoke-ReasoningEval.ps1 -Model $models -WhatIf
+.\scripts\Invoke-ReasoningEval.ps1 -Model $models
+python benchmark.py play --league minute --standings
+```
+
+The script runs each model at high effort against Naval, once per seat on seed 8411, one game at a time. Use `-Effort medium`, `-Against naval,brigantine` or `-AtOnce 2` to change the setup. Each model finishes its queue before the next one starts. Rerunning skips completed matchups. Results stay local until you publish them.
+
+`-MaxPlan 50` is the default. It blocks new game starts once any reported usage window reaches 50%, including earlier usage. Games already underway can take usage higher. Add `-StopAtMaxPlan` to interrupt and void them at the next check. Claude Code needs a small model reply to check the plan. `-WhatIf` makes no requests.
+
 #### Earlier long-clock trials
 
 Omit `--league` to use the historical settings. The `--turn-seconds` flag changes only the model's soft budget for these trials.
