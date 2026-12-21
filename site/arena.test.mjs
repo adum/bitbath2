@@ -220,6 +220,10 @@ test("grouping Luna preserves the original Supply games, rating and profile link
   await checkLuna(1797888161, { supply: [138, "medium"] });
 });
 
+test("Luna has one rating for both medium Supply games and both xhigh Naval games", async () => {
+  await checkLuna(1797892561, { supply: [138, "medium"], naval: [1000, "xhigh"] });
+});
+
 test("only provisional 1 Minute reasoning ratings can be recalibrated, and the lock is permanent", async () => {
   const env = { DB: localDatabase(), BITBATH_RUNNER_TOKEN: "runner-secret" };
   const save = async (rating, deviation, type = "reasoning-eval", league = "minute") => {
