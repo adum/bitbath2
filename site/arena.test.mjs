@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { gzipSync } from "node:zlib";
 import worker from "./worker.mjs";
-import { prior, againstBot, estimate, provisionalThreshold } from "./rating-model.mjs";
+import { prior, againstBot, againstHuman, estimate, provisionalThreshold } from "./rating-model.mjs";
 import leagues from "../web/leagues.js";
 import ranked from "../web/ranked-maps.js";
 
@@ -19,27 +19,37 @@ test("Islets clocks and filters keep each player's overall position", () => {
   assert.deepEqual(field.filter(p => leagues.matches(p.type, "benchmarks")).map(p => p.rank), [3]);
 });
 
-test("the opening 1 Minute field has balanced replays and reproducible Code ratings", async () => {
+test("the 1 Minute field has balanced replays and reproducible Code ratings", async () => {
   const env = { DB: localDatabase() };
   const request = path => worker.fetch(new Request("https://test" + path), env);
   const get = async path => (await request("/api/arena/" + path)).json();
   const { players } = await get("standings?league=minute");
   const code = players.filter(p => p.type === "code");
-  assert.deepEqual(code.map(p => [p.id, p.games, p.wins, p.draws, p.losses]), [
-    ["riptide", 80, 76, 0, 4], ["deepwater", 16, 1, 0, 15], ["fathom", 16, 1, 0, 15],
-  ]);
-  assert.equal(code[1].rank, code[2].rank);
+  assert.deepEqual(Object.fromEntries(code.map(p => [p.id, [p.games, p.wins, p.draws, p.losses]])), {
+    riptide: [80, 76, 0, 4], deepwater: [32, 13, 0, 19], fathom: [32, 13, 0, 19],
+  });
   const ratings = new Map(ranked.board("islets", "minute").rows.map(b => [b.bot, b.rating]));
   for (const [id, rating] of ratings) assert.equal(players.find(p => p.id === id).rating, rating);
   const feed = "games?league=minute&filter=code&limit=40&offset=";
-  const games = [...(await get(feed + 0)).games, ...(await get(feed + 40)).games].reverse();
-  assert.equal(games.length, 80);
+  const first = await get(feed + 0);
+  assert.equal(first.total, 108);
+  const games = [...first.games, ...(await get(feed + 40)).games, ...(await get(feed + 80)).games].reverse();
+  assert.equal(games.length, first.total);
   const expected = new Set();
-  for (const id of ["armada", "breakwater", "trident", "deepwater", "fathom"]) {
-    for (let seed = 8401; seed <= 8408; seed++) {
-      expected.add([seed, id, "riptide"].join("/"));
-      expected.add([seed, "riptide", id].join("/"));
+  const references = ["armada", "breakwater", "trident"];
+  function pair(seed, a, b) {
+    expected.add([seed, a, b].join("/"));
+    expected.add([seed, b, a].join("/"));
+  }
+  for (let seed = 8401; seed <= 8408; seed++) {
+    for (const id of [...references, "deepwater", "fathom"]) pair(seed, id, "riptide");
+  }
+  for (const seed of [8409, 8410]) {
+    for (const ref of references) {
+      pair(seed, "deepwater", ref);
+      pair(seed, "fathom", ref);
     }
+    pair(seed, "deepwater", "fathom");
   }
   const timing = new Map(code.map(p => [p.id, { ms: 0, turns: 0 }]));
   for (const game of games) {
@@ -57,21 +67,36 @@ test("the opening 1 Minute field has balanced replays and reproducible Code rati
       if (t) { t.ms += turn.used_ms; t.turns++; }
     }
   }
-  // Calibrate Riptide against the references, then rate the other builds
-  // against that snapshot. Recompute from game scores, independent of SQL.
+  assert.equal(expected.size, 0);
+  // Reconstruct both publications independently from the public games.
+  // Replay the concurrent matches in a stable order by seed and first player.
+  const opening = games.filter(g => g.seed <= 8408);
+  const next = games.filter(g => g.seed > 8408).sort((a, b) => a.replay.localeCompare(b.replay));
+  const points = (g, seat) => g.winner ? Number(g.winner === seat + 1) : .5;
+  function calibrated(id) {
+    let weights = prior;
+    for (const game of [...opening, ...next]) {
+      const seat = game.seats.findIndex(s => s.id === id);
+      if (seat === -1) continue;
+      const opponent = ratings.get(game.seats[1 - seat].id);
+      if (opponent != null) weights = againstBot(weights, opponent, points(game, seat));
+    }
+    return weights;
+  }
+  const riptide = calibrated("riptide");
+  ratings.set("riptide", estimate(riptide).elo);
+  const weights = { riptide, deepwater: calibrated("deepwater"), fathom: calibrated("fathom") };
+  for (const game of next) {
+    const [a, b] = game.seats.map(p => p.id);
+    if (!ratings.has(a) && !ratings.has(b)) {
+      [weights[a], weights[b]] = againstHuman(weights[a], weights[b], points(game, 0));
+    }
+  }
   for (const p of code) {
     const t = timing.get(p.id);
     assert.ok(Math.abs(p.seconds - t.ms / t.turns / 1000) < 1e-6);
-    let weights = prior;
-    for (const game of games) {
-      const seat = game.seats.findIndex(s => s.id === p.id);
-      if (seat === -1) continue;
-      const opponent = ratings.get(game.seats[1 - seat].id);
-      if (opponent != null) weights = againstBot(weights, opponent, game.winner ? Number(game.winner === seat + 1) : .5);
-    }
-    const { elo, deviation, interval } = estimate(weights);
+    const { elo, deviation, interval } = estimate(weights[p.id]);
     assert.deepEqual([p.rating, p.deviation, p.interval, p.provisional], [elo, deviation, interval, deviation > provisionalThreshold]);
-    ratings.set(p.id, elo);
     assert.equal((await get("bots/" + p.id + "?league=minute")).games.length, p.games);
     assert.equal((await get("bots/" + p.id + "?league=fast")).games.length, 0);
   }
