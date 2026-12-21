@@ -46,7 +46,7 @@ def main():
                      "getting-started.html", "getting-started.css",
                      "cinzel-latin.woff2", "cinzel-latin-ext.woff2", "cinzel-OFL.txt",
                      "standings.js", "islets-standings.js", "islets-hand-standings.js", "islets-agent-standings.js",
-                     "ranked-maps.js", "leagues.js", "leagues.css", "type-tips.js", "type-tips.css", "home.js",
+                     "ranked-maps.js", "leagues.js", "leagues.css", "type-tips.js", "type-tips.css", "type-turns.svg", "home.js",
                      "bitbath_wasm.js", "engine.js", "kit.js", "bot-index.js", "bots.js", "autopilot.js",
                      "reference-bots.zip", "reference-worker.js", "reference-opponent.js", "astra.js", "astra.wasm",
                      "pieces.js", "sounds.js", "end-effects.js", "viewer.js", "routes.js", "turn-report.js", "turn-recap.js", "play.js",

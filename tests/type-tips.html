@@ -1,0 +1,63 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Bitbath player type tooltips</title>
+<p id="result">Testing turn diagrams…</p>
+<iframe src="../web/index.html" title="Leaderboard" width="1040" height="740"></iframe>
+<script>
+"use strict";
+
+function check(ok, message) {
+  if (!ok) throw new Error(message);
+}
+
+async function test() {
+  const frame = document.querySelector("iframe"), doc = frame.contentDocument;
+  const filters = doc.querySelectorAll(".filter-option [data-filter]");
+  check(filters.length === 6, "Expected six player types");
+  const tipFor = button => doc.getElementById(button.getAttribute("aria-describedby"));
+  for (const filter of filters) {
+    const type = filter.dataset.filter;
+    const tip = tipFor(filter);
+    check(tip && tip === tipFor(filter.nextElementSibling), type + " should share its tooltip");
+    const image = tip.querySelector(".type-turn img");
+    await image.decode();
+    check(new URL(image.src).hash === "#" + type, "Wrong illustration for " + type);
+    check(tip.querySelectorAll(".type-turn span").length === 3, "Missing step for " + type);
+    check(tip.getAttribute("aria-label").includes(type === "reasoning-eval" ? "Fixed after calibration" :
+      filter.closest('[aria-label="Benchmarks"]') ? "Fixed rating" : "Dynamic rating"), "Wrong rating for " + type);
+  }
+  for (const [width, height] of [[1040, 740], [320, 568], [568, 320], [610, 320], [640, 320]]) {
+    frame.width = width;
+    frame.height = height;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    for (const filter of filters) {
+      const trigger = filter.nextElementSibling, tip = tipFor(trigger);
+      trigger.scrollIntoView({ block: "center" });
+      trigger.click();
+      const box = tip.getBoundingClientRect(), turn = tip.querySelector(".type-turn");
+      const image = turn.querySelector("img").getBoundingClientRect();
+      const button = trigger.getBoundingClientRect();
+      check(!tip.hidden && Math.abs(image.width / image.height - 312 / 60) < .01,
+        "Wrong diagram size for " + filter.dataset.filter);
+      check(box.bottom <= button.top || box.top >= button.bottom || box.left >= button.right || box.right <= button.left,
+        filter.dataset.filter + " covers the info button at " + width);
+      check(box.left >= 0 && box.top >= 0 && box.right <= doc.documentElement.clientWidth &&
+        box.bottom <= doc.documentElement.clientHeight && turn.scrollWidth <= turn.clientWidth,
+        filter.dataset.filter + " overflows at " + width);
+      doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      check(tip.hidden && !trigger.hasAttribute("data-tip-open"), "Escape should close the tooltip");
+    }
+  }
+}
+
+window.addEventListener("load", async () => {
+  const result = document.getElementById("result");
+  try {
+    await test();
+    result.textContent = "PASS — All six turn diagrams at desktop, phone and landscape sizes";
+  } catch (error) {
+    result.textContent = "FAIL — " + error.message;
+    throw error;
+  }
+});
+</script>
