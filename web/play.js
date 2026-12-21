@@ -3,7 +3,7 @@
 // (bots.js). The game runs in the viewer's engine and is shown by the viewer
 // (viewer.js) as a replay that grows, through the human's fog of war. This
 // file runs the turns, and turns clicks and keys into the human's orders.
-/* global BitbathEngine, BitbathKit, BitbathBots, BitbathPieces, BitbathSounds, BitbathTurnReport, BitbathRecap, GameRecording, PlayerAccount, ISLETS_STANDINGS, RankedMaps */
+/* global BitbathEngine, BitbathKit, BitbathBots, BitbathPieces, BitbathSounds, BitbathTurnReport, BitbathRecap, GameRecording, PlayerAccount, ISLETS_STANDINGS, RankedMaps, BitbathLeagues, TypeTips */
 "use strict";
 
 (function () {
@@ -4490,9 +4490,9 @@
   /** The languages bots are written in, as the bot index spells them, in words. @type {Record<string, string>} */
   const LANGUAGES = { python: "Python", "c++": "C++", rust: "Rust", javascript: "JavaScript", typescript: "TypeScript", go: "Go", java: "Java", c: "C" };
 
-  /** What sort of bot one is: "Reference bot", "LLM entry", "Guest" or "Sample bot". @param {any} kind */
+  /** The player type shared with the league tables. @param {any} kind */
   function botSort(kind) {
-    return kind.guest || kind.hostKind === "guest" ? "Code" : { reference: "Reference", sample: "Code", entry: "Coding Eval" }[/** @type {string} */ (kind.kind)] || "";
+    return kind.guest || kind.hostKind === "guest" ? "code" : BitbathLeagues.botType(kind.kind);
   }
 
   /** The language a bot is written in, if it's known. @param {any} kind */
@@ -4500,12 +4500,12 @@
     return kind.language ? LANGUAGES[kind.language] || V.capitalize(kind.language) : "";
   }
 
-  /** What sort of bot one is, and where it runs: "Reference bot · Python", say, or "LLM entry · C++ · on the arena's PC". @param {any} kind */
-  function botType(kind) {
+  /** Language and where the opponent runs. @param {any} kind */
+  function botDetails(kind) {
     const sort = botSort(kind);
     const disk = kind.id.startsWith("disk:") ? (sort ? "on disk" : "On disk") : "";
     const hosted = kind.hosted ? (sort ? "on the arena's PC" : "On the arena's PC") : "";
-    return [sort, botLanguage(kind), disk, hosted].filter(Boolean).join(" · ");
+    return [botLanguage(kind), disk, hosted].filter(Boolean).join(" · ");
   }
 
   /**
@@ -4520,16 +4520,23 @@
     input.type = "radio";
     input.name = "opponent";
     input.value = kind.id;
-    const row = el("label", "", "opp-row");
+    const row = el("div", "", "opp-row");
     row.dataset.id = kind.id;
-    const name = el("span", kind.name, "opp-name");
+    const name = el("label", kind.name, "opp-name");
+    name.prepend(input);
     if (knowsNaval(kind)) {
       const anchor = el("span", " " + NAVAL, "opp-naval");
       anchor.title = "Knows the rules with ships and food";
       name.append(anchor);
     }
-    row.title = botType(kind);
-    row.append(input, name, el("span", botSort(kind), "opp-type"), el("span", botLanguage(kind), "opp-lang"), el("span", "", "opp-rating"));
+    const type = botSort(kind);
+    const field = el("span", "", "opp-type");
+    if (type) field.append(TypeTips.button(type));
+    name.title = botDetails(kind);
+    input.setAttribute("aria-description", [type && BitbathLeagues.types[type][0], name.title].filter(Boolean).join(" · "));
+    const rating = el("label", "", "opp-rating");
+    rating.htmlFor = input.id = "opp-" + kind.id;
+    row.append(name, field, el("span", botLanguage(kind), "opp-lang"), rating);
     $("opponent").append(row);
   }
   for (const kind of opponents) opponentRow(kind);
@@ -4791,7 +4798,8 @@
     const naval = knowsNaval(kind) ? NAVAL + " Knows the rules with ships and food." : "";
     const [number, said] = rating(kind, map);
     $("picked-name").replaceChildren(el("span", kind.name), el("span", number, "picked-rating"));
-    $("picked-type").textContent = botType(kind);
+    const type = botSort(kind), details = botDetails(kind);
+    $("picked-type").replaceChildren(...(type ? [TypeTips.button(type)] : []), (type && details ? " · " : "") + details);
     $("opponent-about").textContent = [kind.about, naval, said].filter(Boolean).join(" ");
   }
 

@@ -1,4 +1,4 @@
-/* global BitbathLeagues, RankedMaps, ISLETS_STANDINGS, ISLETS_HAND_STANDINGS, ISLETS_AGENT_STANDINGS, MICRO_STANDINGS, BitbathBotIndex, BitbathBots */
+/* global BitbathLeagues, TypeTips, RankedMaps, ISLETS_STANDINGS, ISLETS_HAND_STANDINGS, ISLETS_AGENT_STANDINGS, MICRO_STANDINGS, BitbathBotIndex, BitbathBots */
 "use strict";
 // A bot's page: where it stands on a map's leaderboard, how it does against
 // each other bot, its tournament games with their replays (site/arena.mjs),
@@ -29,7 +29,6 @@
   const pct = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 });
   const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
   const PAGE = 40;
-  const KINDS = { entry: "Coding Eval", reference: "Reference", guest: "Code", hand: "Reasoning Eval", agent: "Agent" };
   const LANGUAGES = { python: "Python", rust: "Rust", "c++": "C++", javascript: "JavaScript", go: "Go" };
   // How a game ended (SPEC §6.4), as the bot won or lost it.
   const ENDINGS = {
@@ -96,7 +95,9 @@
     $("back").href = model ? back + "&view=rules" : back;
     const origin = $("origin");
     const kind = bot?.kind ?? indexed?.kind;
-    if (kind) origin.append(L.types[bot?.type]?.[0] ?? KINDS[kind] ?? kind);
+    const type = bot?.type ?? L.botType(kind);
+    if (type) origin.append(TypeTips.button(type));
+    else if (kind) origin.append(kind);
     if (model) origin.append(" · Historical trial · " + model.limits.seconds / 60 + " min per turn");
     else if (!micro) origin.append(" · " + L.names[league] + (bot && L.fixed(bot.type) ? " · Fixed rating" : ""));
     if (bot && !model && !indexed?.about) {

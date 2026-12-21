@@ -71,6 +71,15 @@
 #player-filters button[aria-pressed=true] { font-weight: 650; }
 .type-group { margin-top: 12px; }
 .type-group + .type-group { border-top: 1px solid var(--line); padding-top: 12px; }
+.filter-option { display: flex; align-items: stretch; gap: 2px; }
+#player-filters .filter-option [data-filter] { min-width: 0; padding-right: 5px; }
+#player-filters .type-info { flex: 0 0 26px; padding: 0; justify-content: center; color: var(--muted); }
+#player-filters .type-info::before {
+  content: "i"; font: 600 11px/13px Georgia, serif; width: 13px; height: 13px;
+  text-align: center; border: 1px solid; border-radius: 50%; opacity: .72;
+}
+#player-filters .type-info:is(:hover, :focus-visible, [data-tip-open]) { color: var(--action); background: var(--selected); }
+#player-filters .type-info:is(:hover, :focus-visible, [data-tip-open])::before { opacity: 1; }
 .filter-size { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--muted); font-size: .77rem; }
 #league-results { min-width: 0; }
 .league-table { width: 100%; border-collapse: collapse; font-size: .89rem; font-variant-numeric: tabular-nums; }
@@ -150,6 +159,7 @@
   .type-group { display: grid; grid-template-columns: 25% 23% 29% 23%; }
   .type-group + .type-group { border: 0; padding: 0; }
   #player-filters button { font-size: .76rem; padding-inline: 3px; gap: 5px; }
+  #player-filters .filter-option .glyph { display: none; }
   .filter-size { display: none; }
 }
 @media (max-width: 609px) {
@@ -183,6 +193,11 @@
   .league-table :is(th,small) { font-size: .7rem; }
   .league-games .seat { width: 28%; }
 }
+@media (max-width: 360px) {
+  #player-filters .filter-option .glyph { display: none; }
+}
 @media (pointer: coarse) {
-  #player-filters button, #leagues button, .league-page main button, .league-action { min-height: 44px; }
+  #player-filters button, #leagues button, .league-page main button:not(.type-label), .league-action { min-height: 44px; }
+  #player-filters .type-info { flex-basis: 32px; }
+  .league-table .type-label { min-height: 26px; }
 }

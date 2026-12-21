@@ -1,4 +1,4 @@
-/* global BitbathLeagues, RankedMaps, BitbathBots, ISLETS_STANDINGS, ISLETS_HAND_STANDINGS, ISLETS_AGENT_STANDINGS */
+/* global BitbathLeagues, TypeTips, RankedMaps, BitbathBots, ISLETS_STANDINGS, ISLETS_HAND_STANDINGS, ISLETS_AGENT_STANDINGS */
 "use strict";
 
 (() => {
@@ -120,7 +120,12 @@
     section.setAttribute("role", "group");
     section.setAttribute("aria-label", groupNames[group]);
     section.append(filterButton(group, groupNames[group], true));
-    for (const key of types) section.append(filterButton(key, L.types[key][0]));
+    for (const key of types) {
+      const option = el("div", null, "filter-option");
+      const filter = filterButton(key, L.types[key][0]);
+      option.append(TypeTips.attach(filter, key), TypeTips.button(key, true));
+      section.append(option);
+    }
     filters.append(section);
   }
   function table(headings) {
@@ -141,6 +146,11 @@
     return td;
   }
   const playerLink = p => p.id ? link(p.name, L.link(p, map, state.league), "league-name") : el("span", p.name);
+  function smallType(type, css) {
+    const label = el("small", null, css);
+    label.append(TypeTips.button(type));
+    return label;
+  }
   function rankings() {
     const rows = players.filter(p => L.matches(p.type, state.filter));
     if (!rows.length) {
@@ -163,12 +173,12 @@
       cell(row, String(p.rank), "position");
       const main = el("div", null, "player-identity");
       const info = el("div");
-      info.append(playerLink(p), el("small", L.types[p.type][0], "inline-type"));
+      info.append(playerLink(p), smallType(p.type, "inline-type"));
       if (p.owner) info.append(link("by " + p.owner, "player.html?id=" + encodeURIComponent(p.ownerId), "league-owner"));
       const mark = p.account || !/^(gpt|claude|gemini)-/.test(p.id) ? icon(p.type) : BitbathBots.badge(p.id);
       main.append(mark, info);
       cell(row, main, "entry");
-      cell(row, L.types[p.type][0], "category");
+      cell(row, TypeTips.button(p.type), "category");
       const rating = cell(row, number.format(Math.round(p.rating)) + (p.provisional ? "?" : ""), "league-elo");
       if (L.fixed(p.type)) {
         rating.prepend(icon("lock"));
@@ -184,7 +194,7 @@
       more.append(icon("arrow"));
       cell(row, more, "more");
       row.onclick = event => {
-        if (!event.target.closest("a") && !window.getSelection()?.toString()) more.click();
+        if (!event.target.closest("a,button") && !window.getSelection()?.toString()) more.click();
       };
     }
     if (feed?.games.length) {
@@ -205,7 +215,7 @@
       const row = body.insertRow();
       for (const p of game.seats) {
         const seat = cell(row, playerLink(p), "seat");
-        seat.append(el("small", L.types[p.type][0]));
+        seat.append(smallType(p.type));
       }
       cell(row, String(game.seed ?? "—"), "seed");
       cell(row, String(game.round), "rounds");
@@ -283,7 +293,7 @@
     const label = gamePage ? "All games" : "All players";
     all.querySelector(".filter-label").textContent = label;
     all.setAttribute("aria-label", label);
-    for (const b of filters.querySelectorAll("button")) {
+    for (const b of filters.querySelectorAll("[data-filter]")) {
       b.setAttribute("aria-pressed", String(b.dataset.filter === state.filter));
       const count = b.querySelector(".filter-size");
       if (count) count.textContent = gamePage ? "" : number.format(players.filter(p => L.matches(p.type, b.dataset.filter)).length);
@@ -292,6 +302,7 @@
     key.replaceChildren();
     if (gamePage && feed) key.textContent = number.format(feed.total) + (feed.total === 1 ? " game" : " games");
     else if (state.page === "rankings") key.append(icon("lock"), "Fixed rating");
+    TypeTips.close();
     panel.replaceChildren();
     ({ rankings, games, rules })[state.page]();
     $("league-status").textContent = filters.hidden ? "" : gamePage ?

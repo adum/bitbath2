@@ -208,8 +208,7 @@ body { margin: 0; }
   #new-game.local .map-ranked { display: none; }
   .map-dims { color: var(--muted); font-size: 12px; }
   #map-about { margin-top: 8px; }
-  /* The opponents, a row each, in a table whose columns line up across the
-     rows. Each row is a radio button's label, with the button hidden. */
+  /* Stretch the radio label across its row, keeping the type help independent. */
   #opponent {
     display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; background: var(--panel);
     border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
@@ -225,6 +224,9 @@ body { margin: 0; }
   .opp-row:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
   #new-game-body .opp-row input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; pointer-events: none; }
   .opp-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .opp-name, .opp-row .opp-rating { cursor: pointer; }
+  .opp-name::after { content: ""; position: absolute; inset: 0; }
+  .opp-type .type-label, .opp-row .opp-rating { position: relative; }
   .opp-type, .opp-lang { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
   .opp-rating { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   /* A guest's rating is from the guests' own table (play.js). */

@@ -9,13 +9,15 @@ const BitbathLeagues = (() => {
     benchmarks: ["coding-eval", "reasoning-eval", "reference"],
   };
   const types = {
-    human: ["Human", "People play without a clock. Against a bot, only the human’s rating changes."],
-    code: ["Code", "The author can improve the program between games. The program chooses every order on its own."],
-    agent: ["Agent", "Each agent develops its own code, reasons during play and can keep what it learns between games."],
-    "coding-eval": ["Coding Eval", "A model gets a fixed development budget and only reference bots for practice. Its finished program plays the games."],
-    "reasoning-eval": ["Reasoning Eval", "A model reads the position and issues orders directly. It can’t write or run code."],
-    reference: ["Reference", "An established bot provides a fixed point of comparison for this league."],
+    human: ["Human", "A person gives the orders and can take as long as they need in either league. Against a bot, only the human’s rating changes."],
+    code: ["Code", "A program chooses every move without live help from an AI model. Its author can improve the code between games."],
+    agent: ["Agent", "An AI develops its own code and can run it while reasoning through a turn. It can refine its code and strategy between games."],
+    "coding-eval": ["Coding Eval", "An AI gets a set amount of time to build a bot. It can practice only against reference bots. The finished program plays on its own."],
+    "reasoning-eval": ["Reasoning Eval", "An AI studies the board and gives orders directly. It can’t write or run code, even to check a move."],
+    reference: ["Reference", "A bot with a known playing strength gives everyone a consistent opponent. Its rating stays the same as new results come in."],
   };
+  const botType = kind => ({ entry: "coding-eval", guest: "code", sample: "code", hand: "reasoning-eval" })[kind] ??
+    (Object.hasOwn(types, kind) ? kind : null);
   const fixed = type => groups.benchmarks.includes(type);
   const matches = (type, filter) => filter === "all" || filter === type ||
     (Object.hasOwn(groups, filter) && groups[filter].includes(type));
@@ -23,7 +25,7 @@ const BitbathLeagues = (() => {
   function field(map, league) {
     return maps.board(map, league).rows.map(row => ({
       ...row, id: row.bot, name: bots.name(row.bot), games: row.wins + row.draws + row.losses,
-      type: row.kind === "entry" ? "coding-eval" : row.kind === "reference" ? "reference" : "code",
+      type: botType(row.kind) ?? "code",
     }));
   }
   // Rank the whole field first. A filter never changes a player's position.
@@ -46,6 +48,6 @@ const BitbathLeagues = (() => {
     if (!response.ok) throw new Error("Standings unavailable");
     return (await response.json()).players;
   }
-  return { names, groups, types, fixed, matches, validFilter, field, rank, link, load };
+  return { names, groups, types, botType, fixed, matches, validFilter, field, rank, link, load };
 })();
 if (typeof module !== "undefined") module.exports = BitbathLeagues;
