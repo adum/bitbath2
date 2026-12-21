@@ -24,12 +24,12 @@ test("Islets clocks and filters keep each player's overall position", () => {
 
 // Check each publication at the migration that introduced it. Later opponents
 // add games to both seats, even when only one player is being rated.
-async function publicTurns(request, game) {
+async function publicTurns(request, game, names = game.seats.map(p => p.name)) {
   const replay = await request(game.replay);
   assert.equal(replay.status, 200);
   const rows = (await replay.text()).trim().split("\n").map(line => JSON.parse(line));
   const head = rows[0], end = rows.at(-1);
-  assert.deepEqual(head.players, game.seats.map(p => ({ name: p.name, command: "", turn_ms: 60000 })));
+  assert.deepEqual(head.players, names.map(name => ({ name, command: "", turn_ms: 60000 })));
   assert.deepEqual([head.seed, head.started * 1000, end.winner, end.round], [game.seed, game.played, game.winner, game.round]);
   assert.ok(!rows[1].notes.some(Boolean) && !end.stderr.some(Boolean));
   const turns = rows.slice(2, -1);
@@ -167,41 +167,57 @@ test("Astra's 1 Minute rating history follows its first rated games", async () =
   assert.equal((await get("bots/agent-astra?league=fast")).games.length, 0);
 });
 
-test("Luna's provisional 1 Minute Reasoning Eval comes only from its two games against Supply", async () => {
-  const env = { DB: localDatabase(16) };
+async function checkLuna(through, opponents) {
+  const env = { DB: localDatabase(through), BITBATH_RUNNER_TOKEN: "runner-secret" };
   const request = path => worker.fetch(new Request("https://test" + path), env);
   const get = async path => (await request("/api/arena/" + path)).json();
-  const id = "gpt-6-luna-medium-codex-hand";
+  const id = "gpt-6-luna-codex-hand", original = "gpt-6-luna-medium-codex-hand";
+  const count = 2 * Object.keys(opponents).length;
   const { players } = await get("standings?league=minute");
-  const luna = players.find(p => p.id === id), supply = players.find(p => p.id === "supply");
+  const luna = players.find(p => p.id === id);
+  assert.deepEqual(players.filter(p => p.id.startsWith("gpt-6-luna-")).map(p => p.id), [id]);
   assert.deepEqual([luna.name, luna.type, luna.games, luna.provisional, leagues.locked(luna, "minute")],
-    ["GPT‑6 Luna · medium · Codex", "reasoning-eval", 2, true, false]);
-  assert.equal(supply.rating, 138);
+    ["Luna", "reasoning-eval", count, true, false]);
   const profile = await get("bots/" + id + "?league=minute");
+  assert.deepEqual(await get("bots/" + original + "?league=minute"), profile);
+  assert.equal(leagues.profileId(original, "fast"), original);
   const { games } = await get("games?league=minute&filter=reasoning-eval&limit=50");
   const matches = games.filter(g => g.seats.some(p => p.id === id));
-  assert.equal(matches.length, 2);
-  assert.equal(profile.games.length, 2);
+  assert.equal(matches.length, count);
+  assert.equal(profile.games.length, count);
   assert.equal((await get("bots/" + id + "?league=fast")).games.length, 0);
-  const seats = new Set([1, 2]);
+  const seats = new Set(Object.keys(opponents).flatMap(bot => [bot + "/1", bot + "/2"]));
   let weights = prior, turns = 0, ms = 0, wins = 0, draws = 0;
   for (const game of matches) {
     const seat = game.seats.findIndex(p => p.id === id) + 1;
-    assert.ok(seats.delete(seat));
+    const other = game.seats[2 - seat].id;
+    assert.ok(seats.delete(other + "/" + seat));
     assert.equal(game.seed, 8411);
-    assert.equal(game.seats[2 - seat].id, "supply");
-    assert.ok(profile.games.some(g => game.replay.endsWith("/" + g.name)));
-    for (const t of await publicTurns(request, game)) {
+    const [rating, effort] = opponents[other];
+    assert.equal(players.find(p => p.id === other).rating, rating);
+    const entry = profile.games.find(g => game.replay.endsWith("/" + g.name));
+    assert.equal(entry.effort, effort);
+    const names = game.seats.map(p => p.id === id ? "GPT‑6 Luna · " + effort + " · Codex" : p.name);
+    for (const t of await publicTurns(request, game, names)) {
       if (t.player === seat) { ms += t.used_ms; turns++; }
     }
     if (game.winner === seat) wins++;
     if (!game.winner) draws++;
-    weights = againstBot(weights, supply.rating, game.winner ? Number(game.winner === seat) : .5);
+    weights = againstBot(weights, rating, game.winner ? Number(game.winner === seat) : .5);
   }
   assert.ok(Math.abs(luna.seconds - ms / turns / 1000) < 1e-6);
-  assert.deepEqual([luna.wins, luna.draws, luna.losses], [wins, draws, 2 - wins - draws]);
+  assert.deepEqual([luna.wins, luna.draws, luna.losses], [wins, draws, count - wins - draws]);
   const { elo, deviation, interval } = estimate(weights);
   assert.deepEqual([luna.rating, luna.deviation, luna.interval], [elo, deviation, interval]);
+  const stale = await worker.fetch(new Request("https://test/api/runner/games", {
+    method: "POST", headers: { Authorization: "Bearer runner-secret" },
+    body: JSON.stringify({ league: "minute", players: [{ ...luna, id: original }], games: [] }),
+  }), env);
+  assert.equal(stale.status, 400);
+}
+
+test("grouping Luna preserves the original Supply games, rating and profile link", async () => {
+  await checkLuna(1797888161, { supply: [138, "medium"] });
 });
 
 test("only provisional 1 Minute reasoning ratings can be recalibrated, and the lock is permanent", async () => {

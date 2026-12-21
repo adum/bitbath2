@@ -1,7 +1,8 @@
 """Rated model players. The by-hand games and their table:
 `python benchmark.py play --rated`, `--standings`, and `--publish`.
 
-A player is a model at one reasoning effort, such as gpt-6-luna at high. A
+A player is usually a model at one reasoning effort. In 1 Minute, Luna
+through Codex shares one rating and schedule across efforts. A
 model reached through Codex or Claude Code on an account (`--account`,
 through.py) is a player of its own, apart from the same model at the same
 effort behind the API: it needn't play the same, and its name says which it
@@ -101,12 +102,29 @@ def player_name(model, effort, provider=None):
     return bot_name(model)[:31 - len(tail)].rstrip("-") + "-" + tail
 
 
+def rating_identity(season, model, effort, provider):
+    """Keep the actual effort on the game, even when efforts share a rating."""
+    if season == minute.HAND_GROUP and (model, provider) == ("gpt-6-luna", "codex"):
+        effort = None
+    return model, effort, provider
+
+
+def record_identity(record):
+    return rating_identity(record["rated"]["season"], record["model"], record["effort"], record["provider"])
+
+
+def rating_player(record):
+    """The leaderboard ID. The original seat ID still identifies the replay."""
+    if record["rated"]["season"] == minute.HAND_GROUP:
+        return player_name(*record_identity(record))
+    return record["rated"]["player"]
+
+
 def whose(season, player):
     """What a player's name stands for in a season's rated games, counted
     or not: (the model, its effort, how the model is reached), or None for
     a name that no game has."""
-    return next(((record["model"], record["effort"], record["provider"]) for record in records(season)
-                 if record["rated"]["player"] == player), None)
+    return next((record_identity(record) for record in records(season) if rating_player(record) == player), None)
 
 
 def said(model, effort, provider):
@@ -193,7 +211,7 @@ def counted(season):
     one player against one bot from one side on one map, the first counts."""
     seen, found = set(), []
     for record in records(season):
-        game = (record["rated"]["player"], record["opponent"], record["side"], record["seed"])
+        game = (rating_player(record), record["opponent"], record["side"], record["seed"])
         if not uncounted(record) and game not in seen:
             seen.add(game)
             found.append(record)
@@ -204,7 +222,7 @@ def played(season, player):
     """A player's games that count, as {(the bot, the side, the map's seed):
     the points it took}."""
     return {(record["opponent"], record["side"], record["seed"]): points(record)
-            for record in counted(season) if record["rated"]["player"] == player}
+            for record in counted(season) if rating_player(record) == player}
 
 
 def here(track, name, root=None):
@@ -335,7 +353,7 @@ def standings(root, track, scripted=False, *, agents=False, timed=False):
     for record in counted(group):
         if (record["track"] == track and record["opponent"] in elo
                 and (scripted or record["provider"] != "scripted")):
-            by_player[record["rated"]["player"]].append(record)
+            by_player[rating_player(record)].append(record)
     rows = []
     for player, theirs in by_player.items():
         took = [points(r) for r in theirs]
@@ -350,8 +368,9 @@ def standings(root, track, scripted=False, *, agents=False, timed=False):
         dollars = [r["cost"]["dollars"] for r in theirs if r.get("cost")]
         provider = theirs[0]["provider"]
         versions = sorted({r[provider]["version"] for r in theirs if (r.get(provider) or {}).get("version")})
+        efforts = {r["effort"] for r in theirs}
         rows.append({
-            "player": player, "model": theirs[0]["model"], "effort": theirs[0]["effort"],
+            "player": player, "model": theirs[0]["model"], "effort": theirs[0]["effort"] if len(efforts) == 1 else "mixed",
             # How the model is reached: behind its provider's API, or through Codex or Claude Code on an
             # account, in which case the versions of it that its games were played through are there too,
             # under the same name.
@@ -699,9 +718,10 @@ def play_rated(args):
     seeds = maps(setup.track, args.maps)
     if timed:
         seeds = range(minute.FIRST_SEED, minute.FIRST_SEED + len(seeds))
-    player = agent.player_id(name) if name else player_name(args.model, setup.effort, setup.provider)
     group = season + ("-agent" if name else "-hand")
-    mine, theirs = (args.model, setup.effort, setup.provider), whose(group, player)
+    mine = rating_identity(group, args.model, setup.effort, setup.provider)
+    player = agent.player_id(name) if name else player_name(*mine)
+    theirs = whose(group, player)
     if theirs and theirs != mine:
         raise BenchmarkError(f"{player} is the name of {said(*theirs)} in {group}, and it would be the name of "
                              f"{said(*mine)} too: the two would be rated as one player")
@@ -715,6 +735,8 @@ def play_rated(args):
 def stages(args, setup, against, player, seeds, minute_ratings=None):
     agents = bool(setup.agent)
     timed = minute_ratings is not None
+    # Keep the effort in filenames and replay headers, including for shared ratings.
+    seat = player_name(setup.model, setup.effort, setup.provider) if timed and not agents else player
     publisher = site() if timed and agents and args.publish_each else None
     track, limits, season = setup.track["name"], setup.limits, against + ("-agent" if agents else "-hand")
     on_account = setup.provider in PROGRAMS
@@ -821,13 +843,13 @@ def stages(args, setup, against, player, seeds, minute_ratings=None):
                     if expired():
                         raise Enough("the --hours window has ended")
                     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-                    metadata = {"player": player, "season": season, "stage": number, "opponent_sha256": sha256}
+                    metadata = {"player": seat, "season": season, "stage": number, "opponent_sha256": sha256}
                     suffix = ""
                     if timed:
                         metadata.update(league=minute.LEAGUE, opponent_rating=minute_ratings[bot])
                         suffix = "-minute"
-                    return games.begin(setup, bot, seed, side, max_cost=most, name=player,
-                                       play_id=f"{stamp}-{player}-vs-{bot}-p{side}-s{seed}{suffix}",
+                    return games.begin(setup, bot, seed, side, max_cost=most, name=seat,
+                                       play_id=f"{stamp}-{seat}-vs-{bot}-p{side}-s{seed}{suffix}",
                                        rated=metadata, room=room, other=other)
                 except BaseException:
                     for container in (room, other):
@@ -991,7 +1013,7 @@ def command(args):
             if not args.model or args.model == "scripted":
                 raise BenchmarkError("Publishing a non-provisional rating locks it. Select one player with "
                                      "--model, --effort and, for an account, --account")
-            identity = args.model, args.effort, games.provider_of(args)
+            identity = rating_identity(minute.HAND_GROUP, args.model, args.effort, games.provider_of(args))
             player = player_name(*identity)
             with hold(player):
                 if whose(minute.HAND_GROUP, player) != identity:

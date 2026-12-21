@@ -1932,7 +1932,7 @@ class ThroughTheRunner(unittest.TestCase):
             self.assertIn(minute.HAND_GROUP, out.getvalue())
             refresh.assert_not_called()
 
-    def test_minute_publishes_only_the_selected_reasoning_eval_on_request(self):
+    def test_minute_luna_shares_schedule_and_rating_across_codex_efforts_only(self):
         script = self.tmp / "idler.py"
         script.write_text(IDLER, encoding="utf-8", newline="\n")
 
@@ -1942,31 +1942,48 @@ class ThroughTheRunner(unittest.TestCase):
         site = FakeSite()
         player = ("--model", "gpt-6-luna", "--league", "minute", "--account")
         with mock.patch("bench.codex.Room", Room.fresh()), mock.patch.object(play, "player_command", standin), \
-                mock.patch.object(minute, "ratings", return_value={b: ELO.get(b, 1800) for b in minute.ORDER}), \
+                mock.patch.object(minute, "ratings", return_value={"supply": 138}), \
                 mock.patch.object(rated, "site", return_value=site), contextlib.redirect_stdout(io.StringIO()) as out:
-            for effort in (("--effort", "medium"), ()):
-                play.play(arguments(*player, *effort, "--rated", "--max-games", "1", "--max-plan", "40"))
-            self.assertEqual({g["effort"] for g in rated.counted(minute.HAND_GROUP)}, {"medium", "high"})
+            run = (*player, "--rated", "--against", "supply", "--max-games", "1", "--max-plan", "40")
+            play.play(arguments(*run, "--effort", "medium"))
+            play.play(arguments(*run, "--effort", "xhigh"))
+            play.play(arguments(*run))  # Default high has no remaining seat.
+            games = rated.counted(minute.HAND_GROUP)
+            self.assertEqual([(g["effort"], g["side"]) for g in games], [("medium", 1), ("xhigh", 2)])
+            luna = "gpt-6-luna-codex-hand"
+            self.assertEqual(rated.whose(minute.HAND_GROUP, luna), ("gpt-6-luna", None, "codex"))
+            self.assertEqual(len(rated.played(minute.HAND_GROUP, luna)), 2)
+            for season, model, provider in ((minute.HAND_GROUP, "gpt-6-luna", "openai"),
+                                            (minute.HAND_GROUP, "gpt-6-sol", "codex"),
+                                            ("islets-9-hand", "gpt-6-luna", "codex")):
+                self.assertEqual(rated.rating_identity(season, model, "high", provider), (model, "high", provider))
+            row, = rated.standings(self.root, "islets", timed=True)["rows"]
+            self.assertEqual((row["player"], row["effort"]), (luna, "mixed"))
+            expected = rated.rating([(138, rated.points(g)) for g in games])
+            self.assertEqual({k: row[k] for k in expected}, expected)
             self.assertIn("s per turn", out.getvalue())
             self.assertFalse(site.asked)
             with self.assertRaisesRegex(BenchmarkError, "locks"):
                 play.play(arguments("--publish", "--league", "minute"))
-            play.play(arguments(*player, "--effort", "medium", "--publish"))
+            play.play(arguments(*player, "--publish"))
             play.play(arguments(*player, "--effort", "medium", "--publish"))
         self.assertEqual(site.asked, ["/api/runner/games?league=minute"] * 2)
         (path, batch), = site.sent
         self.assertEqual((path, batch["league"]), ("/api/runner/games", "minute"))
         published, = batch["players"]
         self.assertEqual((published["id"], published["type"], published["name"]),
-                         ("gpt-6-luna-medium-codex-hand", "reasoning-eval", "GPT‑6 Luna · medium · Codex"))
-        game, = batch["games"]
-        self.assertEqual((game["p1"], game["p2"]), (published["id"], "supply"))
-        data = gzip.decompress(base64.b64decode(game["replay"]))
-        self.assertNotIn(b"settings.json", data)
-        self.assertNotIn(b"idler.py", data)
-        rows = list(map(json.loads, data.splitlines()))
-        self.assertTrue(minute.clocks(rows[0]))
-        self.assertFalse(any(t.get("debug") or any(t.get("stderr", [])) or t.get("note") for t in rows))
+                         (luna, "reasoning-eval", "Luna"))
+        self.assertEqual(published["rating"], expected["rating"])
+        self.assertEqual([(g["p1"], g["p2"]) for g in batch["games"]], [(luna, "supply"), ("supply", luna)])
+        for original, game in zip(games, batch["games"]):
+            data = gzip.decompress(base64.b64decode(game["replay"]))
+            self.assertNotIn(b"settings.json", data)
+            self.assertNotIn(b"idler.py", data)
+            rows = list(map(json.loads, data.splitlines()))
+            self.assertTrue(minute.clocks(rows[0]))
+            self.assertEqual(rows[0]["players"][original["side"] - 1]["name"],
+                             "GPT‑6 Luna · " + original["effort"] + " · Codex")
+            self.assertFalse(any(t.get("debug") or any(t.get("stderr", [])) or t.get("note") for t in rows))
 
     def test_a_players_games(self):
         out = io.StringIO()

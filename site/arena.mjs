@@ -4,6 +4,7 @@
 // serves a bot's games and any of their replays, and the games people played
 // against the bot on the site, which the games table holds.
 import ranked from "../web/ranked-maps.js";
+import leagues from "../web/leagues.js";
 import { leaguePage, playerWrites, publication, sources } from "./leagues.mjs";
 
 const json = (body, status = 200, cache = "no-store") => Response.json(body, { status, headers: { "Cache-Control": cache } });
@@ -65,6 +66,7 @@ async function botGames(env, bot, url) {
   const keys = archive && !url.searchParams.has("league") ? [archive] : sources(map, league);
   const season = keys[0];
   if (!SEASON.test(season)) return error("Invalid season.", 400);
+  if (season === publication("minute")) bot = leagues.profileId(bot, league);
   const name = (url.searchParams.get("name") || "").slice(0, 128);
   const db = env.DB;
   const [games, people, changes] = await db.batch([
@@ -82,6 +84,10 @@ async function botGames(env, bot, url) {
       rating_low AS low, rating_high AS high FROM bot_rating_changes
       WHERE league=? AND bot=? ORDER BY id`).bind(league, bot)] : []),
   ]);
+  // The original seat in each game name retains the effort used for that replay.
+  if (season === publication("minute") && bot === leagues.luna) {
+    for (const g of games.results) g.effort = g.name.match(/-gpt-6-luna-([a-z]+)-codex-hand-vs-/)?.[1];
+  }
   return json({ season, bot, games: games.results, people: people.results, ratingHistory: changes?.results ?? [] });
 }
 

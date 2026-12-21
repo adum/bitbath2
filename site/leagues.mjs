@@ -142,6 +142,8 @@ export async function playerWrites(db, league, players, games) {
         typeof p.type !== "string" || !Object.hasOwn(leagues.types, p.type) || p.type === "human" || !Number.isFinite(p.rating) ||
         (p.seconds != null && (!Number.isFinite(p.seconds) || p.seconds < 0 || (league === "minute" && p.seconds > 60))))
       return null;
+    // An older runner must not reintroduce a separate rating for a single effort.
+    if (leagues.profileId(p.id, league) !== p.id) return null;
     // Optional Bayesian estimate, as for accounts. Replace the whole estimate
     // when re-rating a bot, so a new Elo can't retain an old interval.
     if (p.deviation != null || p.interval != null) {

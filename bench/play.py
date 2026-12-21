@@ -959,8 +959,8 @@ def add_arguments(p):
     p.add_argument("--list", action="store_true", help="list the games played so far")
     p.add_argument("--rated", action="store_true",
                    help="play missing games from both seats, starting with the weakest reference bots by default. "
-                        "Use --max-cost for API use or --account with --max-plan. Each model, effort and provider "
-                        "has its own rating in each league")
+                        "Use --max-cost for API use or --account with --max-plan. In 1 Minute, Luna on Codex "
+                        "shares one rating across reasoning efforts")
     add_plan_arguments(p)
     p.add_argument("--max-games", type=int, metavar="N",
                    help="with --rated, the most games that this run plays, the weakest bots' first (default: as many "
@@ -973,4 +973,5 @@ def add_arguments(p):
                    help="show local ratings. Without --league, also write the historical table for the site")
     p.add_argument("--publish", action="store_true",
                    help="send missing rated games to the site. In 1 Minute, select one player with "
-                        "--model, --effort and optionally --account. The first non-provisional Elo is fixed")
+                        "--model, --effort and optionally --account. Luna on Codex includes all efforts. "
+                        "The first non-provisional Elo is fixed")

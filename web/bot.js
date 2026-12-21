@@ -8,11 +8,11 @@
 (() => {
   const $ = id => document.getElementById(id);
   const query = new URLSearchParams(location.search);
-  const id = query.get("id") || "";
   const micro = query.get("map") === "micro";
   const map = micro ? "micro" : "islets";
   const L = BitbathLeagues;
   const league = !micro && query.get("league") === "minute" ? "minute" : "fast";
+  const id = L.profileId(query.get("id") || "", league);
   const board = RankedMaps.board(map, league);
   const mapName = micro ? "Micro" : "Islets · " + L.names[league];
   const context = new URLSearchParams({ map, league });
@@ -101,7 +101,9 @@
     if (model) origin.append(" · Historical trial · " + model.limits.seconds / 60 + " min per turn");
     else if (!micro) origin.append(" · " + L.names[league] + (bot && L.locked(bot, league) ? " · Fixed rating" : ""));
     if (bot && !model && !indexed?.about) {
-      $("about").textContent = L.types[bot.type][1];
+      $("about").textContent = league === "minute" && id === L.luna
+        ? "GPT‑6 Luna plays through Codex. Its rating combines games at different reasoning efforts."
+        : L.types[bot.type][1];
       $("about").hidden = false;
     }
     if (bot?.owner) {
@@ -211,6 +213,7 @@
 
   /** The games list, with its filters and a page at a time. */
   function gameList(list, bots, season) {
+    const hasEffort = list.some(g => g.effort);
     const opponents = [...new Set(list.map(g => g.opponent))]
       .sort((a, b) => (bots.get(b)?.rating ?? -Infinity) - (bots.get(a)?.rating ?? -Infinity) || a.localeCompare(b));
     const order = new Map(opponents.map((other, i) => [other, i]));
@@ -225,7 +228,9 @@
       const opponent = $("opponent-filter").value, result = $("result-filter").value;
       const chosen = list.filter(g => (!opponent || g.opponent === opponent) && (!result || g.result === result));
       $("games-count").textContent = number.format(chosen.length) + " game" + (chosen.length === 1 ? "" : "s");
-      const { wrap, body } = table(["Map", "Opponent", "Side", "Result", "Rounds", "How it ended", ""], "arena-games");
+      const headings = ["Map", "Opponent", "Side", "Result", "Rounds", "How it ended"];
+      if (hasEffort) headings.push("Effort");
+      const { wrap, body } = table([...headings, ""], "arena-games");
       for (const g of chosen.slice(0, shown)) {
         const row = body.insertRow();
         const seed = row.insertCell();
@@ -240,13 +245,14 @@
         result.className = g.result;
         row.insertCell().textContent = String(g.round);
         row.insertCell().textContent = ENDINGS[g.reason]?.[g.result === "loss" ? 1 : 0] ?? g.reason;
+        if (hasEffort) row.insertCell().textContent = g.effort ?? "—";
         const replay = el("a", "Replay");
         replay.href = "play.html?" + context + "&replay=" + encodeURIComponent("/api/arena/replays/" + encodeURIComponent(g.season ?? season) + "/" + encodeURIComponent(g.name));
         row.insertCell().append(replay);
       }
       if (!chosen.length) {
         const cell = body.insertRow().insertCell();
-        cell.colSpan = 7;
+        cell.colSpan = headings.length + 1;
         cell.className = "empty-row";
         cell.textContent = "No games match.";
       }

@@ -82,9 +82,11 @@ def clocks(header):
 
 
 def display_name(player):
-    """Use the same model, effort and account labels as web/bot-names.js."""
+    """Luna has one profile. Individual replays still show the actual effort."""
     if player.get("agent"):
         return player["agent"].capitalize()
+    if player.get("player") == "gpt-6-luna-codex-hand":
+        return "Luna"
     model = player["model"].split("/")[-1].replace("gpt-", "GPT‑", 1)
     model = re.sub(r"(\d)-(\d)(?=-|$)", r"\1.\2", model)
     title = " ".join(part[:1].upper() + part[1:] for part in model.split("-"))
@@ -104,6 +106,7 @@ def public_game(record, path, binary):
     if (not clocks(header) or header.get("seed") != record["seed"]
             or [p["name"] for p in header["players"]] != sides):
         raise BenchmarkError(f"{path} has different clocks, seats or seed")
+    sides[record["side"] - 1] = rated.rating_player(record)
     rows = [json.loads(line) for line in rated.public(original, names, agents=True).splitlines()]
     if any(t.get("time_ms") != 60000 or t.get("bank_ms") != 0 for t in rows if t["type"] == "turn"):
         raise BenchmarkError(f"{path} has a non-league turn clock")
@@ -141,7 +144,7 @@ def publications(root, have, name=None, *, agents=True):
         bot = row["player"]
         player = dict(id=bot, name=display_name(row), type="agent" if agents else "reasoning-eval",
                       **{k: row[k] for k in ("rating", "seconds", "deviation", "interval")})
-        missing = [r for r in counted if r["rated"]["player"] == bot and r["id"] not in have]
+        missing = [r for r in counted if rated.rating_player(r) == bot and r["id"] not in have]
         if not missing:
             continue
         binary = play.runner()

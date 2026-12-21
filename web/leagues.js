@@ -4,6 +4,9 @@ const BitbathLeagues = (() => {
   const maps = typeof RankedMaps !== "undefined" ? RankedMaps : require("./ranked-maps.js");
   const bots = typeof BitbathBots !== "undefined" ? BitbathBots : require("./bot-names.js");
   const names = { fast: "Fast", minute: "1 Minute" };
+  // Existing effort-specific Luna links open the same 1 Minute profile.
+  const luna = "gpt-6-luna-codex-hand";
+  const profileId = (id, league) => league === "minute" && /^gpt-6-luna-[a-z]+-codex-hand$/.test(id) ? luna : id;
   const groups = {
     competitors: ["human", "code", "agent"],
     benchmarks: ["coding-eval", "reasoning-eval", "reference"],
@@ -52,6 +55,6 @@ const BitbathLeagues = (() => {
     if (!response.ok) throw new Error("Standings unavailable");
     return (await response.json()).players;
   }
-  return { names, groups, types, botType, fixed, locked, matches, validFilter, field, rank, link, load };
+  return { names, luna, profileId, groups, types, botType, fixed, locked, matches, validFilter, field, rank, link, load };
 })();
 if (typeof module !== "undefined") module.exports = BitbathLeagues;
