@@ -1,0 +1,176 @@
+"""Islets 1 Minute agents. Match the public Code builds and keep their sources private."""
+
+import base64
+import gzip
+import hashlib
+import io
+import json
+import math
+import os
+import subprocess
+import tarfile
+import tempfile
+import urllib.request
+from pathlib import Path
+
+from . import agent, play_store, uploads
+from .entrant import Entrant
+from .sandbox import BenchmarkError, archive_of
+
+LEAGUE = "minute"
+BOARD = "islets-minute"
+GROUP = BOARD + "-agent"  # local history key, distinct from the earlier long-clock trials
+LIMITS = dict(agent.LIMITS, seconds=60)
+FIRST_SEED = 8411  # the opening Code games used 8401 through 8410
+ORDER = ("trident", "fathom", "breakwater", "deepwater", "armada", "riptide",
+         "brigantine", "naval", "forager", "supply")
+
+# The revisions that earned the Code ratings. Never play an uncommitted
+# experiment from the working tree under a published bot's name.
+BUILDS = {
+    "fathom": "7cd668728c6c56bbd346cadb28bf59db76abb46b",
+    "deepwater": "7cd668728c6c56bbd346cadb28bf59db76abb46b",
+    "riptide": "b25a20f875cbe229e395b4335577c869ded1e723",
+}
+
+
+def opponents(selected):
+    names = selected.split(",") if selected else list(ORDER)
+    if len(set(names)) != len(names) or not set(names).issubset(ORDER):
+        raise BenchmarkError("Choose each 1 Minute opponent once from " + ", ".join(ORDER))
+    return names
+
+
+def ratings(names):
+    """Snapshot the league's own opponent ratings at the start of the run."""
+    url = (os.environ.get("BITBATH_SITE") or uploads.SITE).rstrip("/")
+    request = urllib.request.Request(url + "/api/arena/standings?league=minute",
+                                     headers={"User-Agent": "bitbath-runner/1"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            table = json.load(response)
+        players = {p["id"]: p for p in table["players"]}
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise BenchmarkError(f"Could not read 1 Minute standings from {url}: {e}") from None
+    if table.get("league") != LEAGUE or table.get("map") != "islets":
+        raise BenchmarkError("Unexpected leaderboard for 1 Minute")
+    result = {}
+    for name in names:
+        player = players.get(name, {})
+        value = player.get("rating")
+        if (player.get("type") != ("code" if name in BUILDS else "reference") or
+                not isinstance(value, (int, float)) or not math.isfinite(value)):
+            raise BenchmarkError(f"No 1 Minute rating for {name}")
+        result[name] = math.floor(value + 0.5)
+    return result
+
+
+def schedule(names, done, seeds):
+    # Play each opponent before returning for the reverse fixtures. An agent
+    # learns between games and must never run two seats concurrently.
+    return [(bot, side, seed) for seed in seeds for side in (1, 2) for bot in names
+            if (bot, side, seed) not in done]
+
+
+def clocks(header):
+    return [p.get("turn_ms") for p in header.get("players", [])] == [60000, 60000]
+
+
+def public_game(record, path, binary):
+    """Validate and replay exactly the bytes that will go on the site."""
+    from . import rated
+    sides = [record["rated"]["player"], record["opponent"]]
+    names = [record["agent"].capitalize(), record["opponent"].capitalize()]
+    if record["side"] == 2:
+        sides.reverse()
+        names.reverse()
+    original = path.read_bytes()
+    header = json.loads(original.splitlines()[0])
+    if (not clocks(header) or header.get("seed") != record["seed"]
+            or [p["name"] for p in header["players"]] != sides):
+        raise BenchmarkError(f"{path} has different clocks, seats or seed")
+    rows = [json.loads(line) for line in rated.public(original, names, agents=True).splitlines()]
+    if any(t.get("time_ms") != 60000 or t.get("bank_ms") != 0 for t in rows if t["type"] == "turn"):
+        raise BenchmarkError(f"{path} has a non-league turn clock")
+    for row in rows:
+        row.pop("note", None)
+        if row["type"] == "init":
+            row["notes"] = ["", ""]
+    result = {k: record["result"][k] for k in ("winner", "round", "reason")}
+    if rows[-1]["type"] != "result" or any(rows[-1].get(k) != v for k, v in result.items()):
+        raise BenchmarkError(f"{path} does not match the recorded result")
+    replay = b"".join(json.dumps(t, sort_keys=True, separators=(",", ":")).encode() + b"\n" for t in rows)
+    with tempfile.TemporaryDirectory() as temp:
+        exported = Path(temp) / "replay.bbr"
+        exported.write_bytes(replay)
+        check = subprocess.run([binary, "replay", exported], capture_output=True)
+        if check.returncode:
+            raise BenchmarkError(f"Public replay failed verification for {record['id']}")
+    packed = base64.b64encode(gzip.compress(replay, 9, mtime=0)).decode()
+    if len(packed) > uploads.MAX_REPLAY:
+        raise BenchmarkError(f"{record['id']} has a replay too big to publish")
+    return dict(name=record["id"], seed=record["seed"], p1=sides[0], p2=sides[1], replay=packed, **result)
+
+
+def publications(root, have, name=None):
+    """Pair the agent's complete local rating with its missing public games."""
+    from . import play, rated
+    rows = rated.standings(root, "islets", agents=True, timed=True)["rows"]
+    counted = rated.counted(GROUP)
+    for row in rows:
+        if name and row["agent"] != name:
+            continue
+        bot = row["player"]
+        player = dict(id=bot, name=row["agent"].capitalize(), type="agent",
+                      **{k: row[k] for k in ("rating", "seconds", "deviation", "interval")})
+        missing = [r for r in counted if r["rated"]["player"] == bot and r["id"] not in have]
+        if not missing:
+            continue
+        binary = play.runner()
+        batch, size = [], 0
+        for r in missing:
+            path = play_store.game(play.PLAYS, r["id"]) / "replay.bbr"
+            game = public_game(r, path, binary)
+            if batch and (len(batch) >= uploads.PUBLISH_GAMES or size + len(game["replay"]) > uploads.PUBLISH_BYTES):
+                yield dict(league=LEAGUE, players=[player], games=batch)
+                batch, size = [], 0
+            batch.append(game)
+            size += len(game["replay"])
+        yield dict(league=LEAGUE, players=[player], games=batch)
+
+
+def publish(root, to=None, name=None):
+    from . import rated
+    to = to or rated.site()
+    have = set(to.call("/api/runner/games?league=minute")["names"])
+    sent = 0
+    for payload in publications(root, have, name):
+        to.call("/api/runner/games", payload)
+        sent += len(payload["games"])
+    print(f"Published {sent} new 1 Minute agent games.")
+    return sent
+
+
+class CodeBot(Entrant):
+    """Build a pinned submission in the same isolated container as a guest."""
+
+    def __init__(self, name):
+        if not play_store.LINKED:
+            raise BenchmarkError(f"Link the private results checkout in .bitbath-results to play {name}")
+        source = BUILDS[name] + ":bots/" + name
+        paths = ["Cargo.toml", "bot.toml", "src"]
+        if name == "riptide":
+            paths.append("vendor/fathom")
+        try:
+            data = subprocess.check_output(["git", "-C", str(play_store.LINKED.parent), "archive",
+                                            "--format=tar", source, *paths], stderr=subprocess.PIPE)
+        except (OSError, subprocess.CalledProcessError):
+            raise BenchmarkError(f"Cannot read {source} in the linked results repository") from None
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            files = {f.name: tar.extractfile(f).read() for f in tar if f.isfile()}
+        self.track, self.name, self.season = "islets", name, BOARD
+        self.archive = archive_of(files)
+        self.bot = dict(kind="code", source=source, sha256=hashlib.sha256(self.archive).hexdigest())
+        self.docker = self.command = None
+        self.run_args = () if name == "fathom" else ("--threads", "2")
+        self.run_env = ("FATHOM_THREADS=2",) if name == "fathom" else ()

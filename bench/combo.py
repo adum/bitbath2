@@ -4,7 +4,7 @@ import math
 import re
 import time
 
-from . import agent, play, rated, reflection
+from . import agent, minute, play, rated, reflection
 from .run import write_json
 from .sandbox import BenchmarkError, ROOT
 
@@ -20,8 +20,10 @@ def commands(parser):
 
     game = actions.add_parser("play", help="play one trial or resume a rated schedule")
     game.add_argument("agent", metavar="NAME")
-    game.add_argument("--against", metavar="BOT", help="one reference bot, season entry or guest, also with --rated")
+    game.add_argument("--against", metavar="BOT", help="one opponent, or a comma-separated list for 1 Minute")
     game.add_argument("--rated", action="store_true", help="play both seats on tournament maps, defaulting to the by-hand schedule")
+    game.add_argument("--publish", dest="publish_each", action="store_true",
+                      help="publish completed rated 1 Minute games after each review")
     game.add_argument("--maps", type=int, default=1, help="first N tournament maps for rated games (default 1)")
     game.add_argument("--max-games", type=int, help="stop this rated run after N games")
     game.add_argument("--hours", type=float, help="stop starting rated games after this many hours, including reviews")
@@ -61,17 +63,24 @@ def commands(parser):
         trial.add_argument("--" + ("" if name == "notes" else "turn-") + name, type=int, default=value,
                            help=f"default {value}")
     game.set_defaults(track="islets", at_once=1, no_check=False, list=False, standings=False, publish=False)
-    actions.add_parser("standings", help="recalculate the agent leaderboard from local games")
-    actions.add_parser("publish", help="send public rated replays to the site with the runner token")
+    standings = actions.add_parser("standings", help="recalculate the agent leaderboard from local games")
+    publish = actions.add_parser("publish", help="send public rated replays to the site with the runner token")
+    for action in (game, standings, publish):
+        action.add_argument("--league", choices=[minute.LEAGUE],
+                            help="use the 1 Minute league instead of historical agent trials")
     parser.set_defaults(run=command)
 
 
 def command(args):
     if args.action == "standings":
-        print(rated.shown(rated.refresh(ROOT, agents=True)))
+        table = rated.standings(ROOT, "islets", agents=True, timed=True) if args.league else rated.refresh(ROOT, agents=True)
+        print(rated.shown(table))
         return
     if args.action == "publish":
-        rated.publish(ROOT, "islets", agents=True)
+        if args.league:
+            minute.publish(ROOT)
+        else:
+            rated.publish(ROOT, "islets", agents=True)
         return
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,23}", args.agent):
         raise BenchmarkError("agent names start with a lowercase letter and use up to 24 letters, digits or dashes")
@@ -101,10 +110,17 @@ def command(args):
         from . import manual
         return manual.serve(args)
     args.turn_clock = args.turn_seconds is not None
+    if args.publish_each and not args.league:
+        raise BenchmarkError("--publish needs --rated --league minute")
     if args.rated and (args.turn_clock or args.opponent_seconds is not None):
         raise BenchmarkError("--turn-seconds and --opponent-seconds are for trials only")
     if not args.turn_clock:
         args.turn_seconds = agent.LIMITS["seconds"]
+    if args.league:
+        if not args.rated:
+            raise BenchmarkError("--league minute needs --rated")
+        args.turn_clock = True
+        args.turn_seconds = args.opponent_seconds = minute.LIMITS["seconds"]
     if args.opponent_seconds is not None and args.opponent_seconds < 1:
         raise BenchmarkError("--opponent-seconds must be at least 1")
     if args.hours is not None:

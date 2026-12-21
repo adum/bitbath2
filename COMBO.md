@@ -49,7 +49,33 @@ Use `--increment 60 --bank 60 --bank-cap 120` to change those defaults, `--side 
 
 The runner keeps the private record in the usual location and opens the finished replay in the browser. The server stays up for ten minutes after review. Normal completed games update the agent's workspace and get a review unless you pass `--no-reflect`. Resignations and interrupted games leave its workspace unchanged. No result goes to the leaderboard.
 
-## Rate it
+## Play in 1 Minute
+
+Use an existing agent or create a new one with its own name. For a first rated pair against Trident, then the remaining opponents, run:
+
+```bash
+python benchmark.py combo play astra --rated --league minute --against trident --max-plan 80 --quick-finish
+python benchmark.py combo play astra --rated --league minute --max-plan 80 --quick-finish
+python benchmark.py combo standings --league minute
+```
+
+Both seats get a fresh 60 seconds each turn, with no bank. Thinking, program execution and orders share that minute. Reflection has its own budget between games. The agent keeps its workspace across runs. Its rating starts fresh in this league. Long-clock games, human games and fixed-clock trials never enter it.
+
+The default schedule covers the seven Islets reference bots plus Fathom, Deepwater and Riptide. On each map the agent plays everyone from seat one, then switches sides. Use `--against fathom,deepwater,riptide` to select a subset. The first map is seed 8411. Use `--maps N` to include more maps, or `--max-games N` to limit this run. Repeat the command to resume. Each player, opponent, seed and seat counts once.
+
+The runner reads opponent Elo from the live 1 Minute board when the run starts and stores it with each result. A later change to an opponent's rating leaves earlier games intact. Code opponents require the [linked results checkout](#private-storage) with the published revisions in its Git history. The runner builds those revisions offline with two search threads. Working copies can have newer edits.
+
+The examples use an account and stop starting games or reviews at 80% usage. Choose the ceiling for your account. For API players use `--max-cost` instead. The same [usage and interruption rules](#historical-agent-ratings) apply to both schedules.
+
+On a machine with the runner token, add `--publish` to a rated 1 Minute run to publish any backlog and each new result automatically. To publish separately:
+
+```bash
+python benchmark.py combo publish --league minute
+```
+
+The publisher checks the clocks, seats and result, removes private information and replays the public file through the engine. It sends the rating, uncertainty, mean turn time and missing replays to the league. Keep the agent workspace and game records in the private archive when moving between machines.
+
+## Historical agent ratings
 
 ```bash
 python benchmark.py combo play astra --rated --against trident --max-plan 40

@@ -59,7 +59,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import agent, play as games, play_store, tracks
+from . import agent, minute, play as games, play_store, tracks
 from .entrant import Entrant
 from .kit import seeds_of
 from .models import cost
@@ -158,7 +158,15 @@ def uncounted(record):
         return "the player belongs to another mode"
     if is_agent and record["rated"]["player"] != agent.player_id(record["agent"]):
         return "the game belongs to another agent"
-    if record.get("limits") != (agent.LIMITS if is_agent else LIMITS):
+    timed = record["rated"]["season"] == minute.GROUP
+    if timed and (record["rated"].get("league") != minute.LEAGUE or record.get("track") != "islets"
+                  or not record.get("turn_clock") or record.get("bank")
+                  or record.get("opponent_turn_seconds") != 60 or record.get("opponent") not in minute.ORDER
+                  or not isinstance(record["rated"].get("opponent_rating"), int)):
+        return "invalid 1 Minute opponent or clock"
+    if timed and not (record.get("runner") or {}).get("turns"):
+        return "missing referee timing"
+    if record.get("limits") != (minute.LIMITS if timed else agent.LIMITS if is_agent else LIMITS):
         return "it was played with another budget for a turn than the standing one"
     return None
 
@@ -299,12 +307,15 @@ def built_by(root, season):
     return found
 
 
-def standings(root, track, scripted=False, *, agents=False):
+def standings(root, track, scripted=False, *, agents=False, timed=False):
     """The players' table: what it was played under, and a row for each
     player with a game that counts, best first. The stand-in that plays by
     rule isn't a player unless `scripted` says so."""
-    season, elo = leaderboard(root, track, agents=agents)
-    built = built_by(root, season)
+    if timed:
+        season, elo, built = minute.BOARD, minute.ORDER, {}
+    else:
+        season, elo = leaderboard(root, track, agents=agents)
+        built = built_by(root, season)
     by_player = collections.defaultdict(list)
     group = season + ("-agent" if agents else "-hand")
     for record in counted(group):
@@ -316,6 +327,12 @@ def standings(root, track, scripted=False, *, agents=False):
         took = [points(r) for r in theirs]
         totals = [r.get("totals") or {} for r in theirs]
         turns = sum(t.get("turns", 0) for t in totals)
+        if timed:
+            # Use the referee's wall clock for the website, including code-only turns.
+            ms = sum(r["runner"]["think_ms"] for r in theirs)
+            seconds = ms / sum(r["runner"]["turns"] for r in theirs) / 1000
+        else:
+            seconds = round(sum(t.get("seconds", 0) for t in totals) / turns, 1) if turns else 0
         dollars = [r["cost"]["dollars"] for r in theirs if r.get("cost")]
         provider = theirs[0]["provider"]
         versions = sorted({r[provider]["version"] for r in theirs if (r.get(provider) or {}).get("version")})
@@ -326,7 +343,8 @@ def standings(root, track, scripted=False, *, agents=False):
             # under the same name.
             "provider": provider, **({provider: versions} if provider in PROGRAMS else {}),
             **({"agent": theirs[0]["agent"]} if agents else {}),
-            **rating([(elo[r["opponent"]], p) for r, p in zip(theirs, took)], adaptive=agents),
+            **rating([(r["rated"]["opponent_rating"] if timed else elo[r["opponent"]], p)
+                      for r, p in zip(theirs, took)], adaptive=agents),
             "wins": took.count(1), "draws": took.count(0.5), "losses": took.count(0),
             # The last stage it has played a game of, and the season's bots that the same model built.
             "stage": max(r["rated"]["stage"] for r in theirs),
@@ -336,13 +354,14 @@ def standings(root, track, scripted=False, *, agents=False):
             "turns": turns,
             "short": sum(n for t in totals for why, n in (t.get("ended") or {}).items() if why in games.SHORT),
             "tokens": round(sum((t.get("usage") or {}).get("output", 0) for t in totals) / turns) if turns else 0,
-            "seconds": round(sum(t.get("seconds", 0) for t in totals) / turns, 1) if turns else 0,
+            "seconds": seconds,
             "dollars": round(sum(dollars) / len(dollars), 2) if dollars and len(dollars) == len(theirs) else None,
         })
     rows.sort(key=lambda row: (-row["rating"], row["player"]))
     finished = [r["finished"] for theirs in by_player.values() for r in theirs]
     return {"season": group, "against": season, "date": max(finished)[:10] if finished else None,
-            "limits": dict(agent.LIMITS if agents else LIMITS), "stages": [list(stage) for stage in STAGES[track]],
+            "limits": dict(minute.LIMITS if timed else agent.LIMITS if agents else LIMITS),
+            "stages": [list(minute.ORDER)] if timed else [list(stage) for stage in STAGES[track]],
             "rows": rows}
 
 
@@ -612,7 +631,8 @@ def play_rated(args):
     if not args.model:
         raise BenchmarkError("play --rated needs --model, and --effort unless it is medium")
     name = getattr(args, "agent", None)
-    limits = agent.LIMITS if name else LIMITS
+    timed = bool(name and getattr(args, "league", None) == minute.LEAGUE)
+    limits = minute.LIMITS if timed else agent.LIMITS if name else LIMITS
     selected = args.against if name else None
     defaults = (("--against", args.against, selected), ("--seed", args.seed, 1), ("--side", args.side, 1),
                 ("--rounds", args.rounds, None), ("--turn-replies", args.turn_replies, limits["replies"]),
@@ -640,8 +660,12 @@ def play_rated(args):
             raise BenchmarkError(f"rated games need prices, and there are none on file for {args.model}: give --prices")
         if args.max_cost is None:
             raise BenchmarkError("play --rated needs --max-cost: the most the whole run may cost, in dollars")
-    season, elo = leaderboard(ROOT, track, agents=bool(name))
-    bots = [selected] if selected else [bot for stage in STAGES[track] for bot in stage]
+    if timed:
+        bots = minute.opponents(selected)
+        season, elo = minute.BOARD, minute.ratings(bots)
+    else:
+        season, elo = leaderboard(ROOT, track, agents=bool(name))
+        bots = [selected] if selected else [bot for stage in STAGES[track] for bot in stage]
     references = tracks.load(track)["references"]
     # An LLM entry or a guest is readied as its stage comes, for each game its own. So a run gets as far as that on a
     # machine without the arena's record of the season, which can't play it and may not have its rating.
@@ -652,6 +676,8 @@ def play_rated(args):
                              f"arena/{season}/guests/ratings.json")
     setup = games.ready(args, [bot for bot in bots if bot in references], limits)
     seeds = maps(setup.track, args.maps)
+    if timed:
+        seeds = range(minute.FIRST_SEED, minute.FIRST_SEED + len(seeds))
     player = agent.player_id(name) if name else player_name(args.model, setup.effort, setup.provider)
     group = season + ("-agent" if name else "-hand")
     mine, theirs = (args.model, setup.effort, setup.provider), whose(group, player)
@@ -660,20 +686,22 @@ def play_rated(args):
                              f"{said(*mine)} too: the two would be rated as one player")
     held = hold(player)
     try:
-        return stages(args, setup, season, player, seeds)
+        return stages(args, setup, season, player, seeds, minute_ratings=elo if timed else None)
     finally:
         held.close()
 
 
-def stages(args, setup, against, player, seeds):
+def stages(args, setup, against, player, seeds, minute_ratings=None):
     agents = bool(setup.agent)
+    timed = minute_ratings is not None
+    publisher = site() if timed and args.publish_each else None
     track, limits, season = setup.track["name"], setup.limits, against + ("-agent" if agents else "-hand")
     on_account = setup.provider in PROGRAMS
     print(f"{player}: {args.model}" + (f" at {setup.effort} effort" if setup.effort else "") +
           (", offline agent" if agents else ", by hand")
           + (f" through {PROGRAMS[setup.provider]} on the account" if on_account else "") + f", in {season}. A turn: "
           f"{limits['replies']} replies, {limits['tokens']:,} tokens, {limits['seconds']} seconds.")
-    if not as_rated(ROOT, against):
+    if not timed and not as_rated(ROOT, against):
         print(f"This machine hasn't the arena's record of {against}, so the bots can't be checked against the ones "
               "it rated, and the last stage, against bots that aren't in the repository, can't be played here.")
     tries, before, most = collections.Counter(), 0.0, args.max_cost
@@ -687,11 +715,17 @@ def stages(args, setup, against, player, seeds):
         return deadline is not None and time.monotonic() >= deadline
 
     try:
+        if publisher:
+            minute.publish(ROOT, publisher, setup.agent)
         while True:
             if expired():
                 print("The --hours window has ended. No more games will start.")
                 break
-            number, due, through = schedule(track, played(season, player), seeds, args.against)
+            if timed:
+                number, through = 1, "played both seats on all selected maps"
+                due = minute.schedule(minute_ratings, played(season, player), seeds)
+            else:
+                number, due, through = schedule(track, played(season, player), seeds, args.against)
             if not due:
                 print(f"{player} has no more games to play: {through}.")
                 break
@@ -708,8 +742,9 @@ def stages(args, setup, against, player, seeds):
                                      f"{games.some(len(due), 'game')} of stage {number} still to play: run this "
                                      "again to play them")
             if not enough:
-                for bot in sorted({bot for bot, _, _ in specs}):
-                    same_bot(setup.track, against, bot)
+                if not timed:
+                    for bot in sorted({bot for bot, _, _ in specs}):
+                        same_bot(setup.track, against, bot)
                 if on_account and not heard:
                     # Once, before any game: what would keep every game from starting shows here, what version
                     # of the program it is, and how much of the plan was used before the run.
@@ -738,7 +773,8 @@ def stages(args, setup, against, player, seeds):
                                      f"first against {title(again[0])}: see why in {location}/, and run this again "
                                      "to go on")
             tries.update(specs)
-            print(f"Stage {number} of {1 if args.against else len(STAGES[track])}: "
+            heading = "1 Minute" if timed else f"Stage {number} of {1 if args.against else len(STAGES[track])}"
+            print(f"{heading}: "
                   + (f"{len(specs)} of the {len(due)} games still to play" if len(specs) < len(due)
                      else games.some(len(due), "game"))
                   + f", {min(args.at_once, len(specs))} at a time.", flush=True)
@@ -746,7 +782,11 @@ def stages(args, setup, against, player, seeds):
             def begin(spec, number=number):
                 bot, side, seed = spec
                 # Looked at again as each game begins: a stage's last games may begin hours after its first.
-                sha256 = same_bot(setup.track, against, bot)
+                code_bot = minute.CodeBot(bot) if timed and bot in minute.BUILDS else None
+                if timed:
+                    sha256 = code_bot.bot["sha256"] if code_bot else here(setup.track, bot)
+                else:
+                    sha256 = same_bot(setup.track, against, bot)
                 room, other = games.room_for(args, setup), None
                 try:
                     # And so is the plan, by the room's own word.
@@ -755,15 +795,19 @@ def stages(args, setup, against, player, seeds):
                         heard["last"] = room.limits     # unless a game that is going has a later word
                         raise Enough(full)
                     if bot not in setup.track["references"]:
-                        other = Entrant(setup.track, bot).open()
+                        other = (code_bot or Entrant(setup.track, bot)).open()
                     # The account check and opponent build can take minutes.
                     if expired():
                         raise Enough("the --hours window has ended")
                     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+                    metadata = {"player": player, "season": season, "stage": number, "opponent_sha256": sha256}
+                    suffix = ""
+                    if timed:
+                        metadata.update(league=minute.LEAGUE, opponent_rating=minute_ratings[bot])
+                        suffix = "-minute"
                     return games.begin(setup, bot, seed, side, max_cost=most, name=player,
-                                       play_id=f"{stamp}-{player}-vs-{bot}-p{side}-s{seed}",
-                                       rated={"player": player, "season": season, "stage": number,
-                                              "opponent_sha256": sha256}, room=room, other=other)
+                                       play_id=f"{stamp}-{player}-vs-{bot}-p{side}-s{seed}{suffix}",
+                                       rated=metadata, room=room, other=other)
                 except BaseException:
                     for container in (room, other):
                         if container is not None:
@@ -773,7 +817,7 @@ def stages(args, setup, against, player, seeds):
             done, stopped = together(setup, specs, begin, args.at_once, most, before,
                                      lambda text: print(text, flush=True), plan if halts else None)
             over += len(done)
-            if agents and done:
+            if agents and done and not timed:
                 refresh(ROOT, track, agents=True)
             before += sum(r["cost"]["dollars"] for r in done.values() if r.get("cost"))
             hear(heard, done.values())
@@ -782,6 +826,8 @@ def stages(args, setup, against, player, seeds):
                 review = reflect(args, setup, next(iter(done.values())), before, heard.get("last"))
                 before += review.get("cost", {}).get("dollars", 0)
                 hear(heard, [review])
+            if publisher and done:
+                minute.publish(ROOT, publisher, setup.agent)
             if stopped and not done and expired():
                 break
             if stopped and not on_account:
@@ -793,19 +839,21 @@ def stages(args, setup, against, player, seeds):
             enough = stopped
     finally:
         # Whatever ended the run, the table has the games that were played to their ends.
-        table = refresh(ROOT, track, agents=agents)
+        table = standings(ROOT, track, agents=True, timed=True) if timed else refresh(ROOT, track, agents=agents)
     if setup.prices:
         print(f"This run cost ${before:.2f}.")
     elif tries and games.plan_use(heard):
         print("Over this run," + games.plan_use(heard)[1:] + ".")
     print(shown(table))
     if setup.provider == "scripted":
-        mine = next((row for row in standings(ROOT, track, scripted=True, agents=agents)["rows"]
+        mine = next((row for row in standings(ROOT, track, scripted=True, agents=agents, timed=timed)["rows"]
                      if row["player"] == player), None)
         if mine:
             print(f"{player} plays by rule, so it isn't in the table. It would stand at {mine['rating']}, "
                   f"{mine['interval'][0]}..{mine['interval'][1]}, with {mine['wins']} won of "
                   f"{mine['wins'] + mine['draws'] + mine['losses']}.")
+    elif timed:
+        print("Publish the timed games with python benchmark.py combo publish --league minute.")
     elif any(row["player"] == player for row in table["rows"]):
         filename, command = (AGENT_TABLE[track], "combo publish") if agents else (TABLE[track], "play --publish")
         print(f"The table is in web/{filename}. `{command}` sends the games to the site; the table gets "

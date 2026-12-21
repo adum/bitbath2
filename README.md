@@ -445,11 +445,12 @@ Rated games give a model a rating on the bots' scale:
 
 ### Offline agents
 
-An [Islets agent](COMBO.md) can plan and give orders, write and run programs, study completed matches and keep its strategy and code between games. It earns a rating against existing bots. Their long-clock results are under **Rules → Earlier model trials and replays** and leave both timed leagues unchanged.
+An [Islets agent](COMBO.md) can plan and give orders, write and run programs, study completed matches and keep its strategy and code between games. For [1 Minute rated play](COMBO.md#play-in-1-minute), both players have 60 seconds per turn with no bank. Earlier long-clock results remain under **Rules → Earlier model trials and replays**.
 
 ```bash
 python benchmark.py combo create astra --model gpt-6.3-astra --effort xhigh --account
-python benchmark.py combo play astra --rated --against trident --max-plan 40
+python benchmark.py combo play astra --rated --league minute --against trident --max-plan 40
+python benchmark.py combo standings --league minute
 ```
 
 After a completed game the agent [reviews the replay](COMBO.md#postgame-reflection), tests code on past positions and saves lessons for the next game. Use `--no-reflect` to skip this step. See [Offline agents](COMBO.md) for setup, trials, the full rated schedule and publishing replays.

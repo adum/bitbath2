@@ -17,7 +17,7 @@ from http.client import HTTPConnection
 from pathlib import Path
 from unittest import mock
 
-from bench import agent, combo, finish, manual, play, play_store, rated, reflection
+from bench import agent, combo, finish, manual, minute, play, play_store, rated, reflection
 from bench.hand import bb
 from bench.models import Call, Reply, Usage
 from bench.player import Player
@@ -549,6 +549,87 @@ class Manual(Commands):
 
 
 class Schedule(Commands):
+    def test_minute_requires_rated_and_a_standard_pair_of_clocks(self):
+        self.command("create", "star", "--model", "scripted")
+        args = ("play", "star", "--league", "minute")
+        with self.assertRaisesRegex(BenchmarkError, "needs --rated"):
+            self.command(*args)
+        for option in ("--turn-seconds", "--opponent-seconds", "--rounds"):
+            with self.assertRaisesRegex(BenchmarkError, option):
+                self.command(*args, "--rated", option, "30")
+        for opponents in ("fathom,fathom", "unknown"):
+            with self.assertRaisesRegex(BenchmarkError, "opponent"):
+                self.command(*args, "--rated", "--against", opponents)
+        self.assertEqual(minute.schedule(["trident", "fathom"], {("trident", 1, 8411)}, [8411]),
+                         [("fathom", 1, 8411), ("trident", 2, 8411), ("fathom", 2, 8411)])
+
+    @unittest.skipUnless(runner_built(), "needs the release runner")
+    def test_minute_code_opponent_and_publish_hook(self):
+        self.command("create", "star", "--model", "scripted")
+        other = mock.Mock(bot={"sha256": "pinned"}, about={"kind": "code", "source": "pinned"},
+                          command=play.opponent(play.tracks.load("islets"), "naval"))
+        other.open.return_value = other
+        site = FakeSite()
+        with mock.patch.object(minute, "ratings", return_value={"fathom": 1776}), \
+                mock.patch.object(minute, "CodeBot", return_value=other) as build, \
+                mock.patch.object(rated, "site", return_value=site), \
+                mock.patch.object(minute, "publish", wraps=minute.publish) as publish:
+            self.command("play", "star", "--league", "minute", "--rated", "--against", "fathom",
+                         "--max-games", "1", "--publish")
+        build.assert_called_once_with("fathom")
+        other.open.assert_called_once()
+        other.close.assert_called_once()
+        result, = rated.counted(minute.GROUP)
+        self.assertEqual((result["rated"]["opponent_sha256"], result["rated"]["opponent_rating"]), ("pinned", 1776))
+        self.assertEqual(publish.call_count, 2)  # backlog, then the finished game
+        self.assertFalse(site.sent)  # test players never reach the public board
+
+    @unittest.skipUnless(runner_built(), "needs the release runner")
+    def test_minute_referee_both_seats_resume_and_clean_publication(self):
+        self.command("create", "star", "--model", "scripted")
+        args = ("play", "star", "--league", "minute", "--rated", "--against", "trident")
+        with mock.patch.object(minute, "ratings", side_effect=[{"trident": 1735}, {"trident": 1740},
+                                                               {"trident": 1800}]):
+            self.command(*args, "--max-games", "1")
+            self.command(*args)
+            self.command(*args)
+        records = rated.counted(minute.GROUP)
+        self.assertEqual([(r["seed"], r["side"], r["rated"]["opponent_rating"]) for r in records],
+                         [(8411, 1, 1735), (8411, 2, 1740)])
+        self.assertFalse(rated.counted("islets-9-agent"))
+        self.assertFalse(list(minute.publications(self.root, set())))
+        scores = []
+        for r in records:
+            self.assertTrue(rated.uncounted(dict(r, turn_clock=False)))
+            self.assertTrue(rated.uncounted(dict(r, opponent_turn_seconds=45)))
+            self.assertTrue(rated.uncounted(dict(r, bank={"increment": 60})))
+            scores.append((r["rated"]["opponent_rating"], rated.points(r)))
+            # Exercise the publisher with a local fixture, without a provider.
+            path = self.plays / r["id"] / "play.json"
+            path.write_text(json.dumps(dict(r, provider="openai")), encoding="utf-8")
+        site = FakeSite()
+        with mock.patch.object(rated, "site", return_value=site):
+            self.command("publish", "--league", "minute")
+            self.command("publish", "--league", "minute")
+        self.assertEqual(site.asked, ["/api/runner/games?league=minute"] * 2)
+        (path, batch), = site.sent
+        self.assertEqual((path, batch["league"]), ("/api/runner/games", "minute"))
+        p, = batch["players"]
+        self.assertEqual((p["name"], p["type"], p["rating"]), ("Star", "agent", rated.rating(scores, True)["rating"]))
+        self.assertAlmostEqual(p["seconds"], sum(r["runner"]["think_ms"] for r in records) /
+                               sum(r["runner"]["turns"] for r in records) / 1000)
+        self.assertEqual([(g["p1"], g["p2"]) for g in batch["games"]],
+                         [("agent-star", "trident"), ("trident", "agent-star")])
+        for game in batch["games"]:
+            rows = [json.loads(line) for line in gzip.decompress(base64.b64decode(game["replay"])).splitlines()]
+            self.assertTrue(minute.clocks(rows[0]))
+            self.assertTrue(all(not p["command"] for p in rows[0]["players"]))
+            self.assertFalse(any(t.get("debug") or any(t.get("stderr", [])) or t.get("note") for t in rows))
+        path = self.plays / records[0]["id"] / "replay.bbr"
+        path.write_bytes(path.read_bytes().replace(b'"turn_ms":60000', b'"turn_ms":1000', 1))
+        with self.assertRaisesRegex(BenchmarkError, "clocks"):
+            minute.public_game(records[0], path, play.runner())
+
     def test_fixed_clocks_follow_the_seats_and_are_trial_only(self):
         self.command("create", "star", "--model", "scripted")
         for side in (1, 2):

@@ -53,6 +53,9 @@ class Entrant:
     It is found when this is made, and there is a container from `open` to
     `close`."""
 
+    run_args = ()
+    run_env = ()
+
     def __init__(self, track, name):
         self.track, self.name, self.season = track["name"], name, uploads.current_season()
         bots = field(self.season)
@@ -89,7 +92,8 @@ class Entrant:
             container = self.docker.offline("bot", user="0:0", caps=CAPABILITIES, pids=4096)
             install(self.docker, container, {"archive": self.archive, "build": build, "group": USER, "directory": BOT})
             # The runner takes a command apart at its spaces, so the bot's own is in a file there.
-            script = (f"ulimit -v {MEMORY * 1024}\nset -- " + " ".join(map(shlex.quote, [BOT, *shlex.split(run)]))
+            argv = [BOT, *shlex.split(run), *self.run_args]
+            script = (f"ulimit -v {MEMORY * 1024}\nset -- " + " ".join(map(shlex.quote, argv))
                       + f"\n{COMMAND}\n")
             self.docker.put(container, archive_of({"bot.sh": script.encode()}), START)
             self.docker.run(container, "sh", "-c", 'mkdir "$1" && chown "$2:$2" "$1" && chmod 700 "$1"', "sh",
@@ -97,7 +101,8 @@ class Entrant:
         except BaseException:
             self.close()
             raise
-        self.command = (f"docker exec -i --user {USER}:{USER} --workdir {WORK} --env PYTHONUNBUFFERED=1 {container} "
+        env = "".join(f"--env {item} " for item in self.run_env)
+        self.command = (f"docker exec -i --user {USER}:{USER} --workdir {WORK} --env PYTHONUNBUFFERED=1 {env}{container} "
                         f"sh {START}/bot.sh")
         self.about = {"season": self.season, **{key: self.bot[key] for key in ("kind", "source", "sha256")},
                       "image": image["id"]}

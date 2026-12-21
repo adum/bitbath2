@@ -305,8 +305,14 @@ def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, pla
     the command's opponents. For a local human opponent, human_clock gives
     the rules for the agent's bank. The person plays without a deadline."""
     track, limits, other = setup.track, setup.limits, other or setup.opponents[against]
-    if rated and (setup.turn_clock or setup.opponent_seconds is not None or human_clock):
-        raise BenchmarkError("custom clocks are for trials only")
+    if rated:
+        from . import minute
+        if rated.get("season") == minute.GROUP:
+            if (not setup.agent or track["name"] != "islets" or not setup.turn_clock or human_clock or rounds
+                    or limits != minute.LIMITS or setup.opponent_seconds != minute.LIMITS["seconds"]):
+                raise BenchmarkError("1 Minute requires a full Islets game with both clocks set to 60 seconds")
+        elif setup.turn_clock or setup.opponent_seconds is not None or human_clock:
+            raise BenchmarkError("custom clocks are for trials only")
     opponent_command, entrant = (other, None) if isinstance(other, str) else (other.command, other.about)
     if setup.agent:
         from . import agent
@@ -422,6 +428,10 @@ def finish(setup, game, void_as=None):
             void=void_as or void(summary, result, side, record["opponent"]),
             totals=summary.get("totals"),
             runner=result["stats"][side - 1])
+    if (record.get("rated") or {}).get("league") == "minute" and not record.get("void"):
+        from . import minute
+        if not minute.clocks(header):
+            record["void"] = "the referee did not give both players 60 seconds"
     if summary.get("through"):
         record["through"] = summary["through"]
     usage = (summary.get("totals") or {}).get("usage")
