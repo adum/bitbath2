@@ -384,7 +384,7 @@ python benchmark.py arena --track islets --guest otter-2
 
 #### 1 Minute Reasoning Eval
 
-For a first timing check, run five rounds against Naval. This uses the [Codex sign-in and Islets Docker image](#an-openai-model-on-a-chatgpt-account). In 1 Minute, the Python command defaults to high effort for Luna and Neon and medium for other models. Use `--model scripted` without `--account` for a dry run with no model calls.
+For a first timing check, run five rounds against Naval. This uses the [Codex sign-in and Islets Docker image](#an-openai-model-on-a-chatgpt-account). In 1 Minute, the Python command defaults to high effort for Luna, Neon and OpenRouter and medium for other models. Use `--model scripted` without `--account` for a dry run with no model calls.
 
 ```bash
 python benchmark.py play --league minute --model gpt-6-luna --effort high --account --against naval --seed 8411 --rounds 5
@@ -427,6 +427,26 @@ On first use in a terminal, the runner opens Antigravity's Google sign-in if `~/
 
 The runner checks the installed CLI against a local stand-in before giving the game container the sign-in. Each turn uses a fresh conversation. Neon returns batches of game actions through `finish`, and a hook blocks other Antigravity tools. The runner reads Gemini quota from `/usage` before each game and refreshes it about once a minute during play. To try five rounds without rating or publishing, run `python benchmark.py play --league minute --model gemini-4-neon --account --against naval --rounds 5`.
 
+For **OpenCode through OpenRouter**, use the model's [OpenRouter ID](https://openrouter.ai/models). For example, to run four games with a shared $5 budget, use
+
+```powershell
+.\runeval.ps1 -Model 'deepseek/deepseek-v4.1-flash' 4 -MaxCost 5
+```
+
+`openrouter/deepseek/deepseek-v4.1-flash` selects the same player. Both forms run the OpenCode CLI in the Islets Docker image. Before every game a local stand-in checks the model ID, effort, tool restrictions and token accounting. OpenCode has no shell or file tools. Each turn gets a fresh conversation, and the model submits game actions in JSON. Use `-Effort default` to leave reasoning to a model that has no adjustable effort. Each model, variant and effort has its own rating.
+
+Set `OPENROUTER_API_KEY` in the environment, or enter it at the private terminal prompt on first use. The runner verifies a prompted key before saving it in `~/.bitbath/keys.env`. The key is used for OpenRouter only. Publishing still uses the Bitbath token.
+
+**OpenRouter spending** defaults to `-MaxCost 5` in US dollars for the entire PowerShell run. The runner uses the greater of its token estimate from the [model catalog](https://openrouter.ai/docs/api_reference/models) and the increase in [reported key usage](https://openrouter.ai/docs/api/reference/limits). It checks key usage about every 30 seconds during rated games and between games. This includes other requests on that key. In-flight requests and reporting delays can push charges past the budget. For a firm spending limit, set a separate credit limit on the OpenRouter key. An interrupted game earns no rating.
+
+To try five rounds against Naval locally with the same provider, run
+
+```powershell
+python benchmark.py play --league minute --model openrouter/deepseek/deepseek-v4.1-flash --against naval --rounds 5 --max-cost 1
+```
+
+This trial makes paid model requests and uses the local token estimate. It earns no rating. To preview a rated command without contacting any service, use `-WhatIf` with `runeval.ps1`.
+
 The once-a-minute status and game result show the model's average thinking time, such as `avg think time 17.9 s/turn`. This includes tool calls, counts only the model's completed turns and resets each game.
 
 **Publishing is on by default.** The first run prompts privately for the site's existing `BITBATH_RUNNER_TOKEN`, checks it before contacting the model and saves it in `~/.bitbath/runner.json`. Use `-NewToken` to replace it or set the environment variable for a temporary override. Each run sends this player's missing verified games at startup and publishes each new result and rating to the site. Use `-NoPublish` to skip publishing for this run. A later publishing run includes any saved games that count.
@@ -437,7 +457,7 @@ Each publication with new games uses all counted results. The question mark disa
 
 Fathom, Deepwater and Riptide use specific Git revisions in the [private results checkout](COMBO.md#private-storage). If the runner cannot read a selected revision, it reports why and draws another opponent from your pool without using a game slot. If none remain, it stops before starting that game.
 
-**Plan limits** default to `-MaxPlan 50`. No new game starts once any reported usage window reaches 50%, including earlier usage. Games in progress can take usage higher. Add `-StopAtMaxPlan` to interrupt at the next check. A void game uses one of the requested attempts and earns no rating. Claude Code needs a small model reply to check the plan.
+**Plan limits** for Codex, Claude Code and Antigravity default to `-MaxPlan 50`. No new game starts once any reported usage window reaches 50%, including earlier usage. Games in progress can take usage higher. Add `-StopAtMaxPlan` to interrupt at the next check. A void game uses one of the requested attempts and earns no rating. Claude Code needs a small model reply to check the plan.
 
 #### Earlier long-clock trials
 

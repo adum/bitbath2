@@ -78,16 +78,6 @@ def limits(directory):
     print(json.dumps({"limits": usage}))
 
 
-def schema(tools):
-    """Use the player's tool descriptions and parameter schemas unchanged."""
-    choices = [{"type": "object", "description": tool["description"],
-                "properties": {"name": {"type": "string", "enum": [tool["name"]]},
-                               "arguments": tool["parameters"]}, "required": ["name", "arguments"]}
-               for tool in tools]
-    return {"type": "object", "required": ["calls"],
-            "properties": {"calls": {"type": "array", "items": {"anyOf": choices}}, "text": {"type": "string"}}}
-
-
 def reply(result, names):
     """The closing usage is cumulative. Output already includes thinking."""
     if result.get("status") != "SUCCESS":
@@ -104,14 +94,7 @@ def reply(result, names):
             or total["output_tokens"] < total["reasoning_output_tokens"]):
         raise ValueError("Invalid Antigravity token usage")
     output = result.get("structured_output") or {}
-    batch = output.get("calls")
-    if not isinstance(batch, list):
-        raise ValueError("Antigravity returned no structured game calls")
-    calls = []
-    for index, call in enumerate(batch):
-        if call["name"] not in names:
-            raise ValueError("Antigravity requested a tool outside the game")
-        calls.append(dict(id=str(index), name=call["name"], arguments=json.dumps(call["arguments"])))
+    calls = seat.batch_calls(output, names, "Antigravity")
     return {"is": "reply" if calls else "ended", "calls": calls, "text": output.get("text", ""),
             "total": total, "finished": True, "code": 0}
 
@@ -130,7 +113,7 @@ class Seat:
         agents.mkdir(parents=True, exist_ok=True)
         (agents / "bitbath.md").write_text(AGENT.format(briefing=briefing), encoding="utf-8")
         self.form = self.directory / "calls.json"
-        self.form.write_text(json.dumps(schema(tools)))
+        self.form.write_text(json.dumps(seat.batch_schema(tools)))
         if not self.port:
             self.limits = json.loads((self.directory / "limits.json").read_text())
             threading.Thread(target=self.refresh, daemon=True).start()

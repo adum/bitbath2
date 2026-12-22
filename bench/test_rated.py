@@ -2098,6 +2098,36 @@ class ThroughTheRunner(unittest.TestCase):
                 play.play(arguments(*run, "--max-games", "1", "--publish-each"))
             self.assertEqual(Room.asked, before)
 
+    def test_openrouter_publishes_one_game_then_stops_at_the_key_usage_limit(self):
+        from bench import opencode
+        from bench.test_opencode import CATALOG, MODEL, SLUG
+        script = self.tmp / "idler.py"
+        script.write_text(IDLER, encoding="utf-8", newline="\n")
+
+        def standin(settings):
+            return " ".join(play.quoted(p) for p in (sys.executable, script, settings, ROOT))
+
+        site = FakeSite()
+        args = ("--provider", "openrouter", "--model", SLUG, "--league", "minute", "--rated", "--max-cost", "5",
+                "--matchmake", "--against", "naval", "--max-games", "2", "--publish-each")
+        with mock.patch.object(opencode, "Room", Room.fresh()), mock.patch.object(play, "player_command", standin), \
+                mock.patch.dict(os.environ, OPENROUTER_API_KEY="private-key"), \
+                mock.patch.object(opencode, "fetch", side_effect=[CATALOG, {"usage": 5}, {"usage": 10}]), \
+                mock.patch.object(minute, "ratings", return_value={"naval": 1000}), \
+                mock.patch.object(minute, "eval_site", return_value=site), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(BenchmarkError, "reached the .*5"):
+                play.play(arguments(*args))
+        game, = rated.counted(minute.HAND_GROUP)
+        self.assertEqual((game["model"], game["provider"], game["effort"]), (MODEL, "opencode", "high"))
+        self.assertIn("opencode", game)
+        self.assertIn("cost", game)
+        player, = site.players.values()
+        self.assertEqual((player["id"], player["name"], player["games"]),
+                         (rated.player_name(MODEL, "high", "opencode"), "DeepSeek V4.1 Flash", 1))
+        for path in play.PLAYS.glob("*/*"):
+            if path.is_file():
+                self.assertNotIn(b"private-key", path.read_bytes())
+
     def test_neon_is_rated_and_published_as_a_hand_player_through_agy(self):
         script = self.tmp / "idler.py"
         script.write_text(IDLER, encoding="utf-8", newline="\n")

@@ -110,6 +110,9 @@ def display_name(player):
     model = player["model"].split("/")[-1].replace("gpt-", "GPT‑", 1)
     model = re.sub(r"(\d)-(\d)(?=-|$)", r"\1.\2", model)
     title = " ".join(part[:1].upper() + part[1:] for part in model.split("-"))
+    if player["provider"] == "opencode":
+        title = title.replace("Deepseek", "DeepSeek").replace("Glm ", "GLM ")
+        return title if player["effort"] == "high" else f"{title} · {player['effort']}"
     return " · ".join(filter(None, (title, player["effort"], PROGRAMS.get(player["provider"]))))
 
 

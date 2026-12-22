@@ -1,6 +1,5 @@
-"""A model that plays by hand through a program of its provider's, on an
-account's sign-in in place of an API key. Codex, Claude Code and Antigravity
-share this interface.
+"""A model that plays by hand through a CLI. Codex, Claude Code and
+Antigravity use an account's sign-in. OpenCode uses an OpenRouter API key.
 
 An account's sign-in works through the provider's own program and nothing
 else, so the model is reached by running that program: the version the
@@ -29,8 +28,8 @@ What stays different from a model behind the API (`models.OpenAI`):
   the API is sent again, unless the program does that by itself. A turn that
   has had no reply yet begins again instead, in a new session. One that has
   had a reply ends there, and the orders it has given stand.
-- Nothing is paid by the token. What a game uses comes off the plan's
-  limits, which the game's record keeps as the program reported them.
+- For account programs the game records plan limits. For OpenCode the
+  runner tracks token costs and the key's reported spend.
 """
 
 import json
@@ -44,7 +43,8 @@ from .models import Call, ModelError, Reply, Usage
 from .turn_clock import TurnExpired
 
 # The programs there are: what a game's settings call each, and its name.
-PROGRAMS = {"codex": "Codex", "claude-code": "Claude Code", "agy": "Antigravity"}
+ACCOUNTS = {"codex": "Codex", "claude-code": "Claude Code", "agy": "Antigravity"}
+PROGRAMS = {**ACCOUNTS, "opencode": "OpenCode via OpenRouter"}
 # Where the seat is in the container.
 SEAT = "/home/bench/hand"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")

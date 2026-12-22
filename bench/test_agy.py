@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from bench import agy, agy_seat, hand, models, play, signin
+from bench import agy, agy_seat, hand, models, play, seat, signin
 from bench.harnesses import AGY_ACCOUNT_HOSTS, AGY_TOKEN, RESTORE_SIGNIN
 from bench.sandbox import BenchmarkError, archive_of
 from bench.test_play import arguments
@@ -92,7 +92,7 @@ class Neon(unittest.TestCase):
     def test_game_calls_and_token_totals(self):
         tools = hand.tools(2000)
         names = {t["name"] for t in tools}
-        choices = agy_seat.schema(tools)["properties"]["calls"]["items"]["anyOf"]
+        choices = seat.batch_schema(tools)["properties"]["calls"]["items"]["anyOf"]
         self.assertEqual({c["properties"]["name"]["enum"][0] for c in choices}, names)
         model = agy.Antigravity("gemini-4-neon", [])
         model.running = True

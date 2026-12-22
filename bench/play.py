@@ -27,6 +27,7 @@ A game's record is a directory in plays/:
 import dataclasses
 import datetime as dt
 import json
+import math
 import os
 import re
 import shlex
@@ -45,7 +46,7 @@ from .models import PRICES, ModelError, OpenAI, cost
 from .player import FLOOR, LIMITS
 from .run import bot_name, now, write_json
 from .sandbox import ROOT, BenchmarkError
-from .through import PROGRAMS
+from .through import ACCOUNTS, PROGRAMS
 
 PLAYS = play_store.PLAYS
 # Where play builds its own copy of a reference bot that has to be built: the
@@ -212,6 +213,7 @@ class Setup:
     quick_finish: bool = False
     turn_clock: bool = False
     opponent_seconds: int = None
+    router: object = dataclasses.field(default=None, repr=False)
 
 
 @dataclasses.dataclass
@@ -238,6 +240,14 @@ class Game:
 def provider_of(args):
     """How a command's model is reached: the name of its API's provider, or
     of the program that it is played through on an account."""
+    if args.provider == "openrouter" or args.model.startswith("openrouter/"):
+        from .opencode import validate
+        if args.account or args.auth_file:
+            raise BenchmarkError("OpenRouter uses OPENROUTER_API_KEY. Omit --account and --auth-file.")
+        if getattr(args, "agent", None):
+            raise BenchmarkError("Use benchmark.py play for OpenCode reasoning evals.")
+        validate(args.model, args.effort)
+        return "opencode"
     if args.model == "scripted":
         return "scripted"
     if args.model == "gemini-4-neon":
@@ -281,8 +291,8 @@ def ready(args, opponents, limits=None):
         raise BenchmarkError("a turn's limits, and --rounds, are all at least 1")
     if limits["tokens"] < FLOOR:
         raise BenchmarkError(f"a turn needs at least {FLOOR} tokens: with fewer, the player would never be asked")
-    prices = None if provider == "scripted" or provider in PROGRAMS else prices_for(args)
-    if args.max_cost is not None and not prices:
+    prices = None if provider == "scripted" or provider in ACCOUNTS else prices_for(args)
+    if args.max_cost is not None and not prices and provider != "opencode":
         raise BenchmarkError(f"--max-cost needs prices, and there are none on file for {args.model}: give "
                              "--prices too")
     binary = runner()
@@ -290,7 +300,15 @@ def ready(args, opponents, limits=None):
     others = {name: minute.CodeBot(name) if timed and name in minute.BUILDS else across(track, name)
               for name in opponents}
     effort = None if provider == "scripted" else args.effort
-    key = None
+    key = router = None
+    if provider == "opencode":
+        from .opencode import Router
+        router = Router(args.model, effort, prices)
+        prices = router.prices
+        print(f"OpenCode via OpenRouter. Estimated rates per million tokens are ${prices['input']:g} input "
+              f"and ${prices['output']:g} output."
+              + (f" Run budget ${args.max_cost:g}, including other spending on this key during the run."
+                 if args.max_cost else ""), flush=True)
     if provider == "openai":
         key = provider_key("OPENAI_API_KEY")
         if not key:
@@ -303,7 +321,7 @@ def ready(args, opponents, limits=None):
             print(f"{args.model} answers: the check used {used.input:,} tokens in and {used.output:,} out.")
     return Setup(track, args.model, provider, effort, limits, prices, binary, others, key, getattr(args, "agent", None),
                  getattr(args, "quick_finish", False), getattr(args, "turn_clock", False),
-                 getattr(args, "opponent_seconds", None))
+                 getattr(args, "opponent_seconds", None), router)
 
 
 def begin(setup, against, seed, side, rounds=None, max_cost=None, name=None, play_id=None, rated=None, room=None,
@@ -459,6 +477,10 @@ def finish(setup, game, void_as=None):
 def play(args):
     if args.list:
         return listing()
+    if args.provider == "openrouter" and args.model and not args.model.startswith("openrouter/"):
+        args.model = "openrouter/" + args.model
+    if args.max_cost is not None and (not math.isfinite(args.max_cost) or args.max_cost <= 0):
+        raise BenchmarkError("--max-cost must be a finite positive amount")
     if not getattr(args, "agent", None):
         if (args.matchmake or args.publish_each) and not (args.rated and args.league == minute.LEAGUE):
             raise BenchmarkError("--matchmake and --publish-each need --rated --league minute")
@@ -469,7 +491,8 @@ def play(args):
         if args.new_token and not args.publish_each:
             raise BenchmarkError("--new-token needs --publish-each")
     if args.effort is None and not getattr(args, "agent", None):
-        high = args.league == minute.LEAGUE and args.model in ("gpt-6-luna", "gemini-4-neon")
+        high = args.league == minute.LEAGUE and (args.model in ("gpt-6-luna", "gemini-4-neon")
+                                                 or (args.model or "").startswith("openrouter/"))
         args.effort = "high" if high else "medium"
     if args.league == minute.LEAGUE and not getattr(args, "agent", None):
         args.turn_clock = True
@@ -518,6 +541,8 @@ def play(args):
 
 def setting_up(setup):
     """What is said before the first room of a command is opened."""
+    if setup.provider == "opencode":
+        return "Checking OpenCode in an isolated container before using the OpenRouter key."
     return f"Setting up {PROGRAMS[setup.provider]} in a container of its own, with the account's sign-in."
 
 
@@ -534,11 +559,16 @@ def room_for(args, setup):
     if setup.provider == "agy":
         from .agy import Room
         return Room(args.track, args.model, setup.effort, args.auth_file).open()
+    if setup.provider == "opencode":
+        from .opencode import Room
+        return Room(args.track, args.model, setup.effort, setup.router).open()
     return None
 
 
 def through(room, model, agent=False):
     """What a room found of the program in it, in a line."""
+    if room.name == "OpenCode":
+        return f"OpenCode {room.about['version']} plays {model} via OpenRouter with game actions only."
     detail = ("Agent programs run in a separate offline container." if agent else
               "Tried on a stand-in for the model, it offers the game's tools and none to run code with.")
     return (f"{room.name} {room.about['version']} plays {model} on the sign-in in {room.about['sign_in']}, not on an "
@@ -861,7 +891,8 @@ def describe(record):
                          f"{runner['max_think_ms'] / 1000:.1f} s. The clock ended {some(ended.get('time', 0), 'turn')}.")
     if program:
         through = record.get("through") or {}
-        lines.append(f"  Played through {program} {record[record['provider']]['version']} on the account's sign-in"
+        access = "on the account's sign-in" if record["provider"] in ACCOUNTS else "on an API key"
+        lines.append(f"  Played through {program} {record[record['provider']]['version']} {access}"
                      + plan_use(through.get("limits")) + ".")
         own = through.get("own_tools") or {}
         if own:
@@ -930,7 +961,7 @@ def listing():
         else:
             outcome = "draw" if result["drawn"] else ("won" if result["won"] else "lost") + " by " + result["reason"]
         usage = totals.get("usage") or {}
-        on = "account" if r.get("provider") in PROGRAMS else "-" if r.get("provider") == "scripted" else "key"
+        on = "account" if r.get("provider") in ACCOUNTS else "-" if r.get("provider") == "scripted" else "key"
         rows.append((r["id"], r["model"], r.get("effort") or "-", on, r["opponent"], r["seed"], r["side"], outcome,
                      result["round"] if result else "-", totals.get("replies", "-"), totals.get("refused", "-"),
                      f"{usage.get('output', 0):,}", f"${r['cost']['dollars']:.2f}" if r.get("cost") else "-"))
@@ -960,8 +991,10 @@ def add_arguments(p):
                    help="a reference bot, entry or guest for a trial. In 1 Minute you can also play a league Code "
                         "bot. With --rated --league minute, select one or more opponents separated by commas")
     p.add_argument("--track", default="islets", choices=TRACKS, help="the game they play (default: islets)")
-    p.add_argument("--provider", default="openai", choices=("openai",), help="whose API the model is behind (default: openai)")
-    p.add_argument("--effort", help="reasoning effort (default: high for Luna and Neon in 1 Minute, medium otherwise)")
+    p.add_argument("--provider", default="openai", choices=("openai", "openrouter"),
+                   help="OpenRouter runs vendor/model through OpenCode. A model ID starting with openrouter/ "
+                        "selects it automatically.")
+    p.add_argument("--effort", help="reasoning effort (high for Luna, Neon and OpenRouter in 1 Minute, medium otherwise)")
     p.add_argument("--seed", type=int, default=1, help="the map's seed (default: 1)")
     p.add_argument("--side", type=int, default=1, choices=(1, 2), help="which player the model is; 1 moves first (default: 1)")
     p.add_argument("--rounds", type=int, metavar="N",

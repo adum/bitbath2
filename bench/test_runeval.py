@@ -39,6 +39,10 @@ class RunEval(unittest.TestCase):
 
                 run("-Model 'opus-5.6' 4 -WhatIf")
                 run("-Model 'neon' 4 -WhatIf")
+                run("-Model 'openrouter/deepseek/deepseek-v4.1-flash' 2 -WhatIf")
+                run("-Model 'vendor/model' 2 -MaxPlan 10", fail=True)
+                run("-Model 'vendor/model' 1 -MaxCost 0", fail=True)
+                run("-Model 'neon' 1 -MaxCost 2", fail=True)
                 run("-Model 'gemini-4-neon-high' 1 -Effort medium", fail=True)
                 run("-Model 'opus-5.6','sonnet-5.5' 4", fail=True)
                 run("-Model 'opus-5.6' 0", fail=True)
@@ -47,10 +51,17 @@ class RunEval(unittest.TestCase):
                 run("-Model 'luna' 1 -NoPublish -Against naval,brigantine -Effort xhigh -MaxPlan 30 -StopAtMaxPlan")
                 run("-Model 'neon' 4")
                 run("-Model 'gemini-4-neon-xhigh' 1 -NoPublish")
+                run("-Model 'deepseek/deepseek-v4.1-flash' 4")
+                run("-Model 'openrouter/openai/gpt-oss-120b:free' 2 -Effort low -MaxCost 1.25 -NoPublish")
                 run("-Model 'fake-error' 1", fail=True)
                 calls = [json.loads(line) for line in log.read_text().splitlines()]
-                self.assertEqual([call[0] for call in calls], ["play"] * 5)
-                opus, luna, neon, xhigh, _ = (arguments(*call[1:]) for call in calls)
+                self.assertEqual([call[0] for call in calls], ["play"] * 7)
+                opus, luna, neon, xhigh, router, free, _ = (arguments(*call[1:]) for call in calls)
+                self.assertEqual(vars(router), {**vars(opus), "model": "openrouter/deepseek/deepseek-v4.1-flash",
+                                                "provider": "openrouter", "account": False, "max_plan": None, "max_cost": 5})
+                self.assertEqual(play.provider_of(router), "opencode")
+                self.assertEqual((free.model, free.effort, free.max_cost, free.publish_each, free.max_games),
+                                 ("openrouter/openai/gpt-oss-120b:free", "low", 1.25, False, 2))
                 self.assertEqual(vars(neon), {**vars(opus), "model": "gemini-4-neon"})
                 self.assertEqual(play.provider_of(neon), "agy")
                 self.assertEqual((xhigh.model, xhigh.effort, xhigh.publish_each), ("gemini-4-neon", "xhigh", False))

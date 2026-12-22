@@ -399,6 +399,33 @@ def mcp(directory):
     return 0
 
 
+def batch_schema(tools, *, strict=False):
+    """One ordered batch of the player's tools for a structured response."""
+    choices = [{"type": "object", "description": tool["description"],
+                "properties": {"name": {"type": "string", "enum": [tool["name"]]},
+                               "arguments": tool["parameters"]}, "required": ["name", "arguments"]}
+               for tool in tools]
+    form = {"type": "object", "required": ["calls"],
+            "properties": {"calls": {"type": "array", "items": {"anyOf": choices}}, "text": {"type": "string"}}}
+    if strict:
+        form["required"].append("text")
+        for obj in [form, *choices]:
+            obj["additionalProperties"] = False
+    return form
+
+
+def batch_calls(output, names, program):
+    batch = output.get("calls") if isinstance(output, dict) else None
+    if not isinstance(batch, list):
+        raise ValueError(f"{program} returned no structured game calls")
+    calls = []
+    for index, call in enumerate(batch):
+        if not isinstance(call, dict) or call.get("name") not in names:
+            raise ValueError(f"{program} requested a tool outside the game")
+        calls.append(dict(id=str(index), name=call["name"], arguments=json.dumps(call.get("arguments"))))
+    return calls
+
+
 # The check's turn in miniature: a briefing, a prompt, one tool, and what the
 # stand-in answers with: two calls in one response, then a last word.
 BRIEFING = "You are being tested. Call the tool you are given."

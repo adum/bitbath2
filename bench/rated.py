@@ -71,7 +71,7 @@ from .models import cost
 from .player import LIMITS
 from .run import bot_name
 from .sandbox import ROOT, BenchmarkError, archive_of
-from .through import PROGRAMS
+from .through import ACCOUNTS, PROGRAMS
 
 # The bots that a track's players meet, in order, a stage at a time: the reference bots, then the season's best LLM
 # entry and its best guest, each rated above them all. The two are named here, and stay when a better bot joins the
@@ -99,7 +99,10 @@ GRID = [START + (i - RADIUS) * STEP for i in range(2 * RADIUS + 1)]
 def player_name(model, effort, provider=None):
     """A player's name, as its games and the site have it: the model's, its
     effort, account program and -hand, within the 32 characters a name may have."""
-    program = {"codex": "codex", "claude-code": "cc", "agy": "agy"}.get(provider)
+    program = {"codex": "codex", "claude-code": "cc", "agy": "agy", "opencode": "oc"}.get(provider)
+    if provider == "opencode":
+        # Vendor IDs and variants can differ beyond the 32-character name limit.
+        program = hashlib.sha256(model.encode()).hexdigest()[:6] + "-" + program
     parts = (bot_name(effort) if effort else "", program, "hand")
     tail = "-".join(part for part in parts if part)
     return bot_name(model)[:31 - len(tail)].rstrip("-") + "-" + tail
@@ -133,7 +136,8 @@ def whose(season, player):
 def said(model, effort, provider):
     """A model as a player, in words."""
     return (model + (f" at {effort} effort" if effort else "")
-            + (f" through {PROGRAMS[provider]} on an account" if provider in PROGRAMS else ""))
+            + (f" through {PROGRAMS[provider]}" if provider in PROGRAMS else "")
+            + (" on an account" if provider in ACCOUNTS else ""))
 
 
 def leaderboard(root, track, *, agents=False):
@@ -628,8 +632,9 @@ def together(setup, specs, begin, at_once, most=None, before=0.0, say=print, pla
 
     def so_far():
         with lock:
-            return (before + sum(r["cost"]["dollars"] for r in done.values() if r.get("cost"))
-                    + sum(spent(setup, game.directory) for game in going.values()))
+            estimate = (before + sum(r["cost"]["dollars"] for r in done.values() if r.get("cost"))
+                        + sum(spent(setup, game.directory) for game in going.values()))
+        return setup.router.cost(estimate) if setup.router else estimate
 
     def used():
         """Of the plan, by the games that are going: theirs is the latest word."""
@@ -680,8 +685,8 @@ def together(setup, specs, begin, at_once, most=None, before=0.0, say=print, pla
             if time.monotonic() - told >= games.BEAT:
                 told = time.monotonic()
                 status()
-    except KeyboardInterrupt:
-        why.append("the run was interrupted")
+    except (KeyboardInterrupt, BenchmarkError) as error:
+        why.append(str(error) or "the run was interrupted")
         stop.set()
         for thread in threads:
             thread.join()
@@ -714,14 +719,14 @@ def play_rated(args):
     if track not in STAGES:
         raise BenchmarkError(f"rated games are played on these tracks so far: {', '.join(STAGES)}")
     by_rule = args.model == "scripted"
-    games.provider_of(args)     # what is wrong with the model comes before what the run lacks
+    provider = games.provider_of(args)
     if args.account:
         # Nothing is paid by the token there, so what bounds the run is how much of the plan is used.
         if args.max_plan is None:
             raise BenchmarkError("play --rated --account needs --max-plan: how much of the plan may be used, in "
                                  "percent, before the run begins no more games")
     elif not by_rule:
-        if not games.prices_for(args):
+        if provider != "opencode" and not games.prices_for(args):
             raise BenchmarkError(f"rated games need prices, and there are none on file for {args.model}: give --prices")
         if args.max_cost is None:
             raise BenchmarkError("play --rated needs --max-cost: the most the whole run may cost, in dollars")
@@ -767,10 +772,11 @@ def stages(args, setup, against, player, seeds, minute_ratings=None, publisher=N
     seat = player_name(setup.model, setup.effort, setup.provider) if timed and not agents else player
     matchmake = getattr(args, "matchmake", False)
     track, limits, season = setup.track["name"], setup.limits, against + ("-agent" if agents else "-hand")
-    on_account = setup.provider in PROGRAMS
+    on_account = setup.provider in ACCOUNTS
     print(f"{player}: {args.model}" + (f" at {setup.effort} effort" if setup.effort else "") +
           (", offline agent" if agents else ", by hand")
-          + (f" through {PROGRAMS[setup.provider]} on the account" if on_account else "") + f", in {season}. A turn: "
+          + (f" through {PROGRAMS[setup.provider]}" if setup.provider in PROGRAMS else "")
+          + (" on the account" if on_account else "") + f", in {season}. A turn: "
           f"{limits['replies']} replies, {limits['tokens']:,} tokens, {limits['seconds']} seconds.")
     if not timed and not as_rated(ROOT, against):
         print(f"This machine hasn't the arena's record of {against}, so the bots can't be checked against the ones "
@@ -817,8 +823,9 @@ def stages(args, setup, against, player, seeds, minute_ratings=None, publisher=N
             if agents or publisher:
                 # Review and publication each finish before the next game starts.
                 specs = specs[:1]
-            if most is not None and before >= most:
-                raise BenchmarkError(f"the run reached the ${most:g} it was allowed to cost, after ${before:.2f}, with "
+            used = setup.router.cost(before, refresh=bool(over)) if setup.router else before
+            if most is not None and used >= most:
+                raise BenchmarkError(f"the run reached the ${most:g} it was allowed to cost, after ${used:.2f}, with "
                                      f"{games.some(len(due), 'game')} of stage {number} still to play: run this "
                                      "again to play them")
             if not enough:
@@ -920,7 +927,8 @@ def stages(args, setup, against, player, seeds, minute_ratings=None, publisher=N
             if stopped and not done and expired():
                 break
             if stopped and not on_account:
-                raise BenchmarkError(f"{stopped}, after ${before:.2f}. The games that were going don't count: run "
+                spent_now = setup.router.cost(before) if setup.router else before
+                raise BenchmarkError(f"{stopped}, after ${spent_now:.2f}. The games that were going don't count: run "
                                      "this again with a higher --max-cost to play them")
             if stopped and any(record["void"] == stopped for record in done.values()):
                 raise BenchmarkError(f"{stopped}. The games that were going don't count: run this again with a "
@@ -929,7 +937,9 @@ def stages(args, setup, against, player, seeds, minute_ratings=None, publisher=N
     finally:
         # Whatever ended the run, the table has the games that were played to their ends.
         table = standings(ROOT, track, agents=agents, timed=True) if timed else refresh(ROOT, track, agents=agents)
-    if setup.prices:
+    if setup.router:
+        print(f"Estimated cost of completed replies in this run: ${before:.2f}.")
+    elif setup.prices:
         print(f"This run cost ${before:.2f}.")
     elif tries and games.plan_use(heard):
         print("Over this run," + games.plan_use(heard)[1:] + ".")
