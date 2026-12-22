@@ -49,7 +49,9 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .filters button:hover { color: var(--action); }
 .bot-mark { flex: 0 0 21px; height: 21px; display: grid; place-items: center; border-radius: 4px; background: #edf1f3; color: var(--muted); }
 .bot-mark svg { width: 15px; height: 15px; }
-.mark-gpt { background: #e2f4eb; color: var(--green); }
+.mark-gpt { position: relative; background: #e2f4eb; }
+/* The official Blossom includes clear space. Center its 18px mark in a 28px badge. */
+.mark-gpt img { position: absolute; width: calc(100% + 8px); pointer-events: none; }
 .mark-gemini { background: #f1eafa; color: var(--violet); }
 .mark-claude { background: #faede2; color: var(--amber); }
 #humans { padding-block: 16px 32px; }

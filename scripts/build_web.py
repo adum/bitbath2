@@ -53,7 +53,7 @@ def main():
                      "account.js", "account.css", "player.html", "player.css", "player.js", "rating-history.js", "settings.html", "settings.js",
                      "admin.html", "admin.css", "admin.js",
                      "mybots.html", "mybots.css", "mybots.js", "bitbath_upload.py", "agents.md",
-                     "bot.html", "bot.css", "bot.js", "bot-names.js",
+                     "bot.html", "bot.css", "bot.js", "bot-names.js", "openai-blossom.svg",
                      "challenges.html", "challenges.css", "challenges.js", "games.html", "games.js",
                      "recording.js", "scoreboard.js", "scoreboard-position.js"):
             shutil.copyfile(os.path.join(ROOT, "web", name), os.path.join(destination, name))

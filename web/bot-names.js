@@ -43,8 +43,11 @@ var BitbathBots = (() => {
     const mark = document.createElement("span");
     mark.className = "bot-mark mark-" + vendor;
     mark.setAttribute("aria-hidden", "true");
+    if (vendor === "gpt") {
+      mark.innerHTML = '<img src="openai-blossom.svg" alt="">';
+      return mark;
+    }
     const paths = {
-      gpt: '<g fill="none" stroke="currentColor" stroke-width="1.7"><path d="m12 2 7 4v8l-7 4-7-4V6Z"/><path d="m8.5 8 7-4 6 3.5v7L17 17m-4 5-7-4v-8l7-4 4 2.5v5l-5 3-4-2.5V9"/></g>',
       gemini: '<path fill="currentColor" d="M12 1.5C13 8 16 11 22.5 12c-6.5 1-9.5 4-10.5 10.5C11 16 8 13 1.5 12 8 11 11 8 12 1.5Z"/>',
       claude: '<g stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m12 2 .3 20M2 12l20-.6M5 5l14 14M19.4 5 5 19M8.5 3l7 18M3 8.5l18 7M15.6 3 8.5 21m12-13-17 8"/></g>',
     };
