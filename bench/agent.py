@@ -16,7 +16,7 @@ from pathlib import Path
 from . import play_store
 from .hand import Hand, tool
 from .process import run_process
-from .run import write_json
+from .run import put, write_json
 from .sandbox import ROOT
 
 LIMITS = {"replies": 30, "tokens": 96000, "seconds": 1800, "notes": 8000}
@@ -92,7 +92,7 @@ def save(plays, directory, name):
     workspace = (directory / "workspace.json").read_bytes()
     temp = saved.with_suffix(".tmp")
     temp.write_bytes(workspace)
-    temp.replace(saved)
+    put(temp, saved)
     return hashlib.sha256(workspace).hexdigest()
 
 

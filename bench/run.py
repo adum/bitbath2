@@ -104,10 +104,25 @@ def now():
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
 
+def put(temporary, path):
+    """Moves a finished file to its place, over the one that is there.
+    Windows won't replace a file that another program has open, such as one
+    that reads it or scans it for viruses. It is open for an instant, so this
+    is tried again, for up to 10 seconds."""
+    for left in range(200, -1, -1):
+        try:
+            temporary.replace(path)
+            break
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(0.05)
+
+
 def write_json(path, value):
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8", newline="\n")
-    temporary.replace(path)
+    put(temporary, path)
 
 
 def duration(seconds):

@@ -46,6 +46,22 @@ class Workspace(unittest.TestCase):
         hand.begin_turn(referee.read())
         return hand, referee
 
+    def test_files_are_saved_though_another_program_has_the_workspace_open(self):
+        # Windows doesn't replace a file that is open, if only for an instant and to a virus scanner.
+        hand, _ = self.hand()
+        promoted = self.saved / "workspace.json"
+        for held, act in ((self.game / "workspace.json",
+                           lambda: self.assertEqual(hand.tool("write_file", {"name": "plan.md", "content": "raid"}), "Saved.")),
+                          (promoted, lambda: agent.save(self.root, self.game, "star"))):
+            held.touch()
+            reader = open(held, encoding="utf-8")
+            timer = threading.Timer(0.3, reader.close)
+            timer.start()
+            act()
+            timer.join()
+            self.assertEqual(json.loads(held.read_text(encoding="utf-8")), {"plan.md": "raid"})
+        self.assertEqual([path.name for path in self.root.rglob("*.tmp")], [])
+
     def test_turn_clock_keeps_orders_and_closes_the_turn_during_a_blocked_reply(self):
         ref = Referee(INIT, TURN_1.replace("1920000", "500")).answer("OK 9")
         ref.then(TURN_1.replace("TURN 1", "TURN 2")).then("GAMEOVER 1 army")

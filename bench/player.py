@@ -29,6 +29,7 @@ from pathlib import Path
 
 from .hand import Hand, bb
 from .models import ModelError, Usage, cost, make
+from .run import put
 from .turn_clock import TurnClock, TurnExpired
 
 # What a turn may use, unless the settings say otherwise: the model's
@@ -64,16 +65,8 @@ class Journal:
     def summary(self, value):
         temporary = self.directory / "summary.json.tmp"
         temporary.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8", newline="\n")
-        # The command that plays the game looks at the summary while the game goes on, and Windows won't replace a
-        # file that another program has open. It is open for an instant, so this is tried again, for up to 10 seconds.
-        for left in range(200, -1, -1):
-            try:
-                temporary.replace(self.directory / "summary.json")
-                break
-            except PermissionError:
-                if not left:
-                    raise
-                time.sleep(0.05)
+        # The command that plays the game has this open at times, as it looks at the summary while the game goes on.
+        put(temporary, self.directory / "summary.json")
 
     def log(self, text):
         with open(self.directory / "player.log", "a", encoding="utf-8", newline="\n") as f:
