@@ -325,7 +325,7 @@ test("older runner uploads keep the short Opus 5.6 profile name while updating i
   assert.deepEqual((await profile.json()).ratingHistory.map(p => p.elo), [1213, 1300]);
 });
 
-test("1 Minute reasoning ratings reopen above 100 and lock at 100", async () => {
+test("1 Minute reasoning ratings reopen above 75 and lock at 75", async () => {
   const env = { DB: localDatabase(), BITBATH_RUNNER_TOKEN: "runner-secret" };
   const save = async (rating, deviation, type = "reasoning-eval", league = "minute") => {
     const p = { type, id: "trial-" + type, name: "Trial", rating, provisional: true };
@@ -342,16 +342,16 @@ test("1 Minute reasoning ratings reopen above 100 and lock at 100", async () => 
   }
   // A stored estimate from before the cutoff changed has no separate lock bit.
   env.DB.prepare(`INSERT INTO league_players (league, bot, name, type, rating, deviation, rating_low, rating_high)
-    VALUES ('minute', 'trial-reasoning-eval', 'Trial', 'reasoning-eval', 800, 139, 500, 1100)`).run();
+    VALUES ('minute', 'trial-reasoning-eval', 'Trial', 'reasoning-eval', 800, 100, 500, 1100)`).run();
   await check(800, true);
   assert.equal(await save(810, null), 400);
-  assert.equal(await save(825, 101), 200);
+  assert.equal(await save(825, 76), 200);
   await check(825, true);
-  assert.equal(await save(840, 100), 200);
+  assert.equal(await save(840, 75), 200);
   await check(840, false);
-  assert.equal(await save(840, 100), 200); // Retry after the lock.
-  assert.equal(await save(840, 101), 400);
-  assert.equal(await save(841, 99), 400);
+  assert.equal(await save(840, 75), 200); // Retry after the lock.
+  assert.equal(await save(840, 76), 400);
+  assert.equal(await save(841, 74), 400);
   await check(840, false);
   const profile = await worker.fetch(new Request("https://test/api/arena/bots/trial-reasoning-eval?league=minute"), env);
   assert.deepEqual((await profile.json()).ratingHistory.map(p => [p.elo, p.low, p.high]),

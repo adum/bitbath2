@@ -588,17 +588,19 @@ class TheTable(unittest.TestCase):
         entered(self, mock.patch.object(play, "PLAYS", self.tmp / "plays"))
         self.root = site_files(self.tmp / "root")
 
-    def test_minute_reasoning_calibration_continues_until_100(self):
-        for i in range(12):
-            game = finished("gpt-6-luna-medium-hand", "naval", 0.5, seed=8411 + i, season=minute.HAND_GROUP,
+    def test_minute_reasoning_calibration_continues_until_75(self):
+        # Unlike learning agents, a reasoning evaluation can go below 80.
+        expected = {12: (100, True), 21: (76, True), 22: (75, False)}
+        for count in range(1, 23):
+            bot, elo = ("naval", 1000) if count <= 21 else ("brigantine", 1277)
+            game = finished("gpt-6-luna-medium-hand", bot, 0.5, seed=8410 + count, season=minute.HAND_GROUP,
                             limits=minute.HAND_LIMITS, turn_clock=True, opponent_turn_seconds=60,
                             runner={"turns": 10, "think_ms": 20000})
-            game["rated"].update(league="minute", opponent_rating=1000)
+            game["rated"].update(league="minute", opponent_rating=elo)
             kept(game)
-            if i in (5, 10, 11):
+            if count in expected:
                 row, = rated.standings(self.root, "islets", timed=True)["rows"]
-                self.assertEqual((row["deviation"], row["provisional"]),
-                                 {5: (140, True), 10: (104, True), 11: (100, False)}[i])
+                self.assertEqual((row["deviation"], row["provisional"]), expected[count])
 
     def a_season(self):
         medium, high = "gpt-6-luna-medium-hand", "gpt-6-luna-high-hand"
@@ -2074,7 +2076,7 @@ class ThroughTheRunner(unittest.TestCase):
                 self.assertNotIn(b"idler.py", gzip.decompress(base64.b64decode(game["replay"])))
             # A later invocation adds games. Catch up on a local game before
             # starting the next one, preserving a rating already fixed by the site.
-            site.players[player].update(rating=825, deviation=100, interval=[660, 990], provisional=False)
+            site.players[player].update(rating=825, deviation=75, interval=[700, 950], provisional=False)
             play.play(arguments(*run, "--max-games", "1"))
             publisher.assert_called_once()
             self.assertEqual(len(site.sent), 4)
