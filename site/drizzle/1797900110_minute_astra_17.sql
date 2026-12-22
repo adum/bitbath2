@@ -1,0 +1,22 @@
+-- Continue Astra's rated Islets games with 60 seconds per turn and no bank.
+-- Only verified public replays on seed 8411. No long-clock games or trials.
+-- Update Astra in game order against the published opponent ratings at play
+-- time. Fathom 1776, Deepwater 1786, Riptide 2129 and the fixed references.
+INSERT INTO arena_games (season, name, p1, p2, seed, winner, round, reason, replay, published_at, started_at)
+VALUES ('islets-minute', '20261222-004149-agent-astra-vs-brigantine-p2-s8411-minute', 'brigantine', 'agent-astra', 8411, 2, 20, 'elimination', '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', 1797900110000, 1797900110000)
+ON CONFLICT (season, name) DO NOTHING;
+--> statement-breakpoint
+-- Cache replay start times for the two direct publications after the schema change.
+UPDATE arena_games SET started_at=published_at
+WHERE season='islets-minute' AND started_at IS NULL AND name IN ('20261221-232725-agent-astra-vs-armada-p2-s8411-minute','20261221-234624-agent-astra-vs-riptide-p2-s8411-minute');
+--> statement-breakpoint
+UPDATE league_players
+SET rating=1984, seconds=4.765072423398328994e+01, deviation=120, rating_low=1795, rating_high=2190
+WHERE league='minute' AND bot='agent-astra' AND rating=1982
+  AND (SELECT COUNT(*) FROM bot_rating_changes WHERE league='minute' AND bot='agent-astra')=16;
+--> statement-breakpoint
+-- Date the trigger's last entry to the game, like the earlier points.
+UPDATE bot_rating_changes SET rated_at=1797900110000
+WHERE id=(SELECT MAX(id) FROM bot_rating_changes WHERE league='minute' AND bot='agent-astra')
+  AND (SELECT COUNT(*) FROM bot_rating_changes WHERE league='minute' AND bot='agent-astra')=17
+  AND rating=1984;
