@@ -313,7 +313,7 @@ export default {
         return user ? json({ key: await revealApiKey(env, user.id) }) : unauthorized();
       }
       if (path === "/api/bots") return json({ bots: [] });
-      if (path === "/api/hosted" && request.method === "GET") return await hostedBots(env);
+      if (path === "/api/hosted" && request.method === "GET") return await hostedBots(env, url.searchParams.get("league"));
       if (path === "/api/hosted/games" && request.method === "POST") {
         const user = await currentUser(env.DB, request);
         return user ? await startHosted(env, user, await bodyOf(request)) : unauthorized();

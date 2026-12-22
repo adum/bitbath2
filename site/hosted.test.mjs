@@ -6,6 +6,8 @@ import worker from "./worker.mjs";
 import Engine from "../web/engine.js";
 import bots from "../web/bots.js";
 import standings from "../web/islets-standings.js";
+import builds from "../bench/minute-builds.json" with { type: "json" };
+import { againstBot, estimate, prior } from "./rating-model.mjs";
 
 // D1 as worker.test.mjs fakes it: every migration, in order, in memory.
 function localDatabase() {
@@ -43,7 +45,7 @@ const engine = () => new Engine(new WebAssembly.Instance(compiled).exports);
 const configs = Object.fromEntries(["micro", "islets"].map(map =>
   [map, readFileSync(new URL("../configs/" + map + ".toml", import.meta.url), "utf8")]));
 
-test("games against bots the arena's PC hosts", async () => {
+async function setup() {
   const env = { DB: localDatabase(), BITBATH_KEY_SECRET: crypto.randomUUID(), BITBATH_RUNNER_TOKEN: "runner-secret",
     runtime: { engine, configs, bots } };
   const call = async (path, token, body, method) => {
@@ -59,6 +61,11 @@ test("games against bots the arena's PC hosts", async () => {
   };
   const runner = (path, body) => call("runner/host" + path, "runner-secret", body);
   const ana = (await call("account/register", null, { name: "Ana", email: "ana@example.test", password: "x" })).data;
+  return { env, call, runner, ana };
+}
+
+test("games against bots the arena's PC hosts", async () => {
+  const { env, call, runner, ana } = await setup();
 
   // Nothing is offered until the PC says what it hosts.
   assert.deepEqual((await call("hosted")).data, { online: false, seenAt: null, bots: [] });
@@ -190,4 +197,65 @@ test("games against bots the arena's PC hosts", async () => {
   // A PC that stops says it hosts nothing.
   await runner("", { bots: [] });
   assert.equal((await call("hosted")).data.online, false);
+});
+
+test("rated 1 Minute Riptide uses its league build, clock and Elo independently of Fast", async () => {
+  const { env, call, runner, ana } = await setup();
+  const minute = (path, body) => runner("/minute" + path, body);
+  const bot = { id: "riptide", build: builds.riptide, threads: 2, label: "Fake", elo: 1 };
+  for (const change of [{ id: "other" }, { threads: 6 }, { build: "HEAD" }])
+    assert.equal((await minute("", { bots: [{ ...bot, ...change }] })).status, 400);
+  assert.equal((await minute("", { bots: [bot] })).status, 200);
+  await runner("", { bots: [{ id: "gunwale", elo: 1599 }] });
+  const offered = async query => (await call("hosted" + query)).data;
+  const player = (await offered("?league=minute")).bots[0];
+  const rating = () => env.DB.raw.prepare("SELECT rating FROM league_players WHERE league='minute' AND bot='riptide'").get().rating;
+  const elo = Math.round(rating());
+  assert.deepEqual([player.league, player.label, player.elo, player.kind], ["minute", "Riptide", elo, "code"]);
+  assert.deepEqual((await offered("?league=fast")).bots.map(b => b.id), ["gunwale"]);
+  assert.equal((await offered("")).bots.length, 2);
+  const start = data => call("hosted/games", ana.token, { bot: bot.id, rated: true, ...data });
+  assert.equal((await start({ league: "other" })).status, 400);
+  assert.equal((await start({ league: "minute", bot: "gunwale" })).status, 404);
+  assert.equal((await start({})).status, 404);
+  for (let i = 0; i < 3; i++) assert.equal((await start({ bot: "gunwale" })).status, 201);
+
+  // Simulate a rating update after the picker loaded. Snapshot the new
+  // database value at game creation and keep it even if the table changes.
+  const change = env.DB.raw.prepare("UPDATE league_players SET rating=? WHERE league='minute' AND bot='riptide'");
+  change.run(elo + 5);
+  const started = await start({ league: "minute", seat: 2, opponentElo: 4000 });
+  assert.equal(started.status, 201);
+  change.run(elo);
+  const { id } = started.data;
+  const path = "/games/" + id;
+  const match = (await call("matches/" + id, ana.token)).data;
+  assert.deepEqual([match.game.source, match.game.league, match.game.seat, match.game.rated],
+    ["hosted", "minute", 2, true]);
+  assert.equal(match.header.opponentElo, elo + 5);
+  assert.equal(match.header.players[0].build, bot.build);
+  assert.ok(!JSON.stringify(match).includes("checkpoint"));
+  assert.equal((await runner("/games")).data.games.length, 3);
+  assert.equal((await runner(path)).status, 404);
+  assert.equal((await runner(path + "/resign", {})).status, 404);
+  assert.deepEqual((await minute("/games")).data.games.map(g => [g.id, g.league]), [[id, "minute"]]);
+  assert.equal((await minute(path)).data.game.league, "minute");
+  const turn = { revision: 0, orders: [], timeMs: 60000, usedMs: 173, bankMs: 0 };
+  for (const invalid of [{ timeMs: 11000 }, { bankMs: 1 }, { usedMs: 60001 }])
+    assert.equal((await minute(path + "/turns", { ...turn, ...invalid })).status, 400);
+  assert.equal((await minute(path + "/turns", turn)).status, 200);
+  assert.equal((await call("matches/" + id + "/resign", ana.token, { revision: 1 })).status, 200);
+  const record = env.DB.raw.prepare("SELECT league, elo_after FROM rating_changes WHERE game_id=?").all(id);
+  assert.deepEqual(record.map(r => [r.league, r.elo_after]), [["minute", estimate(againstBot(prior, elo + 5, 0)).elo]]);
+  assert.equal(rating(), elo);
+  const replay = (await call("games/" + id + "/replay")).data.trim().split("\n").map(JSON.parse);
+  assert.deepEqual([replay[0].league, replay[0].opponentElo, replay[2].time_ms, replay[2].bank_ms, replay[2].used_ms],
+    ["minute", elo + 5, 60000, 0, 173]);
+  const practice = await start({ league: "minute", seat: 1, rated: false });
+  assert.equal(practice.status, 201);
+  assert.equal((await minute("/games")).data.games[0].rated, false);
+  await minute("", { bots: [] });
+  assert.equal((await offered("?league=minute")).online, false);
+  assert.equal((await offered("?league=fast")).online, true);
+  assert.notEqual((await start({ league: "minute" })).status, 201);
 });

@@ -35,11 +35,7 @@ ORDER = ("trident", "fathom", "breakwater", "deepwater", "armada", "riptide",
 
 # The revisions that earned the Code ratings. Never play an uncommitted
 # experiment from the working tree under a published bot's name.
-BUILDS = {
-    "fathom": "7cd668728c6c56bbd346cadb28bf59db76abb46b",
-    "deepwater": "7cd668728c6c56bbd346cadb28bf59db76abb46b",
-    "riptide": "b25a20f875cbe229e395b4335577c869ded1e723",
-}
+BUILDS = json.loads(Path(__file__).with_name("minute-builds.json").read_text(encoding="utf-8"))
 
 
 def opponents(selected, *, matchmake=False):
@@ -249,5 +245,6 @@ class CodeBot(Entrant):
         self.archive = archive_of(files)
         self.bot = dict(kind="code", source=source, sha256=hashlib.sha256(self.archive).hexdigest())
         self.docker = self.command = None
-        self.run_args = () if name == "fathom" else ("--threads", "2")
-        self.run_env = ("FATHOM_THREADS=2",) if name == "fathom" else ()
+        self.threads = 2
+        self.run_args = () if name == "fathom" else ("--threads", str(self.threads))
+        self.run_env = (f"FATHOM_THREADS={self.threads}",) if name == "fathom" else ()

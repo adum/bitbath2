@@ -8,17 +8,18 @@
 // bot gets each order's reply at once, then sends the orders, and the site
 // plays them again and keeps what they did.
 import standings from "../web/islets-standings.js";
+import builds from "../bench/minute-builds.json" with { type: "json" };
 import { Match, maps } from "./game-runtime.mjs";
 import { saveMatch } from "./challenges.mjs";
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const error = (message, status) => json({ error: message }, status);
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-// The one PC that hosts bots: its row in the hosts table.
-const HOST = "pc";
+// Keep the original Fast host and its pending games independent of 1 Minute.
+const hosts = { fast: "pc", minute: "pc-minute" };
 // A PC that hasn't checked in for this long is off, and its bots aren't offered.
 export const ONLINE_MS = 3 * 60 * 1000;
-// Games against hosted bots a player may have going at once. Each keeps a
+// Games against hosted bots a player may have going at once per league. Each keeps a
 // bot's program running on the PC.
 const MAX_GAMES = 3;
 // A bot's name, as the arena's guests and the season's bots have them.
@@ -28,9 +29,20 @@ const MAX_ORDERS = 2000, MAX_LINE = 1024;
 // What a hosted bot that stops playing loses by, as the arena says it.
 const FORFEITS = new Set(["crash", "hang", "init", "resignation"]);
 
-async function host(db) {
-  const row = await db.prepare("SELECT bots, seen_at FROM hosts WHERE id = ?").bind(HOST).first();
-  const bots = row ? JSON.parse(row.bots) : [];
+async function host(db, league) {
+  const row = await db.prepare("SELECT bots, seen_at FROM hosts WHERE id = ?").bind(hosts[league]).first();
+  let bots = row ? JSON.parse(row.bots) : [];
+  if (league === "minute" && bots.length) {
+    // The runner supplies availability and the build. Only the league can
+    // supply a name and Elo, including when a player starts from an old tab.
+    const rated = await db.prepare(`SELECT name, rating, rating_low, rating_high FROM league_players
+      WHERE league='minute' AND type='code' AND bot='riptide'`).first();
+    bots = rated ? bots.filter(b => b.id === "riptide" && b.build === builds.riptide).map(b => ({
+      ...b, league, label: rated.name, elo: Math.round(rated.rating), interval: [rated.rating_low, rated.rating_high],
+    })) : [];
+  } else {
+    bots = bots.map(bot => ({ ...bot, league, elo: eloOf(bot) }));
+  }
   return { online: !!row && bots.length > 0 && Date.now() - row.seen_at < ONLINE_MS, seenAt: row?.seen_at ?? null, bots };
 }
 
@@ -44,10 +56,12 @@ function eloOf(bot) {
   return typeof bot.elo === "number" && Number.isFinite(bot.elo) ? Math.round(bot.elo) : null;
 }
 
-/** The bots the PC hosts, as it last said, and whether it's on. */
-export async function hostedBots(env) {
-  const { online, seenAt, bots } = await host(env.DB);
-  return json({ online, seenAt, bots: bots.map(bot => ({ ...bot, elo: eloOf(bot) })) });
+/** Only offer a league while its own host is online. */
+export async function hostedBots(env, league = null) {
+  if (league !== null && !Object.hasOwn(hosts, league)) return error("Invalid league.", 400);
+  const rows = await Promise.all((league ? [league] : Object.keys(hosts)).map(key => host(env.DB, key)));
+  const bots = rows.flatMap(row => row.online ? row.bots : []);
+  return json({ online: bots.length > 0, seenAt: Math.max(...rows.map(row => row.seenAt ?? 0)) || null, bots });
 }
 
 /**
@@ -55,36 +69,38 @@ export async function hostedBots(env) {
  * 2, or 0 for either. `seed` picks the map, or else a random one does.
  */
 export async function startHosted(env, user, data) {
-  if (data?.league !== undefined && data.league !== "fast") return error("Hosted bots currently play Fast games.", 400);
-  const { bot: name, seat = 0, rated = false, seed = crypto.getRandomValues(new Uint32Array(1))[0] } = data ?? {};
+  const { bot: name, league = "fast", seat = 0, rated = false, seed = crypto.getRandomValues(new Uint32Array(1))[0] } = data ?? {};
+  if (typeof league !== "string" || !Object.hasOwn(hosts, league)) return error("Invalid league.", 400);
   if (typeof name !== "string" || ![0, 1, 2].includes(seat) || typeof rated !== "boolean" ||
       !Number.isInteger(seed) || seed < 0 || seed > 0xffffffff)
     return error("Send the bot's name, your seat (1, 2, or 0 for either), whether the game is rated, and if you like, the map's seed.", 400);
   const db = env.DB;
-  const { online, bots } = await host(db);
+  const { online, bots } = await host(db, league);
   const bot = bots.find(b => b.id === name);
   if (!bot) return error("No bot of that name is hosted.", 404);
   if (!online) return error(`The PC that runs ${bot.label} is off, so it can't play just now.`, 503);
-  const elo = eloOf(bot);
+  const elo = bot.elo;
   if (rated && elo == null) return error(`${bot.label} has no rating yet, so games against it are unrated.`, 400);
-  const going = await db.prepare(`SELECT COUNT(*) AS n FROM games WHERE account_id = ? AND hosted_bot IS NOT NULL
-    AND outcome IS NULL`).bind(user.id).first();
+  const going = await db.prepare(`SELECT COUNT(*) AS n FROM games WHERE account_id = ? AND league = ?
+    AND hosted_bot IS NOT NULL AND outcome IS NULL`).bind(user.id, league).first();
   if (going.n >= MAX_GAMES)
     return error(`You have ${going.n} games against hosted bots going. Finish or resign one to start another.`, 429);
   const human = seat || 1 + (crypto.getRandomValues(new Uint8Array(1))[0] & 1);
   const match = new Match(env.runtime);
   const header = match.start("islets", null, seed, ...(human === 1 ? [user.name, bot.label] : [bot.label, user.name]));
   header.players[2 - human] = { name: bot.label, command: "hosted on the arena's PC: " + bot.id };
+  header.league = league;
+  if (league === "minute") Object.assign(header.players[2 - human], { turn_ms: 60000, build: bot.build });
   header.rated = rated;
   header.opponentElo = rated ? elo : null;
   header.map = maps.islets;
   const id = crypto.randomUUID(), now = Date.now();
   await db.batch([
     db.prepare(`INSERT INTO games (id, account_id, player_name, opponent, map_name, human_seat, started_at, updated_at,
-      round, header, api_revision, api_state, active_seat, opponent_elo, hosted_bot)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0, ?, 1, ?, ?)`)
+      round, header, api_revision, api_state, active_seat, opponent_elo, hosted_bot, league)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0, ?, 1, ?, ?, ?)`)
       .bind(id, user.id, user.name, bot.label, maps.islets, human, now, now, JSON.stringify(header), match.snapshot(),
-        rated ? elo : null, bot.id),
+        rated ? elo : null, bot.id, league),
     db.prepare("INSERT INTO turns (game_id, seq, revision, data) VALUES (?, 1, 1, ?)").bind(id, JSON.stringify(match.state.turn)),
   ]);
   return json({ id, seat: human }, 201);
@@ -103,7 +119,7 @@ function hostedBot(b) {
 }
 
 const summary = row => ({
-  id: row.id, bot: row.hosted_bot, seat: 3 - row.human_seat, player: row.player_name, rated: row.opponent_elo != null,
+  id: row.id, bot: row.hosted_bot, league: row.league, seat: 3 - row.human_seat, player: row.player_name, rated: row.opponent_elo != null,
   revision: row.api_revision, round: row.round, botTurn: !row.outcome && row.active_seat === 3 - row.human_seat,
   outcome: row.outcome, result: row.result ? JSON.parse(row.result) : null, updatedAt: row.updated_at,
 });
@@ -114,6 +130,9 @@ async function botTurn(env, row, data) {
   if (row.outcome) return error("This game has finished.", 409);
   if (revision !== row.api_revision) return error("The game has changed since the bot's turn began.", 409);
   if (row.active_seat !== 3 - row.human_seat) return error("It's the player's turn, not the bot's.", 409);
+  if (row.league === "minute" && (data.timeMs !== 60000 || data.bankMs !== 0 ||
+      !Number.isSafeInteger(data.usedMs) || data.usedMs < 0 || data.usedMs > 60000))
+    return error("A 1 Minute turn has 60000 ms and no bank.", 400);
   if (!Array.isArray(orders) || orders.length > MAX_ORDERS ||
       orders.some(s => typeof s !== "string" || !s.trim() || s.length > MAX_LINE || /[\r\n\x00]/.test(s)))
     return error(`Send up to ${MAX_ORDERS} orders, each one line of up to ${MAX_LINE} characters.`, 400);
@@ -149,26 +168,35 @@ async function botForfeit(env, row, data) {
 /** /api/runner/host…, for the PC. `parts` is the path after it, and `body` reads the request's JSON. */
 export async function hostRunner(env, request, parts, body) {
   const db = env.DB, method = request.method;
-  const [what, id, action] = parts;
+  // The separate path also keeps a new runner from registering as a Fast
+  // host on an older deployment that doesn't understand 1 Minute.
+  const league = parts[0] === "minute" ? "minute" : "fast";
+  const [what, id, action] = league === "minute" ? parts.slice(1) : parts;
   if (!what && method === "POST") {
     const data = await body(256 * 1024);
     if (!Array.isArray(data?.bots) || data.bots.length > 200) return error("Send the bots the PC can play, as a list.", 400);
-    const bots = data.bots.map(hostedBot);
+    let bots;
+    if (league === "minute") {
+      if (data.bots.length > 1 || data.bots.some(b => b?.id !== "riptide" || b.build !== builds.riptide || b.threads !== 2))
+        return error("Host the rated 1 Minute build of Riptide with two threads.", 400);
+      bots = data.bots.map(b => ({ id: b.id, build: b.build, threads: b.threads, kind: "code", language: "rust" }));
+    } else bots = data.bots.map(hostedBot);
     if (bots.some(b => !b)) return error("Each bot needs a name: letters, digits, '-' and '_'.", 400);
     await db.batch([db.prepare(`INSERT INTO hosts (id, bots, seen_at) VALUES (?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET bots = excluded.bots, seen_at = excluded.seen_at`)
-      .bind(HOST, JSON.stringify(bots), Date.now())]);
+      .bind(hosts[league], JSON.stringify(bots), Date.now())]);
     return json({ hosted: bots.length });
   }
   if (what !== "games") return error("Unknown endpoint.", 404);
   if (!id && method === "GET") {
     // The games in progress, which the PC asks for every few seconds.
     const { results } = await db.prepare(`SELECT id, hosted_bot, human_seat, active_seat, api_revision, round, player_name,
-      opponent_elo, outcome, result, updated_at FROM games WHERE hosted_bot IS NOT NULL AND outcome IS NULL`).all();
+      league, opponent_elo, outcome, result, updated_at FROM games WHERE hosted_bot IS NOT NULL AND outcome IS NULL
+      AND league = ?`).bind(league).all();
     return json({ games: results.map(summary).sort((a, b) => a.updatedAt - b.updatedAt) });
   }
   if (!uuid.test(id ?? "")) return error("Unknown game.", 404);
-  const row = await db.prepare("SELECT * FROM games WHERE id = ? AND hosted_bot IS NOT NULL").bind(id).first();
+  const row = await db.prepare("SELECT * FROM games WHERE id = ? AND league = ? AND hosted_bot IS NOT NULL").bind(id, league).first();
   if (!row) return error("No such game.", 404);
   if (!action && method === "GET") {
     if (row.outcome) return json({ game: summary(row) });

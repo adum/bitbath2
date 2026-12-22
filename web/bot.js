@@ -318,11 +318,11 @@
    * people can play it there while the PC is on (README: Hosted bots).
    */
   async function hosted() {
-    if (micro || league === "minute") return false;
+    if (micro) return false;
     try {
-      const response = await fetch("/api/hosted", { cache: "no-store" });
+      const response = await fetch("/api/hosted?league=" + league, { cache: "no-store" });
       const data = response.ok ? await response.json() : null;
-      return !!data?.online && data.bots.some(b => b.id === id);
+      return !!data?.online && data.bots.some(b => b.id === id && (b.league ?? "fast") === league);
     } catch {
       return false;
     }
@@ -351,7 +351,7 @@
     // A bot the page can't run itself may be one the arena's PC hosts.
     const playable = !$("play-bot").hidden || await hosting;
     if (playable && !indexed?.play_page) {
-      $("play-bot").href = "play.html?" + new URLSearchParams({ bot: "hosted:" + id, map: "islets" });
+      $("play-bot").href = "play.html?" + new URLSearchParams({ bot: "hosted:" + id, map: "islets", league });
       $("play-bot").hidden = false;
     }
     if (!bot) {

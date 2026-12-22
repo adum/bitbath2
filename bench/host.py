@@ -1,19 +1,18 @@
-"""Hosted bots: the Islets season's bots and its guests, played from this PC
-in the games people start against them on the site's Play page.
+"""Host Islets opponents for games people start on the site's Play page.
 
 `python benchmark.py host` runs on the machine that holds the arena, in a
 window of its own, beside `python benchmark.py uploads` if that runs too:
 
-1. Every minute it tells the site which bots it can play: the season's own
-   (its reference bots and LLM entries) and the season's guests (uploads and
-   private guests alike), each with its rating. The Play page offers them
+1. Every minute it tells the site which bots it can play: the Fast season's
+   own bots and guests, or the 1 Minute league's rated Riptide build with
+   `--league minute`. Each league has its own host. The Play page offers them
    while it keeps saying so (site/hosted.mjs), and stops when it stops.
 2. Every few seconds it asks the site for the games people have started
    against them, and plays each bot's turn as it comes: in the track's image,
-   with no network, as the arena runs bots. A bot is built the first time a
-   game needs it. Each game has a program of its own, which lives from turn
-   to turn. One that stops, or waits ten minutes for its turn, is started
-   again when its turn comes, and keeps nothing from before.
+   with no network, as the arena runs bots. Riptide builds before going
+   online. Fast bots build on demand. Each game has a program of its own.
+   Fast programs expire after ten minutes idle. Riptide keeps its fog-of-war
+   memory across pauses as long as the program lives.
 3. It plays the turn against its own copy of the site's engine
    (bench/referee.mjs), so the bot has each order's reply at once, then sends
    the orders, which the site plays again and keeps. The bot has the arena's
@@ -47,7 +46,7 @@ from . import guests, tracks
 from .arena import CAPABILITIES, reference_bots
 from .run import ENTRIES
 from .sandbox import ROOT, BenchmarkError, Docker
-from .uploads import HOME, SEASONS, TRACK, Site, current_season, say, settings
+from .uploads import HOME, SEASONS, TRACK, Site, current_season, lock, say, settings
 
 WORK = HOME / "host"
 REFEREE = ROOT / "bench" / "referee.mjs"
@@ -220,6 +219,21 @@ def hosted_bots(season, only):
     return bots, state
 
 
+def minute_bots(only):
+    """Use the exact sources and arguments of the rated player, never a guest
+    with the same name or a newer experiment from the results checkout."""
+    from .minute import BUILDS, CodeBot
+    if only and set(only) != {"riptide"}:
+        raise BenchmarkError("1 Minute hosts Riptide only")
+    player = CodeBot("riptide")
+    run, build = manifest(player.archive)
+    return {"riptide": {
+        "name": "riptide", "label": "Riptide", "archive": player.archive, "build": build,
+        "run": shlex.join([*shlex.split(run), *player.run_args]), "group": FIRST_GROUP,
+        "directory": f"{BOTS}/riptide", "revision": BUILDS["riptide"], "threads": player.threads,
+    }}
+
+
 def engine_file(site, path=None):
     """The engine the site's server runs, which it serves for this, so that
     this PC's copy plays as the site does. It is fetched to `path`, which
@@ -256,7 +270,11 @@ class Clock:
     and an increment each turn, of which some of what it doesn't use goes
     into the bank."""
 
-    def __init__(self, rules):
+    def __init__(self, rules, league="fast"):
+        if league == "minute":
+            self.increment = 60000
+            self.bank = self.cap = self.keep = 0
+            return
         self.bank = rules.get("time_bank_ms", 5000)
         self.increment = rules.get("time_increment_ms", 1000)
         self.keep = rules.get("time_keep_pct", 50)
@@ -358,6 +376,7 @@ class Game:
         self.id, self.short = summary["id"], summary["id"][:8]
         self.bot, self.seat, self.player = summary["bot"], summary["seat"], summary["player"]
         self.program = self.referee = self.clock = None
+        self.pending = None
         # Which of the site's engines its referee started from, as the host counts them.
         self.engine = 0
         self.user = self.group = self.work = None
@@ -371,6 +390,8 @@ class Game:
 class Host:
     def __init__(self, args, site, bots, docker, container, engine):
         self.args, self.site, self.bots = args, site, bots
+        self.league = getattr(args, "league", "fast")
+        self.path = "/api/runner/host" + ("/minute" if self.league == "minute" else "")
         self.docker, self.container, self.engine = docker, container, engine
         self.built = {}
         self.building = {name: threading.Lock() for name in bots}
@@ -388,6 +409,10 @@ class Host:
         for name, bot in self.bots.items():
             if isinstance(self.built.get(name), str):
                 continue
+            if self.league == "minute":
+                if self.built.get(name) is True:
+                    rows.append({"id": name, "build": bot["revision"], "threads": bot["threads"]})
+                continue
             rating = bot["rating"] or {}
             rows.append({"id": name, "label": bot["label"], "kind": bot["kind"], "about": bot["about"],
                          "language": bot["language"], "elo": rating.get("rating"), "interval": rating.get("interval"),
@@ -395,7 +420,7 @@ class Host:
         return rows
 
     def beat(self):
-        self.site.call("/api/runner/host", {"bots": self.offered()})
+        self.site.call(self.path, {"bots": self.offered()})
 
     def build(self, bot):
         """Builds a bot in the container, the first time a game needs it, as the arena builds it."""
@@ -406,7 +431,7 @@ class Host:
                 return
             if isinstance(done, str):
                 raise BenchmarkError(done)
-            say(f"building {name} for its first game")
+            say(f"building {name}")
             started = time.monotonic()
             try:
                 install(self.docker, self.container, bot)
@@ -512,9 +537,9 @@ class Host:
         program, referee = game.program, game.referee
         program.send(lines)
         start = time.monotonic()
-        deadline = start + available / 1000 + SLACK
+        deadline = start + available / 1000 + (0 if self.league == "minute" else SLACK)
         orders = []
-        while True:
+        while time.monotonic() < deadline:
             try:
                 line = program.read(deadline - time.monotonic())
             except queue.Empty:
@@ -548,6 +573,24 @@ class Host:
             if line and line != "D" and not line.startswith("D "):
                 program.send(["ERR late the turn is over"])
 
+    def choose(self, game, bot, data):
+        """Run one turn and keep the exact submission until the site accepts it."""
+        rules = rules_of(data["setup"])
+        game.clock = game.clock or Clock(rules, self.league)
+        self.load(game, data)
+        if game.program is not None and game.program.process.poll() is not None:
+            say(f"{game.short}: {bot['label']}'s program had stopped since its last turn, so it starts again, "
+                "with nothing kept from before")
+            self.stop_program(game)
+        if game.program is None:
+            self.start_program(game, bot, rules)
+        available, bank = game.clock.available(), game.clock.bank
+        orders, used, problem = self.turn(game, game.referee.turn(available, bank), available)
+        spent = min(round(used * 1000), available)
+        game.clock.spend(spent)
+        return {"revision": data["game"]["revision"], "orders": orders, "timeMs": available,
+                "usedMs": spent, "bankMs": bank}, problem
+
     def play(self, summary):
         """Plays a game's turn for its bot, and sends it to the site."""
         game = self.games[summary["id"]]
@@ -557,26 +600,20 @@ class Host:
                 self.build(bot)
             except BenchmarkError as e:
                 return self.forfeit(game, "init", str(e))
-            data = self.site.call(f"/api/runner/host/games/{game.id}")
+            data = self.site.call(f"{self.path}/games/{game.id}")
             info = data["game"]
+            if info.get("league", "fast") != self.league:
+                raise BenchmarkError("the game's league differs from the host's")
             if not info["botTurn"]:
                 return
-            rules = rules_of(data["setup"])
-            game.clock = game.clock or Clock(rules)
-            self.load(game, data)
-            if game.program is not None and game.program.process.poll() is not None:
-                say(f"{game.short}: {bot['label']}'s program had stopped since its last turn, so it starts again, "
-                    "with nothing kept from before")
-                self.stop_program(game)
-            if game.program is None:
-                self.start_program(game, bot, rules)
-            available, bank = game.clock.available(), game.clock.bank
-            orders, used, problem = self.turn(game, game.referee.turn(available, bank), available)
-            # As the arena counts it: no more than the turn had.
-            spent = min(round(used * 1000), available)
-            game.clock.spend(spent)
-            sent = self.site.call(f"/api/runner/host/games/{game.id}/turns", {
-                "revision": info["revision"], "orders": orders, "timeMs": available, "usedMs": spent, "bankMs": bank})
+            # A dropped connection must not give a second clock or feed the
+            # same observation to the bot again. A new revision supersedes it.
+            if game.pending is None or game.pending[0]["revision"] != info["revision"]:
+                game.pending = self.choose(game, bot, data)
+            request, problem = game.pending
+            sent = self.site.call(f"{self.path}/games/{game.id}/turns", request)
+            game.pending = None
+            orders, used = request["orders"], request["usedMs"] / 1000
             game.used = time.monotonic()
             rejected = f", {sent['rejected']} rejected" if sent["rejected"] else ""
             line = (f"{game.short} round {info['round']}: {bot['label']} gave {len(orders)} "
@@ -614,7 +651,7 @@ class Host:
     def forfeit(self, game, reason, message):
         """The bot gives the game up."""
         try:
-            sent = self.site.call(f"/api/runner/host/games/{game.id}/resign", {"reason": reason, "message": message})
+            sent = self.site.call(f"{self.path}/games/{game.id}/resign", {"reason": reason, "message": message})
         except BenchmarkError as e:
             say(f"{game.short}: couldn't give the game up: {e}")
             return
@@ -641,7 +678,7 @@ class Host:
     def look(self, pool):
         """Looks at the games once: starts the bots' turns that are waiting,
         and lets go of the games that are over. Returns how many are going."""
-        listed = self.site.call("/api/runner/host/games")["games"]
+        listed = self.site.call(f"{self.path}/games")["games"]
         now = time.monotonic()
         for summary in listed:
             with self.lock:
@@ -661,13 +698,20 @@ class Host:
             if waiting:
                 pool.submit(self.play, summary)
             elif game.program and game.id not in self.busy and now - game.used > IDLE_CLOSE:
+                if self.league == "minute":
+                    # The referee can restore the site's latest checkpoint.
+                    # The bot's observations and beliefs live only in its process.
+                    if game.referee:
+                        game.referee.close()
+                        game.referee = None
+                    continue
                 self.stop_program(game)
                 say(f"{game.short}: stopped {self.name(game)}'s program, which waited ten minutes for its turn. "
                     "It starts again when its turn comes.")
         going = {summary["id"] for summary in listed}
         for game in [g for g in list(self.games.values()) if g.id not in going and g.id not in self.busy]:
             try:
-                self.finish(game, self.site.call(f"/api/runner/host/games/{game.id}")["game"])
+                self.finish(game, self.site.call(f"{self.path}/games/{game.id}")["game"])
             except BenchmarkError as e:
                 say(f"{game.short}: {e}")
         return len(listed)
@@ -681,6 +725,19 @@ class Host:
 
 
 def run(args):
+    directory = WORK / args.league
+    stop = directory / "stop"
+    if args.stop:
+        directory.mkdir(parents=True, exist_ok=True)
+        stop.touch()
+        say(f"asked the local {args.league} host to stop after any active turns")
+        return
+    with lock(directory):
+        stop.unlink(missing_ok=True)
+        serve(args, directory, stop)
+
+
+def serve(args, directory, stop):
     # Names like GPT‑6 have a character a Windows console may not have:
     # it prints as ? there rather than stopping the run.
     for stream in (sys.stdout, sys.stderr):
@@ -693,31 +750,45 @@ def run(args):
     if not shutil.which("node"):
         raise BenchmarkError("hosting needs Node.js, for its copy of the engine: install it from nodejs.org")
     site = Site(*settings(args))
-    season = args.season or current_season()
-    bots, state = hosted_bots(season, args.bot)
-    if not bots:
-        raise BenchmarkError(f"{season} has no bots to host")
-    engine = engine_file(site)
+    if args.league == "minute":
+        if args.season:
+            raise BenchmarkError("--season is for Fast games")
+        bots = minute_bots(args.bot)
+    else:
+        season = args.season or current_season()
+        bots, state = hosted_bots(season, args.bot)
+        if not bots:
+            raise BenchmarkError(f"{season} has no bots to host")
+    engine = engine_file(site, directory / "engine.wasm")
     docker = Docker(tracks.image(TRACK), cpus=args.cpus, memory=args.memory)
     image = docker.preflight(TRACK)
-    if image["kit_sha256"] != state.get("kit_sha256"):
-        say(f"{season} was played with another kit than {tracks.image(TRACK)} holds, so its bots may play a little "
-            "differently here")
-    kinds = [sum(b["kind"] == kind for b in bots.values()) for kind in ("reference", "entry", "guest")]
-    say(f"hosting {len(bots)} bots of {season} for {site.url}: {kinds[0]} reference bots, {kinds[1]} LLM entries "
-        f"and {kinds[2]} guests. Each is built the first time a game needs it. Ctrl+C stops it, and the site stops "
-        "offering them.")
+    if args.league == "fast":
+        if image["kit_sha256"] != state.get("kit_sha256"):
+            say(f"{season} was played with another kit than {tracks.image(TRACK)} holds, so its bots may play a little "
+                "differently here")
+        kinds = [sum(b["kind"] == kind for b in bots.values()) for kind in ("reference", "entry", "guest")]
+        say(f"hosting {len(bots)} bots of {season} for {site.url}: {kinds[0]} reference bots, {kinds[1]} LLM entries "
+            f"and {kinds[2]} guests. Each is built the first time a game needs it. Ctrl+C stops it, and the site stops "
+            "offering them.")
+    else:
+        bot = bots["riptide"]
+        say(f"1 Minute Riptide at {bot['revision']} for {site.url}, {bot['threads']} threads, {args.jobs} jobs")
     with docker:
         container = docker.offline("host", user="0:0", caps=CAPABILITIES, pids=4096)
         docker.run(container, "mkdir", "-p", BOTS, GAMES)
         host = Host(args, site, bots, docker, container, engine)
+        if args.league == "minute":
+            host.build(bots["riptide"])
         pool = ThreadPoolExecutor(args.jobs)
         last_beat, trouble = None, None
         try:
-            while True:
+            while not stop.exists():
                 try:
                     if last_beat is None or time.monotonic() - last_beat >= BEAT:
+                        docker.run(container, "true", timeout=10)
                         host.beat()
+                        if last_beat is None:
+                            say(f"{args.league} host online at {site.url}")
                         last_beat = time.monotonic()
                     going = host.look(pool)
                     if trouble:
@@ -732,8 +803,8 @@ def run(args):
                 time.sleep(BUSY_POLL if going else IDLE_POLL)
         finally:
             try:
-                site.call("/api/runner/host", {"bots": []})
-                say("told the site this PC hosts nothing now")
+                site.call(host.path, {"bots": []})
+                say(f"told the site the {args.league} host is offline")
             except BenchmarkError:
                 pass
             # A turn being played is finished and sent, rather than cut off.

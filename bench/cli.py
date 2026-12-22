@@ -278,14 +278,16 @@ def main():
                         "than before also plays the uploads already rated on the seeds they're missing (default: 5)")
     p.set_defaults(run=cmd_uploads)
 
-    p = commands.add_parser("host", help="play the Islets season's bots and its guests from this PC, in the games "
-                                         "people start against them on the site's Play page")
+    p = commands.add_parser("host", help="host Islets opponents for people on the site's Play page")
+    p.add_argument("--league", choices=("fast", "minute"), default="fast",
+                   help="Fast season and guests (default), or the rated 1 Minute Riptide build")
+    p.add_argument("--stop", action="store_true", help="stop this league's local host after its current turns")
     p.add_argument("--site", help="the site (default: the one used last, or the hosted site)")
     p.add_argument("--season", help="the Islets season whose bots to host (default: the one web/islets-standings.js shows)")
     p.add_argument("--new-token", action="store_true",
                    help="ask for the runner token again, and keep the new one in place of the old")
     p.add_argument("--bot", action="append", default=[], metavar="NAME",
-                   help="host only this bot, of the season's or its guests; repeatable (default: all of them)")
+                   help="host only this bot in the selected league; repeatable (default: all of them)")
     p.add_argument("--jobs", type=int, default=4, help="bots' turns to play at once (default: 4)")
     p.add_argument("--cpus", default="6", help="CPUs for the bots' container (default: 6)")
     p.add_argument("--memory", default="12g", help="memory for the bots' container (default: 12g)")

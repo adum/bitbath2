@@ -29,6 +29,7 @@ import ast
 import base64
 import getpass
 import gzip
+import http.client
 import json
 import os
 import re
@@ -122,6 +123,8 @@ class Site:
             raise BenchmarkError(f"{self.url}{path} answered {error.code}: {detail}") from None
         except urllib.error.URLError as error:
             raise BenchmarkError(f"couldn't reach {self.url}: {error.reason}") from None
+        except (OSError, http.client.HTTPException) as error:
+            raise BenchmarkError(f"connection to {self.url} interrupted: {error}") from None
         return body if raw else json.loads(body)
 
     def uploads(self, *statuses):
@@ -494,10 +497,11 @@ def cycle(site, season, jobs, seeds):
         retry_at = time.time() + ARENA_RETRY
 
 
-def lock():
-    """Holds a lock while it runs, so that two runners don't play one season at once."""
-    WORK.mkdir(parents=True, exist_ok=True)
-    handle = open(WORK / "runner.lock", "a+")
+def lock(directory=None):
+    """Allow one runner at a time in each working directory."""
+    directory = directory or WORK
+    directory.mkdir(parents=True, exist_ok=True)
+    handle = open(directory / "runner.lock", "a+")
     try:
         if os.name == "nt":
             import msvcrt
@@ -506,7 +510,8 @@ def lock():
             import fcntl
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        raise BenchmarkError(f"another runner is running: {WORK / 'runner.lock'} is locked") from None
+        handle.close()
+        raise BenchmarkError(f"another runner is running: {directory / 'runner.lock'} is locked") from None
     return handle
 
 

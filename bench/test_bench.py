@@ -1601,6 +1601,60 @@ class Hosting(unittest.TestCase):
             clock.spend(0)
         self.assertEqual(clock.bank, 6000)
 
+    def test_minute_hosts_only_the_league_build_and_only_after_compiling(self):
+        from bench import minute
+        with mock.patch.object(minute, "CodeBot") as code, \
+                mock.patch.object(host, "manifest", return_value=("target/release/riptide", "cargo build --offline")):
+            code.return_value = types.SimpleNamespace(archive=b"pinned", run_args=("--threads", "2"), threads=2)
+            bots = host.minute_bots([])
+            code.assert_called_once_with("riptide")
+            self.assertEqual(bots["riptide"]["run"], "target/release/riptide --threads 2")
+            self.assertEqual(bots["riptide"]["archive"], b"pinned")
+            with self.assertRaises(sandbox.BenchmarkError):
+                host.minute_bots(["guest"])
+        site = mock.Mock()
+        runner = host.Host(types.SimpleNamespace(league="minute"), site, bots, None, None, None)
+        self.assertEqual(runner.offered(), [])
+        runner.built["riptide"] = True
+        runner.beat()
+        site.call.assert_called_once_with("/api/runner/host/minute", {
+            "bots": [{"id": "riptide", "build": minute.BUILDS["riptide"], "threads": 2}]})
+
+    def test_minute_keeps_beliefs_and_retries_the_submission_without_thinking_twice(self):
+        site = HostedSite()
+        played, summary, game, said = self.hosted_game(site)
+        played.league, played.path = "minute", "/api/runner/host/minute"
+        original = site.call
+        revision, attempts = 1, []
+
+        def call(path, data=None, raw=False):
+            if path.endswith("/games"):
+                return {"games": [dict(summary, botTurn=False)]}
+            if path.endswith("/turns"):
+                attempts.append(data)
+                if len(attempts) == 1:
+                    raise sandbox.BenchmarkError("connection lost")
+            answer = original(path, data, raw)
+            if not raw and data is None:
+                answer["game"].update(league="minute", revision=revision)
+            return answer
+
+        site.call = call
+        played.play(summary)
+        program = game.program
+        played.play(summary)
+        self.assertEqual(attempts[0], attempts[1])
+        self.assertEqual(program.heard, ["TIME 60000 0", "GO"])
+        self.assertEqual((attempts[0]["timeMs"], attempts[0]["bankMs"]), (60000, 0))
+        game.used -= host.IDLE_CLOSE + 1
+        played.look(mock.Mock())
+        self.assertIsNone(game.referee)
+        self.assertIs(game.program, program)
+        revision += 1
+        played.play(summary)
+        self.assertEqual(program.heard, ["TIME 60000 0", "GO"] * 2)
+        self.assertEqual(attempts[-1]["revision"], revision)
+
     def test_plays_a_turn_against_its_own_engine(self):
         game = host.Game({"id": "g1", "bot": "crashy", "seat": 2, "player": "Ana"})
         game.referee = ScriptedReferee()
