@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1d2024" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#ffffff">
 <title>Play Bitbath</title>
@@ -10,13 +10,14 @@
 <link rel="stylesheet" href="arena.css">
 <link rel="stylesheet" href="account.css">
 <link rel="stylesheet" href="type-tips.css">
+<link rel="stylesheet" href="phone.css">
 </head>
 <body>
 <main id="arena" tabindex="-1" aria-label="Game and replay viewer">
 <header>
   <div class="header-main">
     <a class="home-link brand" href="index.html" aria-label="Bitbath home"><img src="mark.svg" alt="" width="22" height="22"><span>Bitbath</span></a>
-    <button id="map-button" popovertarget="game-menu" title="Game menu"><span id="map-name">Game</span></button>
+    <button id="map-button" popovertarget="game-menu" title="Game menu"><span id="map-name">Game</span><span class="phone" id="menu-label">Menu</span></button>
     <div id="game-menu">
       <div id="map-info"></div>
       <button id="new-game-button" title="Play a game against a built-in bot">New game</button>
@@ -29,6 +30,7 @@
       <label class="file-button" for="file">Open replay</label>
       <input class="file-input" type="file" id="file" accept=".bbr,.jsonl,.json">
       <button id="rules-button" title="The rules this game was played under" hidden>Rules</button>
+      <button class="phone" id="touch-help" aria-haspopup="dialog">How to play</button>
       <button type="button" data-account>Log in</button>
     </div>
     <button id="draw-alert" popovertarget="game-menu" hidden>Draw offered</button>
@@ -74,6 +76,21 @@
       </div>
     </template>
     <canvas id="canvas" tabindex="0" aria-label="Game board"></canvas>
+    <button class="phone" id="overview" aria-label="Jump to a location on the map">
+      <canvas id="mini-map" width="248" height="164" aria-hidden="true"></canvas>
+      <span id="mini-window"></span>
+    </button>
+    <div class="phone" id="map-tools" role="group" aria-label="Map controls">
+      <button id="locate" aria-label="Center on selected unit or home city">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/></svg>
+      </button>
+      <button id="zoom-in" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
+      <button id="zoom-out" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+      <button id="fit-map" aria-label="Show whole map" aria-pressed="false">
+        <svg viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M9 20H4v-5m11 5h5v-5"/></svg>
+      </button>
+    </div>
+    <span class="phone" id="map-hint">Tap the map to zoom in</span>
     <canvas id="recap-layer" aria-hidden="true" hidden></canvas>
     <div id="unit-ring-layer" aria-hidden="true"><div id="unit-ring" hidden></div></div>
     <div id="landing-layer"></div>
@@ -99,6 +116,24 @@
   </div>
   <aside id="side">
     <section id="game">
+      <div class="phone" id="tray-tools" role="group" aria-label="Game panels">
+        <button id="tray-units" aria-controls="inspector" aria-expanded="false">
+          <svg viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>
+          <span>Units</span><b id="ready-count"></b>
+        </button>
+        <button id="tray-pilot" aria-controls="pilot" aria-expanded="false">
+          <svg viewBox="0 0 24 24"><path d="m3 10 18-7-7 18-3-8zM11 13 21 3"/></svg>
+          Autopilot
+        </button>
+        <button id="tray-history" aria-controls="history" aria-expanded="false">
+          <svg viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 1.7 6M3 5v6h6m3-4v5l3 2"/></svg>
+          History
+        </button>
+        <button id="tray-toggle" aria-label="Expand unit details" aria-expanded="false">
+          <svg viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg>
+        </button>
+      </div>
+      <div id="quick-orders" class="phone"></div>
       <div id="turn-panel">
         <div class="turn-line">
           <strong id="play-status" role="status"></strong>
@@ -115,8 +150,8 @@
               <path d="M7 3 2.5 7.5 7 12M3 7.5h9a5 5 0 0 1 0 10H8"/>
             </svg>Undo
           </button>
-          <button id="next-unit" title="Select the next unit with something left to do (N or Tab)">Next unit <kbd aria-hidden="true">N</kbd></button>
-          <button id="end-turn" class="primary" title="End your turn (E or Enter)">End turn <kbd aria-hidden="true">E</kbd></button>
+          <button id="next-unit" title="Select the next unit with something left to do (N or Tab)">Next unit <kbd aria-hidden="true">N</kbd><svg class="phone" viewBox="0 0 24 24"><path d="m8 5 7 7-7 7"/></svg></button>
+          <button id="end-turn" class="primary" title="End your turn (E or Enter)">End turn <kbd aria-hidden="true">E</kbd><svg class="phone" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></button>
           <button id="save-replay" title="Download this game as a replay file">Save replay</button>
           <button id="play-again">New game</button>
         </div>
@@ -285,6 +320,14 @@
     <button aria-label="Close">×</button>
   </form>
   <div id="live-help">
+    <div class="phone" id="touch-guide">
+      <p><b>Explore.</b> Drag to pan and pinch to zoom. Tap the small map to jump, or use the corner brackets to see the whole map. Tap the crosshair to return to your selection or home city.</p>
+      <p><b>Give orders.</b> Tap a unit on the map or in the bottom row. Tap its destination to move or a ringed enemy to attack. To join a friendly stack or board a ship, choose <b>Move</b> first.</p>
+      <p><b>Groups.</b> Hold a friendly unit to add or remove it. Tap the selected group below the map to see its members.</p>
+      <p><b>Build and supply.</b> Tap a city to build. Tap the selected unit’s name to see orders, cargo or passengers. Swipe up on the panel controls for details and down to return to the board.</p>
+      <p><b>Review.</b> History shows both turns. Undo reverses an order until you uncover new information, use Autopilot or finish the turn.</p>
+    </div>
+    <div id="desktop-guide">
     <p>Click a unit to select it, even in a stack. Click the same spot again to cycle through units, passengers and the city. Drag around units to select a group. Shift-click toggles a unit and Shift-drag adds to the group.</p>
     <p>Right-click a destination to move, or a ringed enemy to attack. On Mac, you can also use ⌘-click.</p>
     <p>Orange rings mark selected units. The <b>solid orange outline</b> shows what every selected unit can reach this turn. <b>Dashed teal lines</b> mark where fewer units can reach. Hover over a hex for the count and planned arrivals.</p>
@@ -292,6 +335,7 @@
     <p>When your turn starts, highlights briefly show what changed. You can act immediately. Use <b>Replay</b> to see each event, or click your opponent’s name below Autopilot to open the list. Hover over an event to preview it or select it to find its hex.</p>
     <p>On a touchscreen, tap a unit, then tap its destination or a ringed enemy.</p>
     <p>Click the city border, the gold <b>+</b> or the city name in the inspector to see its garrison and builds. Click a unit type or press its letter to build immediately. Hover over a build to see how much gold or bread you’ll have left.</p>
+    </div>
     <p>Use the gear at the top right for piece styles and sound. Open the map menu for rules or a new game.</p>
     <dl>
       <dt><kbd>Ctrl</kbd> + <kbd>Z</kbd> or <kbd>⌘Z</kbd></dt><dd>Undo your last action, including combat or an entire group order. Uncovering a new hex, running Autopilot or ending your turn clears the undo history.</dd>
@@ -392,6 +436,7 @@
         <div class="hint">The maps above are this seed's. Leave it as it is to play them, or type another. The same seed and map always give the same map.</div>
         <div id="new-game-foot">
           <div id="new-game-error" role="status"></div>
+          <div class="phone" id="start-summary"></div>
           <button id="start" class="primary">Log in to play</button>
         </div>
       </aside>

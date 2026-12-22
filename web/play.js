@@ -328,6 +328,7 @@
       this.routes = new Map();
       /** Shortest paths for the current view only. @type {any} */ this.paths = null;
       /** A group order is in progress. */ this.marching = false;
+      /** Treat the next tap as a move even when the destination has friendly units. */ this.touchMove = false;
       this.stopOrders = false;
       /** Where the picked unit can move, by hex index: see Kit.reachable. @type {Map<number, string>} */ this.reach = new Map();
       /** Selected units that can reach each hex this turn, including units already there.
@@ -890,6 +891,11 @@
       this.marking = "";
       $("inspector").scrollTop = 0;
       this.sel = sel;
+      if (V.compact.matches) {
+        this.touchMove = false;
+        const city = sel && sel.unit === null && this.kit?.view.cityAt(sel.hex);
+        setTray(city?.owner === this.human ? "units" : "");
+      }
       this.problem = "";
       this.update();
       // The hover card marks the unit picked.
@@ -902,7 +908,9 @@
     inspect(hex, id) {
       const [x, y] = V.center(...hex);
       const { w, h, size } = v.geo;
-      if (x < size || x > w - size || y < size || y > h - size) {
+      if (V.compact.matches && (size < 22 || x < size || x > w - size - 50 || y < size + 48 || y > h - size - 88)) {
+        V.focusHex(hex);
+      } else if (x < size || x > w - size || y < size || y > h - size) {
         v.pan[0] += w / 2 - x;
         v.pan[1] += h / 2 - y;
         V.redrawAll();
@@ -998,6 +1006,14 @@
      */
     click(hex, x, y, input) {
       if (menuWasOpen || !this.kit || this.marching) return;
+      if (V.compact.matches) {
+        setTray("");
+        if (this.touchMove) {
+          this.touchMove = false;
+          if (input === "tap") input = "order";
+          quickOrders(this);
+        }
+      }
       if (input === "order" || this.picking || this.marking) this.stackClick = null;
       if (input === "order" && (this.picking || this.marking)) return this.stopPointing();
       if (this.picking) return this.pickAt(hex);
@@ -1670,7 +1686,7 @@
     pickingNote() {
       const slot = this.pickedSlot();
       if (!slot || !this.picking) return "";
-      return "Click " + this.takesWords(slot.takes) + " with a purple ring.";
+      return (V.compact.matches ? "Tap " : "Click ") + this.takesWords(slot.takes) + " with a purple ring.";
     }
 
     /** Show assignments in settings as well as the unit roster. */
@@ -3184,7 +3200,11 @@
         });
         this.mapName = map?.name || "Game";
       }
-      $("map-name").textContent = this.mapName + (v.replay.header.league === "minute" ? " · 1 Minute" : "");
+      $("map-name").textContent = this.mapName;
+      if (v.replay.header.league === "minute" || V.compact.matches) {
+        const league = BitbathLeagues.names[v.replay.header.league];
+        if (league) $("map-name").append(el("small", league));
+      }
       $("map-info").textContent = this.mapName + " · " + this.world.width + " × " + this.world.height + " · " + v.replay.header.map;
       let status = this.botName + " is moving…";
       if (this.over && result) status = !result.winner ? "Draw" : (result.winner === this.human ? "You won by " : "You lost by ") + result.reason;
@@ -3211,11 +3231,12 @@
       if (this.marching) {
         const stop = el("button", "Stop", "sel-link");
         stop.onclick = () => { this.stopOrders = true; };
-        note.append(el("span", "Press Esc to stop after this order."), stop);
+        note.append(el("span", V.compact.matches ? "Giving orders…" : "Press Esc to stop after this order."), stop);
       } else if (this.picking || this.marking) {
         const done = el("button", this.marking ? "Done" : "Cancel", "sel-link");
         done.onclick = () => this.stopPointing();
-        note.append(el("span", this.problem || (this.picking ? this.pickingNote() : "Click hexes to add or remove markers.")), done);
+        const guide = (V.compact.matches ? "Tap" : "Click") + " hexes to add or remove markers.";
+        note.append(el("span", this.problem || (this.picking ? this.pickingNote() : guide)), done);
       } else if (this.problem) note.textContent = this.problem;
       if (this.problem) $("inspector").scrollTop = 0;
 
@@ -3229,6 +3250,7 @@
       this.renderTasks();
       this.recap.render();
       this.renderSelection(mine);
+      if (V.compact.matches) quickOrders(this);
     }
 
     /** A live order points to its subject on the current board. It never rewinds the game.
@@ -3502,7 +3524,8 @@
       for (const u of units) list.append(this.unitRow(u));
       if (!units.length) list.append(el("div", "Select a city to build a unit.", "sel-hint"));
       box.append(title);
-      if (units.length > 1 && !this.routes.size && mine) box.append(el("div", "Drag to select a group. Alt-drag to pan.", "sel-hint"));
+      if (units.length > 1 && !this.routes.size && mine)
+        box.append(el("div", V.compact.matches ? "Hold a unit on the map to add it to a group." : "Drag to select a group. Alt-drag to pan.", "sel-hint"));
       this.fillRoutes(box, [...this.routes.keys()]);
       box.append(list);
       // City shortcuts also work for a garrison hidden under a stack.
@@ -3904,9 +3927,103 @@
     return n > 0 ? n : undefined;
   }
 
+  // The phone tray keeps the full inspector and its real controls in one
+  // place. In its resting position it shows a row of shortcuts instead.
+  const tray = $("game");
+  function setTray(panel) {
+    tray.dataset.panel = panel;
+    for (const name of ["units", "pilot", "history"])
+      $("tray-" + name).setAttribute("aria-expanded", String(name === panel));
+    $("tray-toggle").setAttribute("aria-expanded", String(!!panel));
+    $("tray-toggle").setAttribute("aria-label", panel ? "Collapse panel" : "Expand unit details");
+  }
+  for (const panel of ["units", "pilot", "history"]) {
+    $("tray-" + panel).onclick = () => {
+      if (panel === "units" && v.play.sel && !v.play.picking && !v.play.marking) {
+        v.play.showRoster();
+        return;
+      }
+      setTray(tray.dataset.panel === panel ? "" : panel);
+    };
+  }
+  $("tray-toggle").onclick = () => setTray(tray.dataset.panel ? "" : "units");
+  let swipeY = null;
+  const tools = $("tray-tools");
+  tools.addEventListener("pointerdown", e => { swipeY = e.clientY; });
+  tools.addEventListener("pointercancel", () => { swipeY = null; });
+  tools.addEventListener("pointerup", e => {
+    if (swipeY != null && Math.abs(e.clientY - swipeY) > 24) {
+      setTray(e.clientY > swipeY ? "" : "units");
+      // Don't activate the button the swipe started on.
+      const stop = event => event.stopPropagation();
+      tools.addEventListener("click", stop, { capture: true, once: true });
+      setTimeout(() => tools.removeEventListener("click", stop, true), 350);
+    }
+    swipeY = null;
+  });
+  let trayGame = null;
+  function quickOrders(game) {
+    if (!game.kit || game.over) return;
+    const quick = $("quick-orders"), view = game.kit.view;
+    if (trayGame !== game) {
+      trayGame = game;
+      setTray("");
+    }
+    if (game.picking || game.marking || game.marching) setTray("");
+    if (game.auto || game.plan?.length) setTray("pilot");
+    $("ready-count").textContent = game.ready.length;
+    $("tray-history").classList.toggle("unread", !!game.recap.events.length);
+    quick.replaceChildren();
+    const unit = game.unit();
+    if (!unit || !game.myTurn()) game.touchMove = false;
+    if (!game.sel) {
+      const shortcut = (icon, label, hex, id, ready) => {
+        const b = el("button", "", "shortcut");
+        b.classList.toggle("available", ready);
+        b.append(icon, el("span", label));
+        b.onclick = () => game.inspect(hex, id);
+        quick.append(b);
+      };
+      for (const city of view.myCities())
+        shortcut(game.cityIcon(game.human), "City " + city.id, city.hex, null, !city.built);
+      for (const u of view.myUnits())
+        shortcut(game.token(u, 30), game.unitName(u.id), u.hex, u.id, game.ready.includes(u.id));
+      return;
+    }
+    const { hex, group } = game.sel, city = view.cityAt(hex), site = view.siteAt(hex);
+    const title = group ? group.length + " units" : unit ? game.unitName(unit.id) : city ? "City " + city.id :
+      site ? "Site " + site.id : V.capitalize(game.world.terrain(hex).name);
+    const detail = el("button", "", "quick-detail");
+    if (unit) detail.append(game.token(unit, 34));
+    else if (city) detail.append(game.cityIcon(city.owner));
+    const text = el("span", "");
+    const facts = group ? group.filter(id => game.ready.includes(id)).length + " ready" :
+      unit ? unit.hp + " HP · " + unit.mp + " MP" + (game.world.supply ? " · " + unit.rations + " rations" : "") :
+      "Hex " + hex.join(", ") + (city?.owner === game.human ? " · Your city" : "");
+    text.append(el("strong", title), el("small", game.touchMove ? "Tap a destination or friendly ship" : facts));
+    detail.append(text);
+    detail.onclick = () => setTray("units");
+    quick.append(detail);
+    if (unit && game.myTurn()) {
+      const move = el("button", game.touchMove ? "Cancel" : "Move", "quick-move");
+      move.setAttribute("aria-pressed", String(!!game.touchMove));
+      move.onclick = () => { game.touchMove = !game.touchMove; quickOrders(game); };
+      quick.append(move);
+    }
+    const clear = el("button", "×", "quick-clear");
+    clear.setAttribute("aria-label", "Deselect");
+    clear.onclick = () => game.showRoster();
+    quick.append(clear);
+  }
+  V.compact.addEventListener("change", () => {
+    setTray("");
+    if (v.play && !v.play.over) {
+      v.play.touchMove = false;
+      v.play.render();
+    }
+  });
   // The menu for picking one of several targets on a hex.
-
-  /** Whether the menu was open when the mouse went down, so that click only closes it. */
+  /** Whether the menu was open when pressed, so that click only closes it. */
   let menuWasOpen = false;
 
   function closeMenu() {
@@ -3932,7 +4049,7 @@
   }
 
   document.addEventListener(
-    "mousedown",
+    "pointerdown",
     (e) => {
       menuWasOpen = !$("menu").hidden;
       if (menuWasOpen && !$("menu").contains(/** @type {Node} */ (e.target))) closeMenu();
@@ -4767,6 +4884,8 @@
     $("unrated-match").checked = !rated.checked;
     const minute = chosenLeague(map) === "minute";
     const ladder = map.id === "islets" ? (minute ? "1 Minute" : "Fast") : map.name;
+    const summary = [map.name, map.id === "islets" ? ladder : "", local ? "" : rated.checked ? "Rated" : "Unrated"];
+    if (kind) $("start-summary").replaceChildren(el("b", "vs " + kind.name), el("span", summary.filter(Boolean).join(" · ")));
     const mine = PlayerAccount.session?.ratings?.[minute ? "minute" : map.id];
     const hint = $("rating-hint");
     const personal = mine?.games ? "Your " + ladder + " Elo is " + mine.elo.toLocaleString() +

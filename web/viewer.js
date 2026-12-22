@@ -8,6 +8,7 @@
 
 (function () {
   const SQ3 = Math.sqrt(3);
+  const compact = matchMedia("(max-width: 800px), (max-width: 960px) and (max-height: 540px)");
   const DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
   const DEBUG_COLORS = ["red", "green", "blue", "yellow", "orange", "purple", "white", "black"];
   const TERRAIN = {
@@ -105,6 +106,18 @@
     });
   }
 
+  // Keep a playable scale and the same part of the map through rotation,
+  // changes to the browser's toolbars, and trips to the New game screen.
+  let firstView = true;
+  /** @type {null | {w: number, h: number, fit: number}} */
+  let viewport = null;
+  const homeHex = () => v.info.cities.find(c => c[2] === fogged()) ?? v.info.cities[0];
+  const focusTarget = () => v.play?.sel?.hex ?? homeHex();
+  const playSize = w => Math.min(36, Math.max(27, w / 13));
+  function centerPan([q, r], size) {
+    return [SQ3 * size * ((v.info.width + .5) / 2 - q - r / 2 - .5),
+      size * ((1.5 * v.info.height + .5) / 2 - 1.5 * r - 1)];
+  }
   function computeGeo() {
     const cv = $("canvas");
     const rect = cv.getBoundingClientRect();
@@ -115,10 +128,35 @@
     const H = v.info.height;
     const pad = 12;
     const fit = Math.max(2, Math.min((rect.width - 2 * pad) / (SQ3 * (W + 0.5)), (rect.height - 2 * pad) / (1.5 * H + 0.5)));
+    if (compact.matches && rect.width && rect.height) {
+      const resized = viewport && (viewport.w !== rect.width || viewport.h !== rect.height);
+      if (firstView && fogged() && focusTarget()) {
+        v.zoom = Math.max(1, playSize(rect.width) / fit);
+        v.pan = centerPan(focusTarget(), fit * v.zoom);
+      } else if (viewport && resized && v.zoom > 1) {
+        v.zoom = Math.max(1, v.zoom * viewport.fit / fit);
+        // Keep a visible selection in view without undoing a deliberate pan away.
+        if (viewport.w !== rect.width && fogged() && focusTarget()) {
+          const pan = centerPan(focusTarget(), fit * v.zoom);
+          if (Math.abs(pan[0] - v.pan[0]) < viewport.w / 2 && Math.abs(pan[1] - v.pan[1]) < viewport.h / 2)
+            v.pan = pan;
+        }
+      }
+      // Allow enough room to pull edge hexes clear of the floating controls.
+      const bound = (n, overflow) => {
+        const limit = Math.max(0, overflow / 2 + (firstView || resized ? 10 : 88));
+        return v.zoom === 1 ? 0 : Math.max(-limit, Math.min(limit, n));
+      };
+      v.pan = [bound(v.pan[0], SQ3 * fit * v.zoom * (W + .5) - rect.width),
+        bound(v.pan[1], fit * v.zoom * (1.5 * H + .5) - rect.height)];
+      firstView = false;
+      viewport = { w: rect.width, h: rect.height, fit };
+    }
     const size = fit * v.zoom;
     const ox = (rect.width - SQ3 * size * (W + 0.5)) / 2 + v.pan[0];
     const oy = (rect.height - size * (1.5 * H + 0.5)) / 2 + v.pan[1];
-    v.geo = { size, ox, oy, w: rect.width, h: rect.height, dpr };
+    v.geo = { size, ox, oy, w: rect.width, h: rect.height, dpr, fit };
+    if (compact.matches && rect.width) updateOverview();
     $("home-labels").style.fontSize = Math.min(64, Math.max(18, size * 1.12)) + "px";
     for (const { label, row, left } of v.homeLabels) {
       const [x, y] = center((left ? 0 : W - 1) - Math.floor(row / 2), row);
@@ -178,7 +216,7 @@
 
   function buildTerrain() {
     const g = v.geo;
-    const layer = document.createElement("canvas");
+    const layer = v.terrain || document.createElement("canvas");
     layer.width = Math.round(g.w * g.dpr);
     layer.height = Math.round(g.h * g.dpr);
     const ctx = /** @type {CanvasRenderingContext2D} */ (layer.getContext("2d"));
@@ -274,6 +312,11 @@
       else if (f[0] === "ROW") rows.push(f[1]);
       else if (f[0] === "CITY") cities.push([Number(f[2]), Number(f[3]), Number(f[4])]);
     }
+    paintPreview(cv, W, H, rows, cities);
+  }
+
+  /** @param {HTMLCanvasElement} cv @param {number} W @param {number} H @param {string[]} rows @param {number[][]} cities */
+  function paintPreview(cv, W, H, rows, cities) {
     const ctx = /** @type {CanvasRenderingContext2D} */ (cv.getContext("2d"));
     ctx.clearRect(0, 0, cv.width, cv.height);
     if (!W || !H || rows.length < H) return;
@@ -309,6 +352,33 @@
       ctx.fillStyle = playerColor(owner);
       ctx.fill();
     }
+    return { ox, oy, size: s };
+  }
+
+  // The inset uses public terrain and city ownership only. Panning moves
+  // the viewport outline without repainting thousands of preview hexes.
+  let mini = null;
+  function updateOverview() {
+    const g = v.geo, cv = $("mini-map");
+    const whole = v.zoom === 1;
+    $("board").classList.toggle("whole-map", whole);
+    $("board").classList.toggle("tap-zoom", whole && g.size < 22);
+    $("fit-map").setAttribute("aria-pressed", String(whole));
+    $("fit-map").setAttribute("aria-label", whole ? "Return to play scale" : "Show whole map");
+    $("zoom-out").disabled = whole;
+    $("zoom-in").disabled = g.size >= 56;
+    if (whole) return;
+    if (!mini) {
+      const cities = v.info.cities.map(([q, r, owner], i) => [q, r, v.state?.cities[i]?.[0] ?? owner]);
+      mini = paintPreview(cv, v.info.width, v.info.height, v.info.rows, cities);
+    }
+    if (!mini) return;
+    const scale = mini.size / g.size;
+    Object.assign($("mini-window").style, {
+      left: (mini.ox - g.ox * scale) * 100 / cv.width + "%",
+      top: (mini.oy - g.oy * scale) * 100 / cv.height + "%",
+      width: g.w * scale * 100 / cv.width + "%", height: g.h * scale * 100 / cv.height + "%",
+    });
   }
 
   function draw() {
@@ -1540,6 +1610,10 @@
 
   function updateSide() {
     const st = v.state;
+    if (compact.matches && v.geo?.w) {
+      mini = null;
+      updateOverview();
+    }
     const ti = v.pos > 0 ? v.replay.stepTurn[v.pos - 1] : -1;
     const turn = ti >= 0 ? v.replay.turns[ti] : null;
     // In a game being played, the human sees of the opponent only what the
@@ -2456,6 +2530,8 @@
       v.ends = [0].concat(replay.turnStart.slice(1), replay.turns.length ? [steps] : []);
       v.zoom = 1;
       v.pan = [0, 0];
+      viewport = mini = null;
+      firstView = true;
       v.hover = null;
       v.listTurn = -1;
       v.marks = [];
@@ -2511,7 +2587,7 @@
 
   /** In play the map name opens the same navigation used by New game and replays. */
   function syncGameMenu() {
-    $("game-menu").popover = fogged() && $("new-game").hidden ? "auto" : null;
+    $("game-menu").popover = compact.matches || (fogged() && $("new-game").hidden) ? "auto" : null;
   }
 
   /** Fits the page to what is shown: a replay, or a game being played. */
@@ -2717,7 +2793,7 @@
     if ($("game-menu").matches(":popover-open") && /** @type {Element} */ (e.target).closest("button, a, .file-input")) $("game-menu").hidePopover();
   });
   for (const [button, id] of [
-    ["rules-button", "rules"], ["help-button", "help-dialog"], ["live-score", "score-dialog"],
+    ["rules-button", "rules"], ["help-button", "help-dialog"], ["touch-help", "help-dialog"], ["live-score", "score-dialog"],
     ["pilot-settings", "pilot-dialog"], ["this-turn", "turn-dialog"], ["play-last", "last-dialog"],
   ]) {
     const dialog = $(id);
@@ -2771,11 +2847,53 @@
   const board = $("board");
   const canvas = $("canvas");
   const box = $("selection-box");
+  function focusHex(hex, resetScale = false) {
+    const g = v.geo;
+    if (!hex || !g?.w) return;
+    if (resetScale || g.size < 22) v.zoom = Math.max(1, playSize(g.w) / g.fit);
+    v.pan = centerPan(hex, v.zoom * g.fit);
+    redrawAll();
+  }
+  const zoomLimit = () => Math.max(1, 56 / v.geo.fit);
+  $("locate").onclick = () => focusHex(focusTarget(), true);
+  $("fit-map").onclick = () => {
+    if (v.zoom === 1) return focusHex(focusTarget(), true);
+    v.zoom = 1;
+    v.pan = [0, 0];
+    redrawAll();
+  };
+  for (const [id, factor] of [["zoom-in", 1.4], ["zoom-out", 1 / 1.4]]) {
+    $(id).onclick = () => {
+      const old = v.zoom;
+      v.zoom = Math.max(1, Math.min(zoomLimit(), old * Number(factor)));
+      v.pan = v.pan.map(n => n * v.zoom / old);
+      redrawAll();
+    };
+  }
+  $("overview").onclick = e => {
+    if (!mini || !e.detail) return focusHex(focusTarget());
+    const cv = $("mini-map"), rect = cv.getBoundingClientRect();
+    const scale = v.geo.size / mini.size;
+    const x = (e.clientX - rect.left) * cv.width / rect.width;
+    const y = (e.clientY - rect.top) * cv.height / rect.height;
+    v.pan = [(cv.width / 2 - x) * scale, (cv.height / 2 - y) * scale];
+    redrawAll();
+  };
+  compact.addEventListener("change", () => {
+    syncGameMenu();
+    if (v.hover) clearHover();
+    firstView = true;
+    viewport = mini = null;
+    v.zoom = 1;
+    v.pan = [0, 0];
+    redrawAll();
+  });
   /** @type {null | {x: number, y: number, pan: number[], group: boolean, add: boolean, ids: number[]}} */
   let drag = null;
   /** Whether the last press on the map became a drag, so it isn't also a click. */
   let dragged = false;
   canvas.addEventListener("mousedown", (/** @type {MouseEvent} */ e) => {
+    if (touches.size || (compact.matches && e.button === 0)) return;
     if (drag && e.button === 2) {
       dragged = true;
       return stopDrag();
@@ -2822,26 +2940,79 @@
   });
   // Use the actual pointer on hybrid devices. Some browsers send a plain
   // MouseEvent for the click that follows a tap.
-  let tap = false;
+  let tap = false, moved = false, hold = 0, paint = 0;
+  // Rebase the gesture whenever a finger joins or leaves. The map point
+  // underneath the midpoint stays there even when a pinch also pans.
+  const touches = new Map();
+  let gesture = null;
+  function fingers() {
+    const [a, b = a] = touches.values();
+    const rect = canvas.getBoundingClientRect();
+    return { x: (a.x + b.x - rect.left - rect.right) / 2, y: (a.y + b.y - rect.top - rect.bottom) / 2,
+      distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), zoom: v.zoom, pan: v.pan.slice() };
+  }
   canvas.addEventListener("pointerdown", (/** @type {PointerEvent} */ e) => {
-    tap = e.pointerType === "touch" || e.pointerType === "pen";
+    tap = e.pointerType === "touch" || e.pointerType === "pen" || (compact.matches && e.button === 0);
+    if (!touches.size) moved = false;
+    if (!tap || !v.info || e.button !== 0 || !e.buttons) return;
+    e.preventDefault();
+    dragged = false;
+    if (e.isTrusted) canvas.setPointerCapture(e.pointerId);
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    gesture = fingers();
+    clearTimeout(hold);
+    if (touches.size > 1) moved = true;
+    else if (fogged() && !v.play.picking && !v.play.marking) {
+      hold = window.setTimeout(() => {
+        moved = true;
+        const rect = canvas.getBoundingClientRect();
+        const x = e.clientX - rect.left, y = e.clientY - rect.top;
+        const hex = hexAt(x, y);
+        if (hex && fogged() && v.play.kit?.view.friendsAt(hex)) v.play.click(hex, x, y, "toggle");
+      }, 480);
+    }
   });
-  /** @param {MouseEvent} e */
+  canvas.addEventListener("pointermove", e => {
+    if (!touches.has(e.pointerId)) return;
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const now = fingers(), start = gesture;
+    if (!moved && Math.hypot(now.x - start.x, now.y - start.y) < 8) return;
+    moved = true;
+    clearTimeout(hold);
+    v.zoom = Math.max(1, Math.min(zoomLimit(), start.zoom * now.distance / start.distance));
+    const k = v.zoom / start.zoom;
+    v.pan = v.zoom === 1 ? [0, 0] : [now.x - (start.x - start.pan[0]) * k, now.y - (start.y - start.pan[1]) * k];
+    if (!paint) paint = requestAnimationFrame(() => { paint = 0; redrawAll(); });
+  });
+  function releaseFinger(e) {
+    if (!touches.delete(e.pointerId)) return;
+    clearTimeout(hold);
+    if (e.type !== "pointerup") moved = true;
+    gesture = touches.size ? fingers() : null;
+  }
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) canvas.addEventListener(type, releaseFinger);
+  window.addEventListener("blur", () => { touches.clear(); clearTimeout(hold); moved = true; });
+  /** @param {MouseEvent & {pointerType?: string}} e */
   function boardClick(e) {
-    if (!fogged()) return;
     const order = e.type === "contextmenu" || e.metaKey;
-    if (order) e.preventDefault();
-    if (!v.info || dragged) return;
+    if (order && (tap || fogged())) e.preventDefault();
+    if (!v.info || dragged || moved) return;
+    // A long press can open a context menu. A later mouse right-click is
+    // still an explicit order, including when the last input was a tap.
+    if (e.type === "contextmenu" && (touches.size || e.pointerType === "touch" || e.pointerType === "pen")) return;
     // A tap may also synthesize a mousemove just before the click.
     if (tap && v.hover) clearHover();
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left, y = e.clientY - rect.top;
-    v.play.click(hexAt(x, y), x, y, order ? "order" : tap ? "tap" : e.shiftKey ? "toggle" : "select");
+    const hex = hexAt(x, y);
+    if (compact.matches && v.zoom === 1 && v.geo.size < 22) return focusHex(hex, true);
+    if (!fogged()) return;
+    v.play.click(hex, x, y, order ? "order" : tap ? "tap" : e.shiftKey ? "toggle" : "select");
   }
   canvas.addEventListener("click", boardClick);
   canvas.addEventListener("contextmenu", boardClick);
   canvas.addEventListener("mousemove", (/** @type {MouseEvent} */ e) => {
-    if (!v.info || drag) return;
+    if (!v.info || drag || tap || compact.matches) return;
     const rect = canvas.getBoundingClientRect();
     pointer = [e.clientX - rect.left, e.clientY - rect.top];
     const h = hexAt(pointer[0], pointer[1]);
@@ -2866,7 +3037,7 @@
       const mx = e.clientX - rect.left - rect.width / 2;
       const my = e.clientY - rect.top - rect.height / 2;
       const old = v.zoom;
-      v.zoom = Math.max(1, Math.min(8, v.zoom * Math.exp(-e.deltaY * 0.0015)));
+      v.zoom = Math.max(1, Math.min(compact.matches ? zoomLimit() : 8, v.zoom * Math.exp(-e.deltaY * 0.0015)));
       const k = v.zoom / old;
       v.pan = [mx - (mx - v.pan[0]) * k, my - (my - v.pan[1]) * k];
       if (v.zoom === 1) v.pan = [0, 0];
@@ -2875,7 +3046,7 @@
     { passive: false },
   );
   canvas.addEventListener("dblclick", () => {
-    if (fogged()) return; // repeated clicks cycle through a stack
+    if (fogged() || tap) return; // repeated clicks cycle through a stack
     v.zoom = 1;
     v.pan = [0, 0];
     redrawAll();
@@ -2920,6 +3091,7 @@
   new ResizeObserver(drawChart).observe($("chart-box"));
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
     v.dark = e.matches;
+    mini = null;
     redrawAll();
     drawChart();
     if (v.state) updateSide();
@@ -2937,7 +3109,7 @@
 
   // For play.js, tests and embedding: window.bitbathViewer.open(text).
   /** @type {any} */ (window).bitbathViewer = {
-    refreshHover: updateHover, redrawAll,
+    refreshHover: updateHover, redrawAll, compact, focusHex,
     open: openText, syncMode, syncGameMenu, state: v, setPos, $, el, engine, openLive, append, undoOrders, finishLive, animateTo, draw, drawPreview, updateSide, STEP_MS,
     center, hexPath, healthRect, polyline, arrow, centers, playerColor, cssVar, visibleTo, shown, capitalize,
   };

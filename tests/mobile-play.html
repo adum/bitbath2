@@ -1,0 +1,112 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Bitbath mobile play</title>
+<p id="result">Testing mobile play…</p>
+<iframe src="../web/play.html?map=islets&league=minute&bot=naval" title="Phone game" width="390" height="844"></iframe>
+<script>
+"use strict";
+
+async function test() {
+  function check(ok, message) {
+    if (!ok) throw new Error(message);
+  }
+  check(location.protocol === "http:" && (await fetch("/api/account/me")).status === 404,
+    "Run this test on the local server without an account service.");
+  const frame = document.querySelector("iframe"), page = frame.contentWindow, doc = page.document;
+  const viewer = page.bitbathViewer, state = viewer.state;
+  const byId = id => doc.getElementById(id);
+  const box = id => byId(id).getBoundingClientRect();
+  const render = () => new Promise(resolve => page.requestAnimationFrame(() => page.requestAnimationFrame(resolve)));
+  const usable = id => {
+    const b = box(id);
+    return b.height >= 44 && b.top >= 0 && b.bottom <= page.innerHeight && b.left >= 0 && b.right <= page.innerWidth &&
+      byId(id).contains(doc.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+  };
+  check(usable("start") && byId("start-summary").textContent.includes("1 Minute"), "Matchup or Start missing");
+  byId("new-game-close").click();
+  const game = await page.bitbathPlay.start({ map: "islets", bot: "naval", league: "minute", seed: 42, human: 1, rated: false });
+  await render();
+  const city = game.kit.view.myCities()[0];
+  const [q, r] = city.hex;
+  const checkBoard = () => {
+    const [x, y] = viewer.center(q, r);
+    check(state.geo.size * Math.sqrt(3) >= 44, "Hexes are too small to tap");
+    check(doc.elementFromPoint(box("canvas").x + x, box("canvas").y + y) === byId("canvas"), "Home is covered or off screen");
+    check(["next-unit", "end-turn", "undo"].every(usable), "Turn controls are clipped");
+    check(doc.documentElement.scrollWidth <= page.innerWidth, "Page overflows horizontally");
+  };
+  checkBoard();
+  check(state.geo.h > 500 && usable("overview"), "Expected a large board with a minimap");
+  const shortcuts = () => byId("quick-orders").querySelectorAll(".shortcut");
+  check(shortcuts().length === 5, "Expected a shortcut for the city and each starting unit");
+  shortcuts()[1].click();
+  check(game.sel.unit === 1 && doc.querySelector(".quick-detail"), "Infantry shortcut did not select the unit");
+
+  const send = (type, id, [x, y]) => {
+    const rect = box("canvas");
+    byId("canvas").dispatchEvent(new page.PointerEvent(type, {
+      clientX: rect.left + x, clientY: rect.top + y, bubbles: true, cancelable: true,
+      pointerType: "touch", pointerId: id, buttons: type === "pointerdown" || type === "pointermove" ? 1 : 0,
+    }));
+  };
+  const tap = at => {
+    for (const type of ["pointerdown", "pointerup", "click"]) send(type, 1, at);
+  };
+  // Dispatch compatibility clicks even after gestures, where browsers can differ.
+  const oldPan = state.pan.slice(), oldZoom = state.zoom;
+  send("pointerdown", 1, [230, 260]);
+  send("pointermove", 1, [160, 200]);
+  send("pointerup", 1, [160, 200]);
+  await render();
+  send("click", 1, viewer.center(q + 1, r));
+  check(state.pan[0] < oldPan[0] && state.pan[1] < oldPan[1], "Drag did not pan the board");
+  send("pointerdown", 1, [120, 180]);
+  send("pointerdown", 2, [210, 180]);
+  send("pointermove", 2, [245, 180]);
+  send("pointerup", 2, [245, 180]);
+  send("pointerup", 1, [120, 180]);
+  await render();
+  send("click", 1, viewer.center(q + 1, r));
+  check(state.zoom > oldZoom, "Pinch did not zoom");
+  byId("locate").click();
+  byId("fit-map").click();
+  check(state.zoom === 1 && box("map-hint").width, "Whole map mode is missing");
+  tap(viewer.center(q + 1, r));
+  check(state.zoom > 1 && !game.turn.orders.length && game.sel?.unit === 1, "Navigation issued an order or lost the selection");
+  tap(viewer.center(q + 1, r));
+  check(game.turn.orders.length === 1 && !byId("undo").disabled, "Tap did not move infantry");
+  byId("undo").click();
+  await render();
+  check(!game.turn.orders.length, "Touch move could not be undone");
+  byId("tray-units").click();
+  shortcuts()[0].click();
+  check(doc.querySelector(".sel-build").offsetHeight && usable("end-turn"), "Opening a city hid builds or turn controls");
+  byId("next-unit").click();
+  const selected = game.sel.unit;
+  for (const [width, height] of [[844, 390], [320, 568]]) {
+    frame.width = width;
+    frame.height = height;
+    await render();
+    checkBoard();
+    check(game.sel.unit === selected, "Rotation dropped the selection");
+    if (width > height) check(state.geo.w > 440 && state.geo.h > 290, "Landscape controls squeezed the board");
+  }
+  byId("tray-pilot").click();
+  byId("pilot-suggest").click();
+  await render();
+  check(doc.querySelector(".plan-list")?.offsetHeight && usable("pilot-accept") && usable("pilot-dismiss"), "Suggestions are inaccessible");
+  byId("pilot-dismiss").click();
+  byId("tray-history").click();
+  check(usable("this-turn") && usable("end-turn"), "History or turn controls are inaccessible");
+  byId("end-turn").click();
+  check(usable("action-cancel") && usable("action-confirm") && box("action-confirm").bottom < box("end-turn").top,
+    "The confirmation should be reachable and clear of an accidental double tap");
+  byId("action-cancel").click();
+}
+
+window.addEventListener("load", () => {
+  const result = document.getElementById("result");
+  test().then(() => result.textContent = "PASS — Mobile map gestures, orders, panels and rotation",
+    error => { result.textContent = "FAIL — " + error.message; throw error; });
+});
+</script>

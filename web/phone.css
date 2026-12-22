@@ -1,0 +1,280 @@
+/* Touch controls share the live game and replay canvases with desktop. */
+@scope (#arena) {
+  .phone { display: none; }
+  #map-name small { font: inherit; }
+  #map-name small::before { content: " · "; }
+  #canvas { touch-action: none; user-select: none; -webkit-touch-callout: none; }
+  :scope { padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+}
+
+/* Keep in sync with the compact media query in viewer.js. */
+@media (max-width: 800px), (max-width: 960px) and (max-height: 540px) {
+  @scope (#arena) {
+    :scope {
+      --safe: env(safe-area-inset-bottom, 0px);
+      --glass: color-mix(in srgb, var(--panel) 96%, transparent);
+      --tool-shadow: 0 2px 7px #17283c24, 0 0 0 1px #17283c14;
+      --tint: color-mix(in srgb, var(--accent) 9%, var(--panel));
+      --tray: calc(186px + var(--safe));
+      -webkit-text-size-adjust: 100%;
+    }
+    button, label, select, summary { touch-action: manipulation; }
+    button, select { min-height: 44px; }
+    select, input[type="number"], #carry-amount, .task-field select { font-size: 16px; }
+    .phone svg, svg.phone {
+      width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8;
+      stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0;
+    }
+    /* The game menu keeps account links and infrequent actions off the map. */
+    header, :scope.live:not(.choosing) header { padding: 2px 10px; gap: 0 6px; min-height: 48px; }
+    .header-main { gap: 8px; }
+    .header-tools { gap: 0; align-self: center; }
+    .header-tools button { width: 40px; }
+    #map-button, :scope.live:not(.choosing) #map-button {
+      display: inline-flex; align-items: center; gap: 7px; border: 0; background: none;
+      text-align: left; padding: 0 4px; line-height: 1.2; font-weight: 650;
+    }
+    #map-name, #help-button, :scope.live:not(.choosing) #help-button, #map-name small::before,
+    :scope.choosing #new-game-button, :scope:not(.live) #map-info { display: none; }
+    #menu-label, :scope.live:not(.choosing) :is(#map-name, #touch-help), #touch-guide { display: block; }
+    #map-name small { display: block; font-size: 11px; font-weight: 500; color: var(--muted); margin-top: 2px; }
+    #game-menu[popover] { inset: calc(48px + env(safe-area-inset-top)) auto auto max(8px, env(safe-area-inset-left)); }
+    #game-menu[popover] :is(a, button, label) { display: flex; align-items: center; min-height: 44px; }
+    :scope:not(.live) #game-menu #touch-help, :scope.choosing #game-menu #touch-help { display: none; }
+    #game-menu[popover] .notify-turns { flex-wrap: wrap; }
+    :scope.live:not(.choosing) :is(#menu-label, .brand span), #desktop-guide, #live-help dl, #live-help h3, #live-help section,
+    #game kbd, #action-confirm kbd { display: none; }
+    :scope.live:not(.choosing) header { display: flex; flex-wrap: wrap; }
+    :scope.live:not(.choosing) :is(.header-main, #live-score) { display: contents; }
+    #live-score .city-score {
+      flex: 1; min-width: 0; justify-content: center; align-items: center; gap: 9px;
+      font-size: 0; height: 44px;
+    }
+    #live-score .city-score > span {
+      display: block; font-size: 13px; padding: 4px 7px; margin: 0 -2px; overflow: hidden; text-overflow: ellipsis;
+    }
+    #live-score #score-you { flex-shrink: 0; }
+    #live-score .city-score > b { font-size: 15px; }
+    #live-score #score-foe { max-width: 26vw; }
+    #resources {
+      display: flex; align-items: center; justify-content: space-evenly; order: 1; width: 100%; margin: 0;
+      padding-block: 5px 6px; gap: 0; border-top: 1px solid var(--border); font-size: 12px;
+    }
+    #resources span { flex: 1; text-align: center; }
+    #resources span + span { border-left: 1px solid var(--border); }
+    #resources b { font-size: 14px; }
+    #match-rating { display: none; }
+    #draw-alert, #recording-status, #rating-result { order: 2; overflow-wrap: anywhere; }
+
+    /* New game. Keep the chosen matchup and Start reachable while browsing. */
+    .new-game-page { padding: 14px 14px 0; }
+    .new-game-head { gap: 8px; margin-bottom: 10px; }
+    .new-game-head a { font-size: 13px; }
+    #new-game-body { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+    #new-game-main { display: contents; }
+    #map-pane, #opponent-pane { margin-bottom: 8px; min-width: 0; }
+    #map-size { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 128px;
+      overflow-x: auto; padding: 3px; margin: -3px; scrollbar-width: none; scroll-snap-type: x proximity; }
+    .map-card { scroll-snap-align: start; }
+    .map-dims { font-size: 11px; }
+    .rating-choice label { min-height: 44px; }
+    .opp-row { min-height: 46px; }
+    #new-game-body :is(input, select):not([type="radio"]) { min-height: 44px; font-size: 16px; }
+    #new-game-body .hint { font-size: 13px; line-height: 1.45; }
+    #map-pane, #league-label, #league-choice, #league-hint { order: -1; }
+    #league-hint { margin: 0 0 10px; }
+    #picked { border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+    #new-game-foot {
+      position: sticky; bottom: 0; z-index: 2; background: var(--panel); margin: 14px -14px 0;
+      border-top: 1px solid var(--border); box-shadow: 0 -4px 12px #12213c09;
+      grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 10px 14px calc(10px + var(--safe));
+    }
+    #new-game-error, #new-game-abandon { grid-column: 1 / -1; }
+    #start-summary { display: grid; }
+    #start-summary b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #start-summary span { font-size: 12px; color: var(--muted); }
+    #start { width: auto; min-width: 126px; min-height: 46px; margin: 0; border-radius: 10px; }
+    #new-game { scroll-padding-bottom: 90px; }
+
+    /* The board keeps the same dimensions when the panel opens. */
+    :scope.live .game-layout { flex-direction: column; position: relative; }
+    #board { min-height: 0; isolation: isolate; }
+    #map-tools, #overview, #map-hint, :scope.live .turn-line {
+      position: absolute; z-index: 2; background: var(--glass); border: 0; border-radius: 12px;
+      box-shadow: var(--tool-shadow); user-select: none;
+    }
+    :scope.has-match #map-tools {
+      display: grid; bottom: 12px; right: 12px; padding: 0 4px;
+    }
+    #map-tools button { border: 0; color: var(--text); background: none; width: 44px; padding: 0; display: grid; place-items: center; }
+    #map-tools button + button { border-radius: 0; border-top: 1px solid var(--border); }
+    #map-tools button:active, #map-tools [aria-pressed="true"] { color: var(--accent); }
+    :scope.has-match #board:not(.whole-map) #overview {
+      display: block; width: clamp(94px, 30vw, 132px); aspect-ratio: 248 / 164; bottom: 12px; left: 12px;
+      border: 3px solid var(--panel); padding: 0; overflow: hidden; background: var(--bg); border-radius: 10px;
+    }
+    #mini-window { position: absolute; border: 2px solid white; border-radius: 3px; pointer-events: none;
+      box-shadow: 0 0 0 1px #0b192a9c, 0 0 0 200px #0b192a59; }
+    :scope.has-match #board.whole-map #map-hint { display: block; bottom: 14px; left: 12px; padding: 8px 12px; font-size: 12px; pointer-events: none; }
+    :scope:not(.live) #locate, #board.whole-map :is(#zoom-in, #zoom-out, #locate) { display: none; }
+    #board.whole-map #fit-map { border: 0; }
+    :scope.has-match #board.whole-map:not(.tap-zoom) #map-hint { display: none; }
+    #board #menu { max-width: calc(100% - 8px); max-height: 90%; overflow-y: auto; }
+    #menu button { white-space: normal; }
+    :scope.live #turn-panel { display: contents; }
+    :scope.live .turn-line {
+      top: 12px; left: 12px; padding: 7px 11px; pointer-events: none; border-radius: 10px;
+      max-width: calc(100% - 24px); gap: 8px;
+    }
+    :scope.live #play-status { font-size: 13px; font-weight: 650; }
+    :scope.live #play-round { font-size: 12px; border-left: 1px solid var(--border); padding-left: 8px; }
+    #agent-clock:not([hidden]) { order: 2; padding-inline: 12px; }
+    :scope.live #turn-banner { display: none; }
+    #board :is(#hover-card, #forecast) { display: none; }
+    /* Compact roster, selection and expandable inspector. */
+    :scope:not(.live) #game :is(#tray-tools, #quick-orders) { display: none; }
+    :scope.live #side {
+      flex: 0 0 var(--tray); display: flex; flex-direction: column; justify-content: flex-end; overflow: visible;
+      z-index: 2; width: auto; min-height: 0; max-height: none; padding: 0; border: none; background: none; --pad: 14px;
+    }
+    :scope.live #game {
+      display: flex; flex-direction: column; flex: none; height: auto; min-width: 0;
+      background: var(--panel); border-radius: 18px 18px 0 0; box-shadow: 0 -3px 16px #14233f19;
+    }
+    #tray-tools {
+      display: flex; align-items: stretch; height: 48px; border-bottom: 1px solid var(--border); padding: 0 5px;
+      touch-action: none; user-select: none;
+    }
+    #tray-tools button {
+      display: flex; align-items: center; justify-content: center; gap: 5px; padding: 0 5px;
+      border: 0; border-radius: 0; color: var(--muted); font-size: 13px; font-weight: 550; flex: 1 0 auto;
+    }
+    #tray-tools svg { width: 17px; height: 17px; }
+    #tray-tools #tray-toggle { flex: 0 0 42px; }
+    #tray-toggle[aria-expanded=true] svg { transform: rotate(180deg); }
+    #tray-tools #ready-count { font-size: 12px; background: var(--tint); color: var(--accent); border-radius: 5px; padding: 1px 5px; }
+    #tray-history.unread::after { content: ""; width: 6px; height: 6px; background: var(--p1); border-radius: 50%; }
+    #tray-tools button[aria-expanded=true]:not(#tray-toggle), #game[data-panel=""] #tray-units {
+      box-shadow: inset 0 -2px var(--accent); color: var(--accent);
+    }
+    #game[data-panel=""] #quick-orders {
+      display: flex; gap: 3px; height: 74px; align-items: center; overflow-x: auto; padding: 4px 9px; scrollbar-width: none;
+    }
+    #game[data-panel=""]:has(#play-note button) #quick-orders { display: none; }
+    #game[data-panel=""]:has(#play-note button) #inspector { min-height: 74px; display: grid; }
+    #quick-orders button { display: flex; align-items: center; justify-content: center; padding: 4px; border: none; border-radius: 9px; }
+    #quick-orders .shortcut { flex: 1 0 68px; flex-direction: column; gap: 4px; font-size: 12px; white-space: nowrap; height: 62px; }
+    #quick-orders .shortcut:not(.available) { color: var(--muted); }
+    #quick-orders .shortcut:not(.available) .piece-icon { opacity: .58; }
+    #quick-orders .city-icon { width: 30px; height: 30px; font-size: 21px; }
+    #quick-orders .quick-detail { flex: 1; justify-content: flex-start; gap: 9px; text-align: left; min-width: 0; }
+    .quick-detail strong { display: block; font-weight: 650; font-size: 15px; }
+    .quick-detail strong::after { content: "›"; color: var(--muted); margin-left: 6px; }
+    .quick-detail small { font-size: 12px; color: var(--muted); line-height: 1.3; display: block; }
+    #game #quick-orders button.quick-move { color: var(--accent); font-weight: 600; padding: 0 13px; background: var(--tint); }
+    #quick-orders button.quick-clear { width: 44px; font-size: 22px; color: var(--muted); }
+    #game:not([data-panel="units"]) #selection, #game:not([data-panel="pilot"]) #pilot,
+    #game:not([data-panel="history"]) #history { display: none; }
+    #game #inspector { max-height: min(45dvh, 410px); overscroll-behavior: contain; }
+    #game[data-panel="pilot"] #selection:has(.plan-list) { display: block; }
+    #game[data-panel="pilot"] #inspector { max-height: min(26dvh, 200px); }
+    #game #selection { font-size: 14px; padding-block: 6px 14px; }
+    #selection :is(.sel-unit, .sel-link, .sel-row button, .passenger-row button, .route-card button) { min-height: 44px; }
+    #selection:has(.sel-build) { display: flex; flex-direction: column; }
+    #selection:has(.sel-build) .sel-place { order: 1; }
+    #selection .sel-tile { min-height: 54px; }
+    #selection .sel-tile kbd { display: none; }
+    #pilot, #history { padding: 4px 14px 10px; border: 0; }
+    #history { display: block; }
+    #history button, #game #pilot-body button { min-height: 44px; font-size: 14px; }
+    #history span { display: inline; }
+    #history #replay-last { flex: none; }
+    #game #play-buttons {
+      order: 3; display: flex; margin: 0; gap: 8px; padding: 7px 12px calc(11px + var(--safe));
+    }
+    #game #play-buttons button {
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      font-size: 15px; font-weight: 600; min-height: 46px; border-radius: 10px;
+    }
+    #play-buttons svg.phone { display: inline-block; width: 17px; height: 17px; }
+    :scope.live #game #play-buttons #undo { flex: 0 0 76px; font-size: 14px; }
+    #game button:not(:disabled):active { filter: brightness(.92); }
+    .live-dialog button, .dialog-head button, #action-info .end-summary .sel-unit { min-height: 44px; }
+    :scope.live #action-dialog .action-buttons button { min-height: 46px; font-size: 15px; border-radius: 10px; }
+    .dialog-head button { min-width: 44px; }
+    dialog { max-height: calc(100dvh - 32px - var(--safe)); }
+    footer { padding-bottom: calc(6px + var(--safe)); }
+    #transport { flex-wrap: nowrap; }
+    #transport button { flex: 1; padding-inline: 0; }
+    #slider { min-height: 28px; }
+    @media (max-width: 370px) {
+      :scope.live:not(.choosing) header { padding-inline: 5px; gap: 0 3px; }
+      #live-score .city-score { gap: 5px; }
+      #live-score .city-score > span { padding: 4px; }
+      #live-score #score-foe { max-width: 22vw; }
+      #tray-tools button { font-size: 12px; gap: 3px; padding-inline: 3px; }
+      #quick-orders .shortcut { flex-basis: 59px; font-size: 11px; padding-inline: 1px; }
+      #game[data-panel=""] #quick-orders { padding-inline: 5px; }
+      #game #play-buttons { gap: 6px; padding-inline: 8px; }
+      #game #play-buttons button { font-size: 14px; }
+      #play-buttons svg.phone { display: none; }
+      #start { min-width: 96px; }
+    }
+    @media (max-height: 630px) {
+      #map-tools button { width: 40px; }
+      #board #map-tools { right: 6px; bottom: 6px; }
+      #game #inspector { max-height: min(44dvh, calc(100dvh - 244px)); }
+    }
+    @media (min-height: 541px), (max-width: 559px) {
+      /* Keep confirmation close, but out of the path of a second tap on End turn. */
+      #action-dialog[open] {
+        margin: auto auto calc(62px + var(--safe));
+        max-height: calc(100dvh - 86px - var(--safe) - env(safe-area-inset-top));
+        border-radius: 16px;
+      }
+      /* Keep the shortcuts in place as the panel grows over the board. */
+      :scope.live .game-layout:has(#game[data-panel]:not([data-panel=""])) #board :is(#overview, #map-tools, #map-hint) { display: none; }
+      /* The turn report highlights events on the board as you read it. */
+      :scope.live:has(#last-dialog[open]) #side { flex-basis: max(var(--tray), 40dvh); }
+      #last-dialog {
+        margin: auto 0 0; width: 100%; max-width: 100%; max-height: max(var(--tray), 40dvh);
+        padding-bottom: var(--safe); border-radius: 18px 18px 0 0;
+      }
+    }
+    @media (min-width: 560px) and (max-height: 540px) {
+      /* Landscape phones use the short edge for commands, keeping the map full height. */
+      :scope.live:not(.choosing) header { flex-wrap: nowrap; padding-block: 1px; }
+      #resources { order: 0; flex: 1; border: 0; padding: 0; }
+      #live-score .city-score { gap: 6px; flex: .8; }
+      #live-score #score-foe { max-width: 16vw; }
+      #live-score #resources { font-size: 11px; }
+      #live-score #resources b { font-size: 13px; }
+      :scope.live .game-layout { flex-direction: row; }
+      :scope.live #side { flex-basis: clamp(258px, 36vw, 320px); background: var(--panel); border-left: 1px solid var(--border); }
+      #last-dialog { margin: auto env(safe-area-inset-right) auto auto; width: clamp(258px, 36vw, 320px); max-height: 96dvh; }
+      :scope.live #game { height: 100%; border-radius: 0; box-shadow: none; }
+      :scope.live .turn-line { position: static; order: -1; border-radius: 0; box-shadow: none; background: var(--bg); max-width: none; }
+      #tray-tools button { gap: 4px; font-size: 12px; padding-inline: 3px; }
+      #tray-tools #tray-toggle { flex-basis: 36px; }
+      #tray-tools button:not(#tray-toggle) svg, #play-buttons svg.phone { display: none; }
+      #game[data-panel=""] #quick-orders {
+        flex: 0 1 auto; height: auto; flex-wrap: wrap; overflow-y: auto; padding-top: 8px;
+      }
+      #quick-orders .shortcut { flex: 0 0 calc(33.333% - 2px); }
+      #game #inspector { max-height: none; }
+      #game #play-buttons { margin-top: auto; padding-inline: 7px; gap: 5px; }
+      #game #play-buttons button { font-size: 13px; }
+      :scope.live #game #play-buttons #undo { flex-basis: 60px; font-size: 13px; }
+      #game #pilot-body button { font-size: 12px; padding-inline: 2px; }
+      :scope.has-match #board:not(.whole-map) #overview { width: 96px; left: 8px; bottom: 8px; }
+      :scope.has-match #board #map-tools { grid-auto-flow: column; padding: 0; bottom: 8px; right: 8px; }
+      #map-tools button + button { border: none; border-left: 1px solid var(--border); }
+      :scope.has-match #board.whole-map #map-hint { font-size: 11px; }
+      @media (max-width: 690px) {
+        #live-score #resources b { display: block; }
+        #live-score .city-score > span { padding: 3px 4px; font-size: 12px; }
+        #map-tools button { width: 36px; }
+      }
+    }
+  }
+}
