@@ -817,11 +817,17 @@ test("a login takes the account's name or its email", async () => {
   assert.deepEqual((await login({ email: "alice@example.test", password: "a's" }))[1].user, alice);
   assert.deepEqual((await login({ email: "Alice", password: "a's" }))[1].user, alice);
 
-  // A wrong password, and a name or an email that no account has, get one answer.
+  // An unknown username identifies the field to correct, including for older clients.
+  const missing = [401, { error: "That username doesn’t exist. Check the spelling or try your email.", field: "login" }];
+  for (const who of ["Carol", " Alic ", "Al%", "_lice", "Bob", "@carol"])
+    assert.deepEqual(await login({ login: who, password: "a's" }), missing, who);
+  assert.deepEqual(await login({ email: "Carol", password: "a's" }), missing);
+
+  // Wrong passwords and unknown email addresses still have the same response.
   const wrong = [401, { error: "Username, email or password is incorrect." }];
-  for (const [who, password] of [["Alice", "b's"], ["alice@example.test", "b's"], ["Carol", "a's"],
-      ["carol@example.test", "a's"], ["Alic", "a's"], ["Al%", "a's"], ["_lice", "a's"], ["Bob", "b's"]])
-    assert.deepEqual(await login({ login: who, password }), wrong, who);
+  for (const who of ["Alice", "alice@example.test", " CAROL@example.test "])
+    assert.deepEqual(await login({ login: who, password: "b's" }), wrong, who);
+  assert.deepEqual(await login({ email: "carol@example.test", password: "a's" }), wrong);
 
   // What is no login at all.
   for (const data of [{ login: "", password: "a's" }, { login: "   ", password: "a's" }, { password: "a's" },

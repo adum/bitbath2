@@ -57,11 +57,15 @@ const PlayerAccount = (() => {
     else Object.assign(session, { user, ratings });
     return session;
   }
+  function clearStatus() {
+    status.textContent = "";
+    emailField.removeAttribute("aria-invalid");
+  }
   function render(view) {
     mode = view;
     const registering = view === "register";
     title.textContent = registering ? "Create account" : "Log in";
-    status.textContent = "";
+    clearStatus();
     nameField.parentElement.hidden = !registering;
     nameField.required = registering;
     // Logging in takes the account's name or its email. Registering needs the email.
@@ -78,9 +82,9 @@ const PlayerAccount = (() => {
     dialog.setAttribute("aria-labelledby", "account-title");
     dialog.innerHTML = '<div class="account-head"><h2 id="account-title"></h2><button type="button" class="account-close" aria-label="Close">×</button></div>' +
       '<form class="account-form"><label>Username<input name="name" autocomplete="nickname" maxlength="48"></label>' +
-      '<label>Email<input name="email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" required></label>' +
+      '<label>Email<input name="email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" aria-errormessage="account-error" required></label>' +
       '<label>Password<input name="password" type="password" required></label><button class="account-submit"></button></form>' +
-      '<p class="account-status" role="status"></p><button type="button" class="account-toggle"></button>';
+      '<p class="account-status" id="account-error" role="status"></p><button type="button" class="account-toggle"></button>';
     document.body.append(dialog);
     form = dialog.querySelector("form");
     [nameField, emailField, passwordField] = form.querySelectorAll("input");
@@ -88,6 +92,7 @@ const PlayerAccount = (() => {
     submit = form.querySelector("button");
     toggle = dialog.querySelector(".account-toggle");
     status = dialog.querySelector("[role=status]");
+    emailField.addEventListener("input", clearStatus);
     dialog.querySelector(".account-close").onclick = () => dialog.close();
     toggle.onclick = () => { render(mode === "login" ? "register" : "login"); (mode === "register" ? nameField : emailField).focus(); };
     dialog.addEventListener("close", () => {
@@ -98,6 +103,7 @@ const PlayerAccount = (() => {
     form.onsubmit = async event => {
       event.preventDefault();
       if (submit.disabled) return;
+      clearStatus();
       submit.disabled = toggle.disabled = true;
       const input = mode === "register"
         ? { name: nameField.value, email: emailField.value, password: passwordField.value }
@@ -105,6 +111,14 @@ const PlayerAccount = (() => {
       try {
         const res = await fetch("/api/account/" + mode, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
         const data = await res.json();
+        if (!res.ok && data.field === "login") {
+          if (dialog.open && mode === "login" && emailField.value === input.login) {
+            status.textContent = data.error;
+            emailField.setAttribute("aria-invalid", "true");
+            emailField.focus();
+          }
+          return;
+        }
         if (!res.ok) throw new Error(data.error);
         localStorage.setItem(key, data.token);
         changed(data);

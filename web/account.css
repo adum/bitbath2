@@ -13,6 +13,7 @@ dialog.account-dialog { box-sizing: border-box; width: min(23rem, calc(100vw - 2
 .account-form, .account-form label { display: grid; gap: 5px; }
 .account-form { gap: 12px; }
 .account-form input { box-sizing: border-box; width: 100%; padding: 8px 10px; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--control-border, var(--border)); border-radius: 4px; }
+.account-form input[aria-invalid="true"] { border-color: var(--danger, #b42318); }
 .account-submit { background: var(--action, #255cbb); color: #fff; border: 0; border-radius: 4px; padding: 8px; }
 .account-status { margin: 10px 0; overflow-wrap: anywhere; }
 .account-status:empty { display: none; }

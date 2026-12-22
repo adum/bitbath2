@@ -34,6 +34,7 @@ async function currentUser(db, request) {
 // A name as it is kept and compared: one space wherever it has spaces, none
 // at its ends, and its accented letters each in one piece.
 const named = text => text.normalize("NFC").replace(/\s+/g, " ").trim();
+const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 async function account(db, action, request) {
   if (action === "me" && request.method === "GET") {
@@ -62,7 +63,7 @@ async function account(db, action, request) {
   const who = typeof body?.login === "string" ? body.login.trim() : typeof body?.email === "string" ? body.email.trim() : "";
   if (typeof password !== "string" || !password.length) return json({ error: "Enter a password." }, 400);
   if (action === "register") {
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 || !name || name.length > 48)
+    if (!emailPattern.test(email) || email.length > 254 || !name || name.length > 48)
       return json({ error: "Enter a username, a valid email, and a password." }, 400);
   } else if (!who || who.length > 254) {
     return json({ error: "Enter your username or email, and your password." }, 400);
@@ -96,7 +97,12 @@ async function account(db, action, request) {
       return json({ error: "More than one account has that username. Log in with your email." }, 409);
     const [, rounds, salt, expected] = row?.password_hash.split("$") || ["", "100000", "0".repeat(32), "0".repeat(64)];
     const derived = await hashPassword(password, salt, Number(rounds));
-    if (!matches(derived, expected) || !row) return json({ error: "Username, email or password is incorrect." }, 401);
+    if (!matches(derived, expected) || !row) {
+      // Give feedback on public usernames without revealing whether an email is registered.
+      if (!row && !emailPattern.test(who))
+        return json({ error: "That username doesn’t exist. Check the spelling or try your email.", field: "login" }, 401);
+      return json({ error: "Username, email or password is incorrect." }, 401);
+    }
     user = { id: row.id, name: row.name, email: row.email };
   }
   writes.push(db.prepare("INSERT INTO sessions (token_hash, account_id, expires) SELECT ?, id, ? FROM accounts WHERE id = ? RETURNING account_id")
