@@ -40,7 +40,7 @@ Then open `web/play.html` in a browser and choose a replay file, or drop one on 
 
 ## Playing by hand
 
-Open [the Bitbath homepage](web/index.html) after running `python scripts/build_web.py`. Islets has two continuous leagues. **Fast** gives each bot one second per turn plus banked time. **1 Minute** gives it 60 seconds per turn with no bank. Humans are always untimed. **Play Islets** and **Challenges** carry the selected league into match setup. Micro keeps its own leaderboard.
+Open [the Bitbath homepage](web/index.html) after running `python scripts/build_web.py`. The site defaults to **1 Minute** on Islets, giving each bot 60 seconds per turn with no bank. **Fast** gives each bot one second per turn plus banked time. Humans are always untimed. **Play Islets** and **Challenges** carry the selected league into match setup. Micro keeps its own leaderboard.
 
 Each league has one overall ranking. Filter **Rankings** or **Games** by group or player type. The filters preserve overall ranks and match either seat of a finished game. A player’s name opens their profile. A replay opens in the [viewer](web/play.html).
 

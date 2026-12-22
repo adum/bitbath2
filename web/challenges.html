@@ -22,7 +22,7 @@
       <form id="challenge-form">
         <div class="player-field" id="player-field"><label>Find a player<input id="search" type="search" placeholder="Search by name" maxlength="48"></label>
           <label>Opponent<select id="recipient" required></select></label></div>
-        <div class="challenge-options"><label>Map and league<select id="map"><option value="islets">Islets · Fast</option><option value="minute">Islets · 1 Minute</option><option value="micro">Micro</option></select></label>
+        <div class="challenge-options"><label>Map and league<select id="map"><option value="islets">Islets · Fast</option><option value="minute" selected>Islets · 1 Minute</option><option value="micro">Micro</option></select></label>
           <label>Match type<select id="mode"><option value="rated">Rated</option><option value="unrated">Unrated</option></select></label>
           <button class="play-map" type="submit">Send challenge</button></div>
         <p class="muted">Both players are untimed. Rated games count toward both players’ Elo in the selected league.</p>
@@ -30,4 +30,4 @@
       </form>
     </section>
   </div>
-</main><script src="account.js"></script><script src="challenges.js"></script></body></html>
+</main><script src="account.js"></script><script src="leagues.js"></script><script src="challenges.js"></script></body></html>

@@ -3,12 +3,12 @@
   const $ = id => document.getElementById(id);
   const query = new URLSearchParams(location.search);
   const requested = query.get("id");
-  const league = query.get("league") === "minute" ? "minute" : "fast";
-  const ladder = query.get("map") === "micro" ? "micro" : league === "minute" ? "minute" : "islets";
-  if (league === "minute") {
-    for (const a of document.querySelectorAll('nav a[href="/"], nav a[href="play.html"], nav a[href="humans.html"], nav [data-challenges], #new-match'))
-      a.search = "map=islets&league=minute";
-  }
+  const map = query.get("map") === "micro" ? "micro" : "islets";
+  const league = BitbathLeagues.pageLeague(query);
+  const ladder = league === "minute" ? "minute" : map;
+  const context = new URLSearchParams({ map, league }).toString();
+  for (const a of document.querySelectorAll('nav a[href="/"], nav a[href="play.html"], nav a[href="humans.html"], nav [data-challenges], #new-match'))
+    a.search = context;
   const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
   let version = 0, keyRequest = 0;
   function el(tag, text) {
@@ -128,7 +128,7 @@
       $("details").hidden = false;
       RatingHistory.show(data.ratingHistory, ladder);
       if (!PlayerAccount.local && session?.user.id !== id) {
-        $("challenge-player").href="challenges.html?"+new URLSearchParams({player:id,league});
+        $("challenge-player").href="challenges.html?"+new URLSearchParams({player:id,map,league});
         $("challenge-player").hidden=false;
       }
       if (session?.user.id === id) {

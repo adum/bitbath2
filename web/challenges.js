@@ -3,7 +3,7 @@
   const $ = id => document.getElementById(id);
   const params = new URLSearchParams(location.search), selected = params.get("player");
   if (params.get("map")==="micro") $("map").value="micro";
-  else if (params.get("league")==="minute") $("map").value="minute";
+  else $("map").value=BitbathLeagues.pageLeague(params)==="minute"?"minute":"islets";
   if (params.get("mode")==="unrated") $("mode").value="unrated";
   let session, version = 0, searchSeq = 0, pollSeq = 0, timer;
   const date = new Intl.DateTimeFormat(undefined,{month:"short",day:"numeric"});

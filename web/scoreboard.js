@@ -94,7 +94,8 @@
   function playerLink(id, name, game) {
     if (!id) return name;
     const link = document.createElement("a");
-    link.href = PlayerAccount.profileUrl(id) + (game?.map === "Micro" ? "&map=micro" : game?.league === "minute" ? "&league=minute" : "");
+    link.href = PlayerAccount.profileUrl(id);
+    if (game) link.search += game.map === "Micro" ? "&map=micro" : "&league=" + (game.league || "fast");
     link.textContent = name;
     return link;
   }
@@ -103,19 +104,20 @@
   const ladder = g => g.map === "Islets" ? (g.league === "minute" ? "1 Minute" : "Fast") : g.map;
   const gameLabel = g => g.map === "Islets" ? "Islets · " + ladder(g) : g.map;
   const params = new URLSearchParams(location.search);
-  let selected = params.get("map") === "micro" ? "Micro" : params.get("league") === "minute" ? "1 Minute" : "Fast", ladders = [];
+  let selected = params.get("map") === "micro" ? "Micro" : BitbathLeagues.names[BitbathLeagues.pageLeague(params)];
+  let ladders;
   function showLadder() {
     const all = selected === "all";
-    const query = selected === "Micro" ? "?map=micro" : selected === "1 Minute" ? "?league=minute" : "?league=fast";
+    const query = selected === "Micro" ? "?map=micro" : selected === "Fast" ? "?league=fast" : "?league=minute";
     document.querySelector("nav a").href = "index.html" + query;
     document.querySelector("nav [data-challenges]").href = "challenges.html" + query;
-    document.querySelector('nav a[href^="play.html"]').href = "play.html" + query;
+    document.getElementById("nav-play").search = query;
     document.getElementById("all-standings").hidden = !all;
     document.getElementById("rated-standings").hidden = all;
     for (const button of document.querySelectorAll("[data-ladder]")) button.setAttribute("aria-pressed", String(button.dataset.ladder === selected));
     document.getElementById("standings-note").textContent = all ? "Ranked by wins, then win rate in finished games." :
       "A question mark indicates a provisional rating. Hover over a rating or open a profile to see the 90% range.";
-    if (all) return;
+    if (all || !ladders) return;
     document.getElementById("elo-table").setAttribute("aria-label", selected + " human ratings");
     display("rating-rows", ladders.filter(p => ladder(p) === selected).map(p => {
       const elo = document.createElement("span");
@@ -126,6 +128,7 @@
     }), 4, "No rated " + selected + " games have finished yet.");
   }
   for (const button of document.querySelectorAll("[data-ladder]")) button.onclick = () => { selected = button.dataset.ladder; showLadder(); };
+  showLadder();
   async function refresh() {
     if (loading || document.hidden || location.protocol === "file:") return;
     loading = true;

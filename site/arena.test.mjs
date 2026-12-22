@@ -8,6 +8,16 @@ import { prior, againstBot, againstHuman, estimate, provisionalThreshold } from 
 import leagues from "../web/leagues.js";
 import ranked from "../web/ranked-maps.js";
 
+test("Islets pages default to 1 Minute and respect explicit Fast and Micro links", () => {
+  const league = query => leagues.pageLeague(new URLSearchParams(query));
+  assert.equal(league(""), "minute");
+  assert.equal(league("map=islets&view=games"), "minute");
+  assert.equal(league("league=minute"), "minute");
+  assert.equal(league("league=fast"), "fast");
+  assert.equal(league("map=micro"), "fast");
+  assert.equal(league("map=micro&league=minute"), "fast");
+});
+
 test("Islets clocks and filters keep each player's overall position", () => {
   const last = { used_ms: 800, bank_ms: 1500 };
   assert.deepEqual(ranked.turnClock("fast", {}, last), { time: 2600, bank: 1600 });

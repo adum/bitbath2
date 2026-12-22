@@ -68,7 +68,7 @@
     const page = params.get("view");
     const offset = Number(params.get("offset"));
     return {
-      league: !micro && params.get("league") === "minute" ? "minute" : "fast",
+      league: L.pageLeague(params),
       page: ["games", "rules"].includes(page) ? page : "rankings",
       filter: L.validFilter(key) ? key : Object.hasOwn(old, key) ? old[key] : "all",
       offset: page === "games" && Number.isSafeInteger(offset) && offset > 0 ? offset : 0,
@@ -174,7 +174,7 @@
       const main = el("div", null, "player-identity");
       const info = el("div");
       info.append(playerLink(p), smallType(p.type, "inline-type"));
-      if (p.owner) info.append(link("by " + p.owner, "player.html?id=" + encodeURIComponent(p.ownerId), "league-owner"));
+      if (p.owner) info.append(link("by " + p.owner, L.link({ account: true, id: p.ownerId }, map, state.league), "league-owner"));
       const mark = p.account || !/^(gpt|claude|gemini)-/.test(p.id) ? icon(p.type) : BitbathBots.badge(p.id);
       main.append(mark, info);
       cell(row, main, "entry");

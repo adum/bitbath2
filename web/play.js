@@ -4643,7 +4643,7 @@
   }
 
   const query = new URLSearchParams(location.search);
-  $("league-choice").value = query.get("league") === "minute" ? "minute" : "fast";
+  $("league-choice").value = BitbathLeagues.pageLeague(query);
   function chosenLeague(map) {
     return map.id === "islets" && $("league-choice").value === "minute" ? "minute" : "fast";
   }

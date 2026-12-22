@@ -11,7 +11,7 @@
   const micro = query.get("map") === "micro";
   const map = micro ? "micro" : "islets";
   const L = BitbathLeagues;
-  const league = !micro && query.get("league") === "minute" ? "minute" : "fast";
+  const league = query.has("archive") ? "fast" : L.pageLeague(query);
   const id = L.profileId(query.get("id") || "", league);
   const board = RankedMaps.board(map, league);
   const mapName = micro ? "Micro" : "Islets · " + L.names[league];
@@ -23,7 +23,7 @@
   const models = micro ? [] : BitbathBots.modelPlayers(board,
     typeof ISLETS_HAND_STANDINGS === "undefined" ? null : ISLETS_HAND_STANDINGS,
     typeof ISLETS_AGENT_STANDINGS === "undefined" ? null : ISLETS_AGENT_STANDINGS);
-  const model = !micro && league === "fast" && (!query.has("league") || query.has("archive")) ? models.find(row => row.id === id) : null;
+  const model = query.has("archive") ? models.find(row => row.id === id) : null;
   const agent = model?.kind === "agent";
   const number = new Intl.NumberFormat("en-US");
   const pct = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 });
@@ -339,6 +339,14 @@
     const hosting = hosted();
     const bots = await leaderboard();
     const bot = model ?? bots.get(id);
+    // Older bookmarks for Fast-only bots and historical trials had no league.
+    if (!bot && league === "minute" && !query.has("league")) {
+      const url = new URL(location.href);
+      url.searchParams.set("league", "fast");
+      if (models.some(row => row.id === id)) url.searchParams.set("archive", "1");
+      location.replace(url);
+      return;
+    }
     const elsewhere = (micro ? ISLETS_STANDINGS : MICRO_STANDINGS).rows.some(r => r.bot === id);
     if (!bot && !indexed && !elsewhere) {
       document.title = "Bot not found | Bitbath";

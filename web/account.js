@@ -154,7 +154,7 @@ const PlayerAccount = (() => {
       link.textContent = playing ? word+" ("+playing+")" : word;
       if (about) link.title = about; else link.removeAttribute("title");
     }
-    for (const link of playLinks) link.href = playing || unfinished ? "games.html" : "play.html";
+    for (const link of playLinks) link.href = (playing || unfinished ? "games.html" : "play.html") + link.search;
   }
   async function notices() {
     for (const link of document.querySelectorAll("[data-challenges],[data-games]")) link.hidden = local;

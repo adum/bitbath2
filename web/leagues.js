@@ -1,9 +1,11 @@
 "use strict";
 // Shared by the public pages, the Worker and the offline leaderboard.
 const BitbathLeagues = (() => {
-  const maps = typeof RankedMaps !== "undefined" ? RankedMaps : require("./ranked-maps.js");
-  const bots = typeof BitbathBots !== "undefined" ? BitbathBots : require("./bot-names.js");
   const names = { fast: "Fast", minute: "1 Minute" };
+  // Only new page visits default to 1 Minute. Existing games carry their own league.
+  function pageLeague(params) {
+    return params.get("map") === "micro" || params.get("league") === "fast" ? "fast" : "minute";
+  }
   // Existing effort-specific Luna links open the same 1 Minute profile.
   const luna = "gpt-6-luna-codex-hand";
   const profileId = (id, league) => league === "minute" && /^gpt-6-luna-[a-z]+-codex-hand$/.test(id) ? luna : id;
@@ -28,7 +30,11 @@ const BitbathLeagues = (() => {
   const matches = (type, filter) => filter === "all" || filter === type ||
     (Object.hasOwn(groups, filter) && groups[filter].includes(type));
   const validFilter = key => key === "all" || Object.hasOwn(groups, key) || Object.hasOwn(types, key);
+  // Pages that only need the league selection don't load the bot tables.
+  const botNames = () => typeof BitbathBots !== "undefined" ? BitbathBots : require("./bot-names.js");
   function field(map, league) {
+    const maps = typeof RankedMaps !== "undefined" ? RankedMaps : require("./ranked-maps.js");
+    const bots = botNames();
     return maps.board(map, league).rows.map(row => ({
       ...row, id: row.bot, name: bots.name(row.bot), games: row.wins + row.draws + row.losses,
       type: botType(row.kind) ?? "code",
@@ -46,7 +52,7 @@ const BitbathLeagues = (() => {
     });
   }
   function link(p, map, league) {
-    if (!p.account) return bots.page(p.id, map, league);
+    if (!p.account) return botNames().page(p.id, map, league);
     return "player.html?" + new URLSearchParams(map === "micro" ? { id: p.id, map } : { id: p.id, league });
   }
   async function load(map, league, signal) {
@@ -55,6 +61,6 @@ const BitbathLeagues = (() => {
     if (!response.ok) throw new Error("Standings unavailable");
     return (await response.json()).players;
   }
-  return { names, luna, profileId, groups, types, botType, fixed, locked, matches, validFilter, field, rank, link, load };
+  return { names, pageLeague, luna, profileId, groups, types, botType, fixed, locked, matches, validFilter, field, rank, link, load };
 })();
 if (typeof module !== "undefined") module.exports = BitbathLeagues;
