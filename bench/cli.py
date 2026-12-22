@@ -264,18 +264,18 @@ def main():
     a = actions.add_parser("list", help="list the guests, with where each came from")
     a.set_defaults(run=cmd_guest)
 
-    p = commands.add_parser("uploads", help="play the bots players upload to the site: add each new version as an "
-                                            "Islets guest, play it against the season's field, and post the ratings")
+    p = commands.add_parser("uploads", help="play uploaded bots against the selected Islets league and publish results")
+    p.add_argument("--league", choices=("fast", "minute"), default="fast",
+                   help="which queue to run (default: fast). Run one process per league to play both clocks")
     p.add_argument("--site", help="the site (default: the one used last, or the hosted site)")
-    p.add_argument("--season", help="the Islets season to play them in (default: the one web/islets-standings.js shows)")
+    p.add_argument("--season", help="Fast season (default: the one web/islets-standings.js shows)")
     p.add_argument("--every", type=int, default=10, metavar="SECONDS", help="how often to look for uploads (default: 10)")
     p.add_argument("--new-token", action="store_true",
                    help="ask for the runner token again, and keep the new one in place of the old")
     p.add_argument("--once", action="store_true", help="look once, play what there is, and stop")
-    p.add_argument("--jobs", type=int, default=8, help="games to play at once (default: 8)")
-    p.add_argument("--seeds", type=int, default=5, metavar="N",
-                   help="seeds an upload plays the field on, both ways round: the season's first N. A higher N "
-                        "than before also plays the uploads already rated on the seeds they're missing (default: 5)")
+    p.add_argument("--jobs", type=int, default=8, help="Fast games to play at once (default: 8)")
+    p.add_argument("--seeds", type=int, metavar="N",
+                   help="seeds an upload plays the field on, both ways round (default: 5 in Fast, 1 in 1 Minute)")
     p.set_defaults(run=cmd_uploads)
 
     p = commands.add_parser("host", help="host Islets opponents for people on the site's Play page")

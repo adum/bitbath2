@@ -103,7 +103,7 @@
     else if (!micro) origin.append(" · " + L.names[league] + (bot && L.locked(bot) ? " · Fixed rating" : ""));
     if (bot?.owner) {
       const owner = el("a", bot.owner);
-      owner.href = "player.html?id=" + encodeURIComponent(bot.ownerId);
+      owner.href = "player.html?" + new URLSearchParams({ id: bot.ownerId, league });
       origin.append(" by ", owner, ", version " + bot.version);
     }
     if (model?.effort) origin.append(" · reasoning effort: " + model.effort);
@@ -384,7 +384,7 @@
     }
     if (bot && data.ratingHistory?.length) {
       const ladder = micro ? "micro" : league === "minute" ? "minute" : "islets";
-      RatingHistory.show({ [ladder]: data.ratingHistory }, ladder, { bot: true, upload: bot.kind === "guest" });
+      RatingHistory.show({ [ladder]: data.ratingHistory }, ladder, { bot: true, upload: bot.kind === "guest" && league === "fast" });
     }
     const list = data.games.map(g => {
       const side = g.p1 === id ? 1 : 2;

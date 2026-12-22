@@ -1,9 +1,10 @@
 // Uploaded bots (README: Uploaded bots). Players upload a bot here, from the
 // My bots page or with web/bitbath_upload.py. A runner on the PC that holds
-// the arena (bench/uploads.py) fetches each new version, adds it as a guest,
-// plays it against the Islets season's whole field and the other uploads,
-// and posts the ratings back. Nothing here runs a bot.
+// the arena (bench/uploads.py) fetches each version for its chosen clock.
+// Fast publishes a guest table. 1 Minute publishes each game as it finishes.
 import standings from "../web/islets-standings.js";
+import ranked from "../web/ranked-maps.js";
+import builds from "../bench/minute-builds.json" with { type: "json" };
 import { addGames, publishedGames } from "./arena.mjs";
 import { ratedUploads } from "./leagues.mjs";
 import { hostRunner } from "./hosted.mjs";
@@ -25,15 +26,15 @@ export const MAX_ARCHIVE = 768 * 1024;
 const MAX_PENDING = 3;
 const STATUSES = new Set(["waiting", "building", "playing", "rated", "failed"]);
 // The season's own bots keep their names.
-const reserved = new Set(standings.rows.map(row => row.bot));
+const reserved = new Set([...standings.rows.map(row => row.bot), ...Object.keys(builds)]);
 
 const summary = row => ({
-  id: row.id, name: row.name, version: row.version, guest: row.guest, status: row.status, message: row.message,
+  id: row.id, name: row.name, version: row.version, guest: row.guest, league: row.league, status: row.status, message: row.message,
   size: row.size, uploadedAt: row.uploaded_at, updatedAt: row.updated_at, ratedAt: row.rated_at,
   rating: row.rating, interval: row.rating == null ? null : [row.rating_low, row.rating_high],
   games: row.games, wins: row.wins, draws: row.draws, losses: row.losses,
 });
-const columns = `id, name, version, guest, status, message, size, uploaded_at, updated_at, rated_at,
+const columns = `id, name, version, guest, league, status, message, size, uploaded_at, updated_at, rated_at,
   rating, rating_low, rating_high, games, wins, draws, losses`;
 
 /** A JSON object body of at most `limit` bytes, or null. */
@@ -80,6 +81,8 @@ async function upload(env, user, request) {
   const db = env.DB;
   const data = await body(request, Math.ceil(MAX_ARCHIVE / 3) * 4 + 4096);
   if (!data) return error(`Send a JSON object with a name and a zip of up to ${MAX_ARCHIVE / 1024} KB in base64.`, 413);
+  const { league = "fast" } = data;
+  if (!ranked.validLeague("islets", league)) return error("Choose fast or minute.", 400);
   const name = typeof data.name === "string" ? data.name.trim().toLowerCase() : "";
   if (!NAME.test(name)) return error("A bot's name is 2 to 24 lowercase letters, digits and dashes, starting with a letter or digit.", 400);
   if (reserved.has(name)) return error(`${name} is one of the season's own bots. Choose another name.`, 409);
@@ -104,11 +107,11 @@ async function upload(env, user, request) {
   // The next version, in the same statement as the insert, so two uploads
   // at once can't take one number. The unique index catches what's left.
   const row = await db.prepare(`INSERT INTO uploads (id, account_id, name, version, guest, archive, sha256, size,
-      run_command, build_command, status, message, uploaded_at, updated_at)
-    SELECT ?, ?, ?, v, ? || '-v' || v, ?, ?, ?, ?, ?, 'waiting', '', ?, ?
+      run_command, build_command, league, status, message, uploaded_at, updated_at)
+    SELECT ?, ?, ?, v, ? || '-v' || v, ?, ?, ?, ?, ?, ?, 'waiting', '', ?, ?
     FROM (SELECT COALESCE(MAX(version), 0) + 1 AS v FROM uploads WHERE name = ?)
     RETURNING ${columns}`)
-    .bind(id, user.id, name, name, base64, sha256, bytes.length, run.value, build.value, now, now, name).first();
+    .bind(id, user.id, name, name, base64, sha256, bytes.length, run.value, build.value, league, now, now, name).first();
   return json({ upload: summary(row) }, 201);
 }
 
@@ -119,8 +122,10 @@ async function mine(env, user) {
 }
 
 /** Every rated version, best first, for the homepage's guest rows. */
-async function table(env) {
-  return json({ season: standings.season, bots: await ratedUploads(env.DB) });
+async function table(env, url) {
+  const league = url.searchParams.get("league") ?? "fast";
+  if (!ranked.validLeague("islets", league)) return error("Choose fast or minute.", 400);
+  return json({ league, season: ranked.board("islets", league).season, bots: await ratedUploads(env.DB, league) });
 }
 
 // The runner's side. It authenticates with BITBATH_RUNNER_TOKEN, a secret set
@@ -128,12 +133,16 @@ async function table(env) {
 // The PC that hosts bots for the Play page (site/hosted.mjs) uses it too.
 
 async function queue(env, url) {
+  // An unmodified Fast runner must never pick up jobs for the longer clock.
+  const league = url.searchParams.get("league") ?? "fast";
+  if (!ranked.validLeague("islets", league)) return error("Choose fast or minute.", 400);
   const wanted = (url.searchParams.get("status") || "waiting").split(",").filter(s => STATUSES.has(s));
   if (!wanted.length) return error("status is a comma-separated list of waiting, building, playing, rated and failed.", 400);
-  const { results } = await env.DB.prepare(`SELECT u.id, u.name, u.version, u.guest, u.status, u.sha256, u.size,
+  const { results } = await env.DB.prepare(`SELECT u.id, u.name, u.version, u.guest, u.league, u.status, u.sha256, u.size,
       u.run_command AS run, u.build_command AS build, u.uploaded_at AS uploadedAt, a.name AS owner
     FROM uploads u JOIN accounts a ON a.id = u.account_id
-    WHERE u.status IN (${wanted.map(() => "?").join(", ")}) ORDER BY u.uploaded_at, u.guest`).bind(...wanted).all();
+    WHERE u.league = ? AND u.status IN (${wanted.map(() => "?").join(", ")}) ORDER BY u.uploaded_at, u.guest`)
+    .bind(league, ...wanted).all();
   return json({ uploads: results });
 }
 
@@ -149,8 +158,11 @@ async function setStatus(env, id, request) {
   const data = await body(request, 65536);
   const message = typeof data?.message === "string" ? data.message.slice(-4000) : "";
   if (!data || !STATUSES.has(data.status)) return error("Send a status: waiting, building, playing, rated or failed.", 400);
-  const row = await env.DB.prepare(`UPDATE uploads SET status = ?, message = ?, updated_at = ? WHERE id = ?
-    RETURNING ${columns}`).bind(data.status, message, Date.now(), id).first();
+  const { league = "fast" } = data;
+  if (!ranked.validLeague("islets", league)) return error("Choose fast or minute.", 400);
+  const row = await env.DB.prepare(`UPDATE uploads SET status = ?, message = ?, updated_at = ?
+    WHERE id = ? AND league = ? AND (league = 'fast' OR ? <> 'rated' OR rating IS NOT NULL)
+    RETURNING ${columns}`).bind(data.status, message, Date.now(), id, league, data.status).first();
   return row ? json({ upload: summary(row) }) : error("No such upload.", 404);
 }
 
@@ -158,6 +170,8 @@ async function setStatus(env, id, request) {
  * row whose bot is an upload's guest name sets that upload's rating. */
 async function rate(env, request) {
   const data = await body(request, 1 << 20);
+  if ((data?.league !== undefined && data.league !== "fast") || data?.season === "islets-minute")
+    return error("Publish 1 Minute uploads one game at a time.", 400);
   const rows = Array.isArray(data?.rows) ? data.rows : null;
   const number = x => typeof x === "number" && Number.isFinite(x);
   if (!rows || rows.length > 1000 || !rows.every(r => r && typeof r.bot === "string" && number(r.rating) &&
@@ -170,14 +184,14 @@ async function rate(env, request) {
       rating_high = ?, games = ?, wins = ?, draws = ?, losses = ?, rated_at = ?, updated_at = ?,
       status = CASE WHEN status IN ('playing', 'rated') THEN 'rated' ELSE status END,
       message = CASE WHEN status IN ('playing', 'rated') THEN ? ELSE message END
-    WHERE guest = ? RETURNING id`).bind(r.rating, r.interval[0], r.interval[1], r.games, r.wins, r.draws, r.losses,
+    WHERE guest = ? AND league = 'fast' RETURNING id`).bind(r.rating, r.interval[0], r.interval[1], r.games, r.wins, r.draws, r.losses,
       now, now, `Rated in ${season}, from ${r.games} games against its field.`, r.bot))) : [];
   return json({ updated: results.reduce((n, r) => n + r.results.length, 0) });
 }
 
 export async function uploadsApi(env, request, url, currentUser) {
   const path = url.pathname, method = request.method;
-  if (path === "/api/uploads/standings" && method === "GET") return table(env);
+  if (path === "/api/uploads/standings" && method === "GET") return table(env, url);
   if (path === "/api/uploads") {
     const user = await player(env, request, currentUser);
     if (!user) return error("Sign in, or send your API key, to upload bots.", 401);
@@ -192,6 +206,8 @@ export async function uploadsApi(env, request, url, currentUser) {
     if (what === "host") return hostRunner(env, request, path.split("/").slice(4), limit => body(request, limit));
     if (what === "uploads" && !id && method === "GET") return queue(env, url);
     if (what === "uploads" && uuid.test(id ?? "") && part === "archive" && method === "GET") return archive(env, id);
+    if (what === "uploads" && uuid.test(id ?? "") && part === "game" && method === "POST")
+      return addGames(env, await body(request, 2 << 20), id);
     if (what === "uploads" && uuid.test(id ?? "") && !part && method === "POST") return setStatus(env, id, request);
     if (what === "ratings" && !id && method === "POST") return rate(env, request);
     if (what === "games" && !id && method === "GET") return publishedGames(env, url);

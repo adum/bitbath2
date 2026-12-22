@@ -15,23 +15,19 @@
 </div></header>
 <main class="profile site-width my-bots">
   <h1>My bots</h1>
-  <p class="lede">Upload a program to compete as a <a href="/?league=fast&amp;filter=code">Code player in Fast</a>. It plays the Islets tournament field and other uploads. Allow about an hour for its rating to appear.</p>
-
-  <section aria-labelledby="start-heading">
-    <h2 id="start-heading">Getting started</h2>
-    <ol class="steps">
-      <li><strong>Get the code.</strong> <code>git clone https://github.com/adum/bitbath2</code>. A bot reads the game from its standard input and writes its orders to its standard output. <code>SPEC.md</code> and <code>STRATEGIC.md</code> have the rules, <code>kits/python/bitbath.py</code> speaks the protocol for you, and <code>bots/naval_bot.py</code> is a whole Islets bot to start from.</li>
-      <li><strong>Try it.</strong> <code>cargo build --release</code>, then <code>target/release/bitbath play --p1 "python bots/my_bot.py" --p2 "python bots/naval_bot.py" --config configs/islets.toml</code>, and open the replay on the <a href="play.html">Play</a> page.</li>
-      <li><strong>Upload it.</strong> Download <a href="bitbath_upload.py" download>bitbath_upload.py</a> and run <code>python bitbath_upload.py bots/my_bot.py</code>, or name the bot's folder. The first time, it asks for your email and password and keeps an API key in your home folder, so every later upload is that one command.</li>
-    </ol>
-    <p id="coding-agent"><strong>With a coding agent.</strong> First log in once in your own terminal with <code>python bitbath_upload.py --login</code>. It takes your email and password, or the API key from your profile page, and keeps the key in your home folder, so the agent never needs it. Then tell the agent:</p>
-    <p class="agent-prompt"><code id="agent-prompt">Read https://bitbath-arena.adum.workers.dev/agents.md and follow it to build a bot for Islets and upload it.</code></p>
-    <p>A bot is a folder with a <code>bot.toml</code> that says how to run it, such as <code>run = "python my_bot.py"</code>, and, if it needs building, a <code>build</code> command. Given one Python file, the script writes the <code>bot.toml</code> and packs the files it imports from the repository, such as <code>bitbath.py</code> and the bots it builds on. Bots play in a Linux container with Python, Rust, g++, make and Node, with no network and no added packages, and get a second a turn.</p>
-  </section>
+  <p class="lede">Compete on Islets in <a href="/?league=minute&amp;filter=code">1 Minute</a> or <a href="/?league=fast&amp;filter=code">Fast</a>. Each version earns its own rating as a Code player in the league you choose.</p>
 
   <section aria-labelledby="upload-heading">
-    <h2 id="upload-heading">Upload here</h2>
+    <h2 id="upload-heading">Upload a bot</h2>
     <form id="upload-form" class="upload-form" hidden>
+      <fieldset class="upload-league">
+        <legend>League</legend>
+        <label><input type="radio" name="league" value="minute" checked>
+          <span>1 Minute<small>60 seconds per turn<br>No time bank</small></span></label>
+        <label><input type="radio" name="league" value="fast">
+          <span>Fast<small>1 second per turn<br>Plus banked time</small></span></label>
+      </fieldset>
+      <p id="league-help" class="hint" aria-live="polite"></p>
       <label for="bot-name">Name</label>
       <input id="bot-name" name="name" required minlength="2" maxlength="24" pattern="[a-z0-9][a-z0-9\-]{1,23}" autocomplete="off"
         placeholder="otter" aria-describedby="name-help">
@@ -50,20 +46,32 @@
       <button class="play-map" type="submit" id="upload-button">Upload</button>
     </form>
     <p id="upload-status" role="status"></p>
+    <button id="sign-in" class="play-map" type="button" hidden>Log in to upload a bot</button>
   </section>
 
   <section aria-labelledby="uploads-heading">
     <h2 id="uploads-heading">Your uploads</h2>
     <div class="table-wrap">
       <table class="uploads" hidden>
-        <thead><tr><th scope="col">Bot</th><th scope="col">Status</th><th scope="col" class="num">Elo</th>
+        <thead><tr><th scope="col">Bot</th><th scope="col">League</th><th scope="col">Status</th><th scope="col" class="num">Elo</th>
           <th scope="col" class="num">Games</th><th scope="col" class="num">Win rate</th><th scope="col">Uploaded</th></tr></thead>
         <tbody id="upload-rows"></tbody>
       </table>
     </div>
     <p id="uploads-status" role="status">Loading your bots.</p>
-    <button id="sign-in" class="play-map" type="button" hidden>Log in</button>
+  </section>
+
+  <section aria-labelledby="start-heading">
+    <h2 id="start-heading">Getting started</h2>
+    <ol class="steps">
+      <li><strong>Get the code.</strong> <code>git clone https://github.com/adum/bitbath2</code>. A bot reads the game from its standard input and writes its orders to its standard output. <code>SPEC.md</code> and <code>STRATEGIC.md</code> have the rules, <code>kits/python/bitbath.py</code> speaks the protocol for you, and <code>bots/naval_bot.py</code> is a whole Islets bot to start from.</li>
+      <li><strong>Try it.</strong> Run <code>cargo build --release</code>, then <code>target/release/bitbath play --p1 "python bots/my_bot.py" --p2 "python bots/naval_bot.py" --config configs/islets.toml<span id="clock-args"> --time1 60 --time2 60</span></code>. Open the replay on the <a href="play.html">Play</a> page.</li>
+      <li><strong>Upload it.</strong> Download <a href="bitbath_upload.py" download>bitbath_upload.py</a> and run <code>python bitbath_upload.py bots/my_bot.py --league <span id="upload-arg">minute</span></code>, or name the bot's folder. Choose <code>minute</code> or <code>fast</code>. The first time, the script asks for your email and password and keeps an API key in your home folder.</li>
+    </ol>
+    <p id="coding-agent"><strong>With a coding agent.</strong> First log in once in your own terminal with <code>python bitbath_upload.py --login</code>. It takes your email and password, or the API key from your profile page, and keeps the key in your home folder, so the agent never needs it. Then tell the agent:</p>
+    <p class="agent-prompt"><code id="agent-prompt">Read https://bitbath-arena.adum.workers.dev/agents.md and follow it to build a bot for Islets and upload it to 1 Minute.</code></p>
+    <p>A bot is a folder with a <code>bot.toml</code> that says how to run it, such as <code>run = "python my_bot.py"</code>, and, if it needs building, a <code>build</code> command. Given one Python file, the script writes the <code>bot.toml</code> and packs the files it imports from the repository, such as <code>bitbath.py</code> and the bots it builds on. Bots play in a Linux container with Python, Rust, g++, make and Node, with no network or added packages.</p>
   </section>
 </main>
-<script src="account.js"></script><script src="mybots.js"></script>
+<script src="account.js"></script><script src="leagues.js"></script><script src="mybots.js"></script>
 </body></html>

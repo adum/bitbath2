@@ -102,14 +102,19 @@ export const ratingChanges = sqliteTable("rating_changes", {
   uniqueIndex("rating_changes_game_player").on(c.gameId, c.accountId)]);
 
 // Bots players upload, one row per version (site/uploads.mjs). The runner
-// plays each as an Islets guest named `<name>-v<version>` and posts back its
-// rating in the guests' table. The zip is kept in the row, in base64.
+// plays each as an Islets guest named `<name>-v<version>`. Fast uses the
+// guests' table. 1 Minute updates the posterior with each published game.
 export const uploads = sqliteTable("uploads", {
   id: text("id").primaryKey(),
   accountId: text("account_id").notNull().references(() => accounts.id),
   name: text("name").notNull(),
   version: integer("version").notNull(),
   guest: text("guest").notNull(),
+  league: text("league").notNull().default("fast"),
+  posterior: text("posterior"),
+  deviation: integer("deviation"),
+  turns: integer("turns").notNull().default(0),
+  thinkMs: integer("think_ms").notNull().default(0),
   archive: text("archive").notNull(),
   sha256: text("sha256").notNull(),
   size: integer("size").notNull(),

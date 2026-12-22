@@ -5,7 +5,9 @@
 // against the bot on the site, which the games table holds.
 import ranked from "../web/ranked-maps.js";
 import leagues from "../web/leagues.js";
+import builds from "../bench/minute-builds.json" with { type: "json" };
 import { leaguePage, playerWrites, publication, sources } from "./leagues.mjs";
+import { againstBot, estimate, prior } from "./rating-model.mjs";
 
 const json = (body, status = 200, cache = "no-store") => Response.json(body, { status, headers: { "Cache-Control": cache } });
 const error = (message, status) => json({ error: message }, status);
@@ -26,14 +28,16 @@ function replayStream(encoded) {
 
 // Read the runner's Unix seconds once, at publication. An upload may be
 // delayed or retried, and the game ID is assigned before the match starts.
-async function replayStart(encoded) {
+async function replayStart(encoded, minuteGame) {
   try {
     let header = "";
     for await (const chunk of replayStream(encoded).pipeThrough(new TextDecoderStream())) {
       header += chunk;
       const end = header.indexOf("\n");
       if (end >= 0) {
-        const { started } = JSON.parse(header.slice(0, end));
+        const { started, players, seed } = JSON.parse(header.slice(0, end));
+        if (minuteGame && (seed !== minuteGame.seed || players?.length !== 2 ||
+            !players.every(p => p.turn_ms === 60000))) return null;
         const ms = started * 1000;
         return Number.isSafeInteger(started) && started > 0 && Number.isFinite(new Date(ms).getTime()) ? ms : null;
       }
@@ -55,8 +59,48 @@ export async function publishedGames(env, url) {
   return json({ season, names: results.map(row => row.name) });
 }
 
+// The upload's record and the replay advance together. The game count guards
+// both writes against a concurrent result computed from the same prior.
+async function uploadGame(db, id, g) {
+  const season = publication("minute");
+  const u = await db.prepare(`SELECT guest, posterior, status, COALESCE(games, 0) AS games,
+    EXISTS(SELECT 1 FROM arena_games WHERE season=? AND name=?) AS published
+    FROM uploads WHERE id=? AND league='minute'`).bind(season, g.name, id).first();
+  if (!u) return error("No such 1 Minute upload.", 404);
+  const seat = g.p1 === u.guest ? 1 : g.p2 === u.guest ? 2 : 0;
+  const other = seat === 1 ? g.p2 : g.p1;
+  if (!seat || g.name !== `upload-${id}-${other}-${seat}-${g.seed}` ||
+      !Number.isSafeInteger(g.turns) || g.turns < 0 || !Number.isSafeInteger(g.usedMs) ||
+      g.usedMs < 0 || g.usedMs > 60000 * g.turns) return error("Invalid upload game.", 400);
+  if (u.published) return json({ added: 0 });
+  if (u.status !== "playing") return error("This upload is not playing.", 409);
+  const opponent = Object.hasOwn(builds, other)
+    ? await db.prepare("SELECT rating FROM league_players WHERE league='minute' AND type='code' AND bot=?").bind(other).first()
+    : ranked.board("islets", "minute").rows.find(r => r.bot === other);
+  if (!opponent) return error("Unknown 1 Minute opponent.", 400);
+  const start = await replayStart(g.replay, g);
+  if (!start) return error("Expected a 1 Minute replay for this seed.", 400);
+  const score = g.winner === 0 ? 0.5 : g.winner === seat ? 1 : 0;
+  const weights = againstBot(u.posterior ? JSON.parse(u.posterior) : prior, Math.round(opponent.rating), score);
+  const { elo, deviation, interval } = estimate(weights);
+  const now = Date.now();
+  const [insert] = await db.batch([
+    db.prepare(`INSERT INTO arena_games (season, name, p1, p2, seed, winner, round, reason, replay, published_at, started_at)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM uploads
+      WHERE id=? AND status='playing' AND COALESCE(games, 0)=? RETURNING name`)
+      .bind(season, g.name, g.p1, g.p2, g.seed, g.winner, g.round, g.reason, g.replay, now, start, id, u.games),
+    db.prepare(`UPDATE uploads SET rating=?, rating_low=?, rating_high=?, deviation=?, posterior=?,
+      games=?, wins=COALESCE(wins,0)+?, draws=COALESCE(draws,0)+?, losses=COALESCE(losses,0)+?,
+      turns=turns+?, think_ms=think_ms+?, updated_at=?, rated_at=?
+      WHERE id=? AND status='playing' AND COALESCE(games, 0)=?`)
+      .bind(elo, ...interval, deviation, JSON.stringify(weights), u.games + 1, +(score === 1), +(score === 0.5),
+        +(score === 0), g.turns, g.usedMs, now, now, id, u.games),
+  ]);
+  return insert.results.length ? json({ added: 1 }) : error("Another game finished first. Retry this result.", 409);
+}
+
 /** The runner: a batch of a season's games. A game the site has already is replaced. */
-export async function addGames(env, data) {
+export async function addGames(env, data, uploadId) {
   const league = data?.league;
   if (league !== undefined && (!ranked.validLeague("islets", league) || data.season !== undefined))
     return error("Send either a league or an archive key.", 400);
@@ -72,6 +116,13 @@ export async function addGames(env, data) {
     return error(`Send a league or archive key and up to ${BATCH} games, each with its name, p1, p2, seed, winner (0 for a draw), ` +
       "round, reason, and replay (gzipped, in base64).", 400);
   const db = env.DB, now = Date.now();
+  if (uploadId) {
+    if (league !== "minute" || games.length !== 1 || data.players !== undefined)
+      return error("Send one 1 Minute upload game.", 400);
+    return uploadGame(db, uploadId, games[0]);
+  }
+  if (league === "minute" && games.some(g => g.name.startsWith("upload-")))
+    return error("Publish upload games with their upload.", 400);
   const players = league ? await playerWrites(db, league, data.players ?? [], games) : [];
   if (!players) return error("Invalid league players, unknown opponent or change to a fixed rating.", 400);
   const starts = await Promise.all(games.map(g => replayStart(g.replay)));

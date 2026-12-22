@@ -1,5 +1,8 @@
 """Uploads: bots that players upload to the site, played here as Islets guests.
 
+Use --league minute for the independent 1 Minute queue (minute_uploads.py).
+The default Fast runner works as follows.
+
 Players upload a bot on the site's My bots page, or with web/bitbath_upload.py
 (site/uploads.mjs keeps each version). `python benchmark.py uploads` runs on the
 machine that holds the arena, and every ten seconds (--every):
@@ -29,6 +32,7 @@ import ast
 import base64
 import getpass
 import gzip
+import hashlib
 import http.client
 import json
 import os
@@ -127,11 +131,14 @@ class Site:
             raise BenchmarkError(f"connection to {self.url} interrupted: {error}") from None
         return body if raw else json.loads(body)
 
-    def uploads(self, *statuses):
-        return self.call("/api/runner/uploads?status=" + ",".join(statuses))["uploads"]
+    def uploads(self, *statuses, league="fast"):
+        rows = self.call("/api/runner/uploads?league=" + league + "&status=" + ",".join(statuses))["uploads"]
+        # An earlier site may ignore the league parameter and return Fast jobs.
+        return [u for u in rows if u.get("league", "fast") == league]
 
     def mark(self, upload, status, message=""):
-        self.call(f"/api/runner/uploads/{upload['id']}", {"status": status, "message": message})
+        self.call(f"/api/runner/uploads/{upload['id']}",
+                  {"league": upload.get("league", "fast"), "status": status, "message": message})
 
 
 def current_season():
@@ -302,6 +309,11 @@ def complete(folder):
 def unpack(upload, data):
     """The upload's files in a folder of their own, and that folder. A zip
     that holds one folder, as zipping a folder makes, is taken from inside it."""
+    from . import guests
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,23}-v[1-9][0-9]*", upload["guest"]):
+        raise BenchmarkError("invalid upload name")
+    if hashlib.sha256(data).hexdigest() != upload["sha256"]:
+        raise BenchmarkError("the archive doesn't match the upload")
     folder = WORK / upload["guest"]
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
@@ -309,9 +321,18 @@ def unpack(upload, data):
     zipped.write_bytes(data)
     try:
         with zipfile.ZipFile(zipped) as archive:
+            size = sum(item.file_size for item in archive.infolist())
+            if size > guests.MAX_BYTES:
+                raise guests.too_large(size)
+            for item in archive.infolist():
+                path = item.filename.replace("\\", "/")
+                if path.startswith("/") or ":" in path or ".." in path.split("/"):
+                    raise BenchmarkError("the zip contains an invalid path")
             archive.extractall(folder)
-    except zipfile.BadZipFile:
-        raise BenchmarkError("the upload isn't a zip that can be opened") from None
+    except BenchmarkError:
+        raise
+    except (zipfile.BadZipFile, OSError, ValueError, RuntimeError):
+        raise BenchmarkError("the zip could not be opened or extracted") from None
     inside = [p for p in folder.iterdir() if p.name != "__MACOSX"]
     if len(inside) == 1 and inside[0].is_dir() and not (folder / "bot.toml").exists():
         return inside[0]
@@ -516,17 +537,27 @@ def lock(directory=None):
 
 
 def run(args):
-    if args.seeds < 1:
+    minute = args.league == "minute"
+    if minute and args.season:
+        raise BenchmarkError("--season applies only to Fast uploads")
+    seeds = args.seeds if args.seeds is not None else (1 if minute else 5)
+    if seeds < 1:
         raise BenchmarkError("--seeds: give at least 1")
     site = Site(*settings(args))
-    season = args.season or current_season()
-    held = lock()
+    if minute:
+        from . import minute_uploads
+    season = "islets-minute" if minute else args.season or current_season()
+    held = lock(WORK / "minute" if minute else WORK)
     say(f"runner for {site.url}, playing uploads in season {season}" + ("" if args.once else f", every {args.every} s"))
     try:
-        publish(site, season)
+        if not minute:
+            publish(site, season)
         while True:
             try:
-                cycle(site, season, args.jobs, args.seeds)
+                if minute:
+                    minute_uploads.cycle(site, seeds)
+                else:
+                    cycle(site, season, args.jobs, seeds)
             except BenchmarkError as error:
                 warn(f"error: {error}")
                 if args.once:

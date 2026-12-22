@@ -461,7 +461,7 @@ function localDatabase(through = Infinity) {
   // Historical fixture cutoffs restrict the published games, not the columns
   // that the current bot profile queries.
   for (const file of readdirSync(migrations).filter(n => n.endsWith(".sql") &&
-    (parseInt(n, 10) <= through || n.endsWith("_arena_start_times.sql"))).sort())
+    (parseInt(n, 10) <= through || n.endsWith("_arena_start_times.sql") || n.endsWith("_upload_leagues.sql"))).sort())
     migrate(file);
   return {
     migrate,

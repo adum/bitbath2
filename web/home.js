@@ -159,8 +159,6 @@
         const message = "No " + label + " results yet in " + (micro ? "Micro" : L.names[state.league]) + ".";
         panel.append(el("p", message, "empty-league"));
         if (state.filter === "human") panel.append(link("Play " + title, $("start-league").href, "league-action"));
-        else if (state.filter === "code" && state.league === "fast" && !micro)
-          panel.append(link("Upload a bot", "mybots.html", "league-action"));
       }
       return;
     }
@@ -304,6 +302,8 @@
     const key = $("league-key");
     key.replaceChildren();
     if (gamePage && feed) key.textContent = number.format(feed.total) + (feed.total === 1 ? " game" : " games");
+    else if (state.page === "rankings" && state.filter === "code" && !micro)
+      key.append(link("Upload a bot", "mybots.html?league=" + state.league + "#upload-heading", "league-action"));
     else if (state.page === "rankings" && players.some(p => L.locked(p) && L.matches(p.type, state.filter)))
       key.append(icon("lock"), "Fixed rating");
     TypeTips.close();
@@ -353,6 +353,7 @@
     for (const b of pages) b.setAttribute("aria-pressed", String(b.dataset.page === state.page));
     $("clock-rule").textContent = clock();
     $("nav-play").href = $("start-league").href = "play.html?" + new URLSearchParams({ map, league: state.league });
+    document.querySelector('nav a[href^="mybots.html"]').href = "mybots.html?league=" + state.league;
     document.querySelector("nav [data-challenges]").href = "challenges.html?" + new URLSearchParams({ map, league: state.league });
     document.querySelector('nav a[href^="humans.html"]').href = "humans.html?" + new URLSearchParams({ map, league: state.league });
     $("start-league").lastChild.textContent = "Play " + title;

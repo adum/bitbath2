@@ -9,8 +9,15 @@
 .steps li { margin-bottom: 8px; }
 
 .upload-form { display: grid; gap: 4px; max-width: 30rem; }
+.upload-form input { min-width: 0; }
 .upload-form label { font-weight: 600; margin-top: 8px; }
-.upload-form input:not([type="file"]) { color: inherit; background: var(--bg); border: 1px solid var(--control-border); border-radius: 4px; font: inherit; padding: 7px 10px; }
+.upload-league { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; border: 0; padding: 0; margin: 8px 0 4px; min-width: 0; }
+.upload-league legend { font-weight: 600; padding: 0; }
+.upload-league label { display: flex; align-items: baseline; gap: 8px; padding: 10px; border: 1px solid var(--control-border); border-radius: 6px; cursor: pointer; }
+.upload-league label:has(:checked) { border-color: var(--action); background: color-mix(in srgb, var(--action) 6%, transparent); color: var(--action); }
+.upload-league input { accent-color: var(--action); margin: 0; }
+.upload-league small { display: block; margin-top: 3px; color: var(--muted); font-weight: 400; font-size: .82rem; line-height: 1.4; }
+.upload-form input:not([type="file"], [type="radio"]) { color: inherit; background: var(--bg); border: 1px solid var(--control-border); border-radius: 4px; font: inherit; padding: 7px 10px; }
 .upload-form input:focus-visible, .upload-form summary:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
 .upload-form .hint { margin: 0 0 4px; color: var(--muted); font-size: .86rem; }
 .upload-form details { margin: 8px 0 4px; }
@@ -28,6 +35,8 @@ table.uploads th { text-align: left; font-weight: 600; color: var(--muted); font
 table.uploads td { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--border); vertical-align: top; }
 table.uploads .num { text-align: right; font-variant-numeric: tabular-nums; font-family: var(--mono); }
 .upload-name { font-weight: 600; white-space: nowrap; }
+.my-bots a.upload-name { color: var(--action); }
+.upload-league-name { white-space: nowrap; }
 .upload-status { font: 600 .72rem/1.2 var(--mono); padding: 1px 5px; border: 1px solid var(--border); border-radius: 3px; white-space: nowrap; }
 .status-rated { border-color: currentColor; color: var(--green); }
 .status-failed { border-color: currentColor; color: var(--danger); }

@@ -2,8 +2,8 @@
 """Uploads a Bitbath bot to the site, where it is played against the Islets
 tournament field and rated (the site's My bots page).
 
-    python bitbath_upload.py bots/my_bot.py
-    python bitbath_upload.py path/to/my-bot-folder
+    python bitbath_upload.py bots/my_bot.py --league minute
+    python bitbath_upload.py path/to/my-bot-folder --league fast
 
 The first time, it asks for the email and password of your account on the
 site, or makes you one, and keeps an API key in ~/.bitbath/upload.json, so
@@ -259,7 +259,8 @@ def show(uploads):
         return
     for u in uploads:
         rating = f"Elo {round(u['rating'])}, {u['wins']} wins in {u['games']} games" if u.get("rating") is not None else ""
-        print(f"  {u['name']} v{u['version']}: {WORDS.get(u['status'], u['status'])}"
+        league = "1 Minute" if u.get("league") == "minute" else "Fast"
+        print(f"  {u['name']} v{u['version']} ({league}): {WORDS.get(u['status'], u['status'])}"
               + (f", {rating}" if rating else ""))
         if u["status"] == "failed" and u.get("message"):
             print("    " + u["message"].strip().splitlines()[-1][:200])
@@ -300,6 +301,8 @@ def main():
     parser.add_argument("--run", help="the command that runs the bot, if it has no bot.toml (it replaces one that's there)")
     parser.add_argument("--build", help="with --run: the command that builds it, if it needs building")
     parser.add_argument("--site", help=f"the site's address (default: the last one used, or {SITE})")
+    parser.add_argument("--league", choices=("fast", "minute"), default="fast",
+                        help="play Fast (default) or 1 Minute (60 seconds per turn, no bank)")
     parser.add_argument("--wait", action="store_true", help="follow the upload until it is rated or fails")
     parser.add_argument("--list", action="store_true", help="list your uploads and how they did, and upload nothing")
     parser.add_argument("--login", action="store_true",
@@ -347,7 +350,8 @@ def main():
     files, run = gather(path, args.run)
     data = zipped(files, run, args.build)
     print(f"Uploading {name}: {len(files)} files, {len(data) // 1024 + 1} KB.")
-    body = {"name": name, "archive": base64.b64encode(data).decode(), "run": run, "build": args.build}
+    body = {"name": name, "league": args.league, "archive": base64.b64encode(data).decode(),
+            "run": run, "build": args.build}
     status, answer = call(site, "/api/uploads", token=key, data=body)
     if status == 401:
         key = again()
@@ -357,8 +361,9 @@ def main():
     remembered[str(path.resolve())] = name
     save_config(config)
     upload = answer["upload"]
-    print(f"Uploaded {upload['name']} v{upload['version']}. The runner builds it, checks it, and plays it against "
-          f"the field; follow it at {site}/mybots.html or with --list.")
+    league = "1 Minute" if upload.get("league") == "minute" else "Fast"
+    print(f"Uploaded {upload['name']} v{upload['version']} to {league}. "
+          f"Follow its games at {site}/mybots.html or with --list.")
     if args.wait:
         wait(site, key, upload)
 

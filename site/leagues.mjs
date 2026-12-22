@@ -14,11 +14,13 @@ export function sources(map, league) {
   return map === "islets" && league === "fast" ? [original, publication(league)] : [original];
 }
 
-export async function ratedUploads(db) {
+export async function ratedUploads(db, league = "fast") {
   const { results } = await db.prepare(`SELECT u.guest AS bot, u.name, u.version, a.name AS owner, a.id AS ownerId,
+      u.league, u.deviation, u.think_ms / 1000.0 / NULLIF(u.turns, 0) AS seconds,
       u.rating, u.rating_low, u.rating_high, u.games, u.wins, u.draws, u.losses, u.rated_at AS ratedAt
     FROM uploads u JOIN accounts a ON a.id = u.account_id
-    WHERE u.status = 'rated' AND u.rating IS NOT NULL ORDER BY u.rating DESC, u.guest`).all();
+    WHERE u.league = ? AND u.rating IS NOT NULL AND (u.status = 'rated' OR (u.league = 'minute' AND u.status = 'playing'))
+    ORDER BY u.rating DESC, u.guest`).bind(league).all();
   return results.map(({ rating_low, rating_high, ...row }) => ({ ...row, interval: [rating_low, rating_high] }));
 }
 
@@ -39,11 +41,10 @@ export async function fastEvalRatings(db) {
 async function roster(db, map, league) {
   const field = leagues.field(map, league);
   if (map === "micro") return field;
-  if (league === "fast") {
-    for (const u of await ratedUploads(db)) field.push({
-      ...u, id: u.bot, name: u.name + " v" + u.version, kind: "guest", type: "code",
-    });
-  }
+  for (const u of await ratedUploads(db, league)) field.push({
+    ...u, id: u.bot, name: u.name + " v" + u.version, kind: "guest", type: "code",
+    provisional: u.deviation != null && u.deviation > ratingThreshold(league, "code"),
+  });
   const { results } = await db.prepare(`SELECT bot AS id, name, type, rating, seconds, deviation, rating_low, rating_high
     FROM league_players WHERE league=?`)
     .bind(league).all();
@@ -79,6 +80,8 @@ async function standings(db, map, league) {
       SUM(winner=3-seat) AS losses FROM seats GROUP BY id`).bind(key, key).all();
     const extra = new Map(results.map(r => [r.id, r]));
     for (const bot of bots) {
+      // Each 1 Minute upload already counts its matches as they are published.
+      if (league === "minute" && bot.kind === "guest") continue;
       const stats = extra.get(bot.id);
       if (stats) for (const k of ["wins", "draws", "losses", "games"]) bot[k] += stats[k];
     }
@@ -193,5 +196,6 @@ export async function playerWrites(db, league, players, games) {
       .bind(league, p.id, profileName(league, p), p.type, p.rating, p.seconds ?? null,
         p.deviation ?? null, p.interval?.[0] ?? null, p.interval?.[1] ?? null));
   }
-  return games.every(g => g.p1 !== g.p2 && known.has(g.p1) && known.has(g.p2)) ? writes : null;
+  const eligible = id => known.has(id) && !(league === "minute" && known.get(id).kind === "guest");
+  return games.every(g => g.p1 !== g.p2 && eligible(g.p1) && eligible(g.p2)) ? writes : null;
 }

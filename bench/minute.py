@@ -114,19 +114,25 @@ def display_name(player):
 
 
 def public_game(record, path, binary):
-    """Validate and replay exactly the bytes that will go on the site."""
     from . import rated
     sides = [record["rated"]["player"], record["opponent"]]
     names = [display_name(record), record["opponent"].capitalize()]
     if record["side"] == 2:
         sides.reverse()
         names.reverse()
+    game = verified_game(path, binary, record["id"], record["seed"], sides, names, expected=record["result"])
+    game[f"p{record['side']}"] = rated.rating_player(record)
+    return game
+
+
+def verified_game(path, binary, game_id, seed, sides, names, *, expected=None, upload_side=None):
+    """Validate and replay exactly the bytes that will go on the site."""
+    from . import rated
     original = path.read_bytes()
     header = json.loads(original.splitlines()[0])
-    if (not clocks(header) or header.get("seed") != record["seed"]
+    if (not clocks(header) or header.get("seed") != seed
             or [p["name"] for p in header["players"]] != sides):
         raise BenchmarkError(f"{path} has different clocks, seats or seed")
-    sides[record["side"] - 1] = rated.rating_player(record)
     rows = [json.loads(line) for line in rated.public(original, names, agents=True).splitlines()]
     if any(t.get("time_ms") != 60000 or t.get("bank_ms") != 0 for t in rows if t["type"] == "turn"):
         raise BenchmarkError(f"{path} has a non-league turn clock")
@@ -134,7 +140,7 @@ def public_game(record, path, binary):
         row.pop("note", None)
         if row["type"] == "init":
             row["notes"] = ["", ""]
-    result = {k: record["result"][k] for k in ("winner", "round", "reason")}
+    result = {k: (expected or rows[-1]).get(k) for k in ("winner", "round", "reason")}
     if rows[-1]["type"] != "result" or any(rows[-1].get(k) != v for k, v in result.items()):
         raise BenchmarkError(f"{path} does not match the recorded result")
     replay = b"".join(json.dumps(t, sort_keys=True, separators=(",", ":")).encode() + b"\n" for t in rows)
@@ -143,11 +149,14 @@ def public_game(record, path, binary):
         exported.write_bytes(replay)
         check = subprocess.run([binary, "replay", exported], capture_output=True)
         if check.returncode:
-            raise BenchmarkError(f"Public replay failed verification for {record['id']}")
+            raise BenchmarkError(f"Public replay failed verification for {game_id}")
     packed = base64.b64encode(gzip.compress(replay, 9, mtime=0)).decode()
     if len(packed) > uploads.MAX_REPLAY:
-        raise BenchmarkError(f"{record['id']} has a replay too big to publish")
-    return dict(name=record["id"], seed=record["seed"], p1=sides[0], p2=sides[1], replay=packed, **result)
+        raise BenchmarkError(f"{game_id} has a replay too big to publish")
+    if upload_side:
+        turns = [t for t in rows if t["type"] == "turn" and t["player"] == upload_side]
+        result.update(turns=len(turns), usedMs=sum(min(60000, t["used_ms"]) for t in turns))
+    return dict(name=game_id, seed=seed, p1=sides[0], p2=sides[1], replay=packed, **result)
 
 
 def publications(root, have, name=None, *, agents=True, current=None):

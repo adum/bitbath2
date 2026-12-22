@@ -4,6 +4,8 @@
 (() => {
   const $ = id => document.getElementById(id);
   const form = $("upload-form"), status = $("upload-status"), listing = $("uploads-status");
+  const league = form.elements.league;
+  const L = BitbathLeagues;
   const number = new Intl.NumberFormat("en-US");
   const pct = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 });
   const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -16,9 +18,20 @@
     failed: "Failed",
   };
   let version = 0, timer = null;
-  // The agent's instructions name this site, wherever the page is served from.
-  if (location.protocol.startsWith("http"))
-    $("agent-prompt").textContent = $("agent-prompt").textContent.replace(/https:\/\/[^/\s]+\//, location.origin + "/");
+  function showLeague() {
+    const minute = league.value === "minute";
+    $("league-help").textContent = minute
+      ? "Your bot plays both sides against 10 bots. Its rating updates after each game."
+      : "Your bot plays the Fast field and other uploads. Ratings appear after the tournament.";
+    $("clock-args").textContent = minute ? " --time1 60 --time2 60" : "";
+    $("upload-arg").textContent = league.value;
+    const site = location.protocol.startsWith("http") ? location.origin : "https://bitbath-arena.adum.workers.dev";
+    $("agent-prompt").textContent = "Read " + site + "/agents.md and follow it to build a bot for Islets and upload it to " +
+      L.names[league.value] + ".";
+  }
+  league.value = L.pageLeague(new URLSearchParams(location.search));
+  for (const radio of league) radio.addEventListener("change", showLeague);
+  showLeague();
 
   // A zip that stores its files as they are, for a bot sent as one .py file.
   function crc32(bytes) {
@@ -78,11 +91,14 @@
     const rows = document.createDocumentFragment();
     for (const u of uploads) {
       const tr = document.createElement("tr");
-      const name = document.createElement("span");
+      const rated = u.rating != null && (u.status === "rated" || u.status === "playing");
+      const name = document.createElement(rated ? "a" : "span");
+      if (rated) name.href = "bot.html?" + new URLSearchParams({ id: u.guest, league: u.league });
       name.className = "upload-name";
       name.textContent = u.name + " v" + u.version;
       name.title = "Plays in the arena as " + u.guest;
       cell(tr, name);
+      cell(tr, L.names[u.league], "upload-league-name");
       const state = document.createElement("div");
       const label = document.createElement("span");
       label.className = "upload-status status-" + u.status;
@@ -104,7 +120,7 @@
       }
       cell(tr, state);
       const elo = cell(tr, u.rating == null ? "—" : String(Math.round(u.rating)), "num");
-      if (u.interval) elo.title = "95% interval: " + u.interval.map(Math.round).join("–");
+      if (u.interval) elo.title = (u.league === "minute" ? "90% range " : "95% interval ") + u.interval.map(Math.round).join("–");
       cell(tr, u.games == null ? "—" : number.format(u.games), "num");
       cell(tr, u.games ? pct.format(u.wins / u.games) : "—", "num");
       cell(tr, when.format(new Date(u.uploadedAt)));
@@ -119,6 +135,7 @@
     clearTimeout(timer);
     const session = PlayerAccount.session;
     form.hidden = !session?.token;
+    $("uploads-heading").parentElement.hidden = !session?.token && !PlayerAccount.local;
     $("sign-in").hidden = Boolean(session?.token) || Boolean(PlayerAccount.local);
     if (!session?.token) {
       document.querySelector("table.uploads").hidden = true;
@@ -154,6 +171,7 @@
     if (!session?.token) return PlayerAccount.requireUser().then(load);
     const file = $("bot-file").files[0];
     if (!file) return;
+    const selected = league.value;
     $("upload-button").disabled = true;
     status.textContent = "Uploading.";
     try {
@@ -162,11 +180,13 @@
         throw new Error("The zip is " + Math.ceil(archive.length / 1024) + " KB, and uploads may be 768 KB. Leave out build output and data the bot doesn't need.");
       const typedRun = $("run-command").value.trim(), typedBuild = $("build-command").value.trim();
       const { upload } = await request(session, { method: "POST", body: JSON.stringify({
-        name: $("bot-name").value.trim().toLowerCase(), archive: base64(archive),
+        name: $("bot-name").value.trim().toLowerCase(), league: selected, archive: base64(archive),
         run: typedRun || (typedBuild ? null : run) || null, build: typedBuild || null,
       }) });
-      status.textContent = "Uploaded " + upload.name + " v" + upload.version + ". It waits for the runner, which builds it and plays its games.";
+      status.textContent = "Uploaded " + upload.name + " v" + upload.version + " to " + L.names[upload.league] + ". Waiting for the runner.";
       form.reset();
+      league.value = selected;
+      showLeague();
       load();
     } catch (problem) {
       status.textContent = problem.message;

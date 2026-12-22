@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { gzipSync } from "node:zlib";
 import worker from "./worker.mjs";
 import { MAX_ARCHIVE } from "./uploads.mjs";
 
@@ -37,7 +38,7 @@ function localDatabase() {
 
 const zip = text => Buffer.concat([Buffer.from("PK\x03\x04"), Buffer.from(text)]);
 
-test("uploads: versions, owners, limits, the runner's queue and ratings, and the public table", async () => {
+function fixture() {
   const env = { DB: localDatabase(), BITBATH_KEY_SECRET: crypto.randomUUID(), BITBATH_RUNNER_TOKEN: "runner-secret" };
   const call = (path, token, body, method) => worker.fetch(new Request("https://bitbath.test/api/" + path, {
     method: method ?? (body === undefined ? "GET" : "POST"),
@@ -45,6 +46,11 @@ test("uploads: versions, owners, limits, the runner's queue and ratings, and the
     body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
   }), env);
   const register = async name => (await call("account/register", null, { name, email: name + "@example.test", password: "x" })).json();
+  return { call, register, env };
+}
+
+test("uploads: versions, owners, limits, the runner's queue and ratings, and the public table", async () => {
+  const { call, register, env } = fixture();
   const ana = await register("Ana"), ben = await register("Ben");
   const { key } = await (await call("account/key", ana.token)).json();
   const send = (token, name, files = "bot", extra = {}) =>
@@ -116,4 +122,61 @@ test("uploads: versions, owners, limits, the runner's queue and ratings, and the
     assert.deepEqual(await history(id), []);
   assert.equal((await call("uploads", ana.token, {}, "DELETE")).status, 405);
   assert.equal((await call("runner/nothing", runner)).status, 404);
+});
+
+test("1 Minute uploads have their own queue, rated replays, standings, and history", async () => {
+  const { call, register } = fixture();
+  const { token } = await register("Ana"), runner = "runner-secret";
+  const archive = zip("bot").toString("base64");
+  const send = (league, name = "otter") => call("uploads", token, { name, archive, league });
+  const read = async (path, key) => (await call(path, key)).json();
+  assert.equal((await send("slow")).status, 400);
+  assert.equal((await send("minute", "riptide")).status, 409);
+  assert.equal((await send()).status, 201);
+  const { upload } = await (await send("minute")).json();
+  const { id, guest } = upload;
+  assert.equal(guest, "otter-v2");
+  assert.deepEqual((await read("uploads", token)).uploads.map(u => u.league), ["minute", "fast"]);
+  assert.deepEqual((await read("runner/uploads", runner)).uploads.map(u => u.guest), ["otter-v1"]);
+  assert.deepEqual((await read("runner/uploads?league=minute", runner)).uploads.map(u => u.guest), [guest]);
+  const path = "runner/uploads/" + id;
+  const mark = status => call(path, runner, { league: "minute", status });
+  assert.equal((await call(path, runner, { status: "playing" })).status, 404);
+  assert.equal((await mark("rated")).status, 404);
+  assert.equal((await mark("playing")).status, 200);
+  const fast = { bot: guest, rating: 100, interval: [0, 200], games: 1, wins: 0, losses: 1, draws: 0 };
+  assert.equal((await (await call("runner/ratings", runner, { rows: [fast] })).json()).updated, 0);
+  const replay = ms => gzipSync(JSON.stringify({ started: 1700000000, seed: 8411,
+    players: [{ turn_ms: ms }, { turn_ms: ms }] }) + "\n").toString("base64");
+  const game = { name: `upload-${id}-naval-1-8411`, seed: 8411, p1: guest, p2: "naval", winner: 1,
+    round: 10, reason: "elimination", turns: 10, usedMs: 15000, replay: replay(60000) };
+  const publish = g => call(path + "/game", runner, { league: "minute", games: [g] });
+  assert.equal((await publish({ ...game, replay: replay(1000) })).status, 400);
+  assert.equal((await publish({ ...game, p1: "otter-v1" })).status, 400);
+  assert.equal((await publish({ ...game, usedMs: 600001 })).status, 400);
+  assert.equal((await publish({ ...game, p2: "agent-astra", name: `upload-${id}-agent-astra-1-8411` })).status, 400);
+  assert.deepEqual(await (await publish(game)).json(), { added: 1 });
+  assert.deepEqual(await (await publish(game)).json(), { added: 0 });
+  const table = async league => (await read("arena/standings?league=" + league)).players;
+  const interim = (await table("minute")).find(p => p.id === guest);
+  assert.ok(interim.rating > 1000 && interim.provisional);
+  assert.deepEqual([interim.owner, interim.type, interim.games, interim.wins, interim.seconds], ["Ana", "code", 1, 1, 1.5]);
+  const reverse = { ...game, name: `upload-${id}-riptide-2-8411`, p1: "riptide", p2: guest, usedMs: 25000 };
+  assert.deepEqual(await (await publish(reverse)).json(), { added: 1 });
+  assert.equal((await mark("rated")).status, 200);
+  assert.deepEqual(await (await publish(reverse)).json(), { added: 0 });
+  assert.equal((await call("runner/games", runner, { league: "minute", games: [game] })).status, 400);
+  const final = (await table("minute")).find(p => p.id === guest);
+  assert.deepEqual([final.games, final.wins, final.draws, final.losses, final.seconds], [2, 1, 0, 1, 2]);
+  assert.ok(final.rating < interim.rating);
+  assert.equal((await read("uploads/standings?league=minute")).bots[0].rating, final.rating);
+  assert.deepEqual((await read("uploads/standings")).bots, []);
+  assert.equal((await table("fast")).some(p => p.id === guest), false);
+  const profile = await read("arena/bots/" + guest + "?league=minute");
+  assert.equal(profile.games.length, 2);
+  assert.equal(profile.games[0].startedAt, 1700000000000);
+  assert.deepEqual(profile.ratingHistory.map(p => p.elo), [interim.rating, final.rating]);
+  assert.deepEqual((await read("arena/bots/" + guest)).games, []);
+  const games = await read("arena/games?league=minute&filter=code");
+  assert.equal(games.games.filter(g => g.seats.some(s => s.id === guest)).length, 2);
 });
