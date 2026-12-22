@@ -377,8 +377,9 @@
         : error.message + " Reload the page to try again.";
       return;
     }
-    if (bot && !model && !micro && L.matches(bot.type, "competitors")) {
-      const ladder = league === "minute" ? "minute" : "islets";
+    // Calibration history stays visible even after a benchmark locks.
+    if (bot && data.ratingHistory?.length) {
+      const ladder = micro ? "micro" : league === "minute" ? "minute" : "islets";
       RatingHistory.show({ [ladder]: data.ratingHistory }, ladder, { bot: true, upload: bot.kind === "guest" });
     }
     const list = data.games.map(g => {

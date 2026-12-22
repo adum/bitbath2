@@ -143,7 +143,7 @@ export const leaguePlayers = sqliteTable("league_players", {
   ratingHigh: integer("rating_high"),
 }, (p) => [primaryKey({ columns: [p.league, p.bot] })]);
 
-// Timed competitors and rated uploads share the Islets leaderboard. Each
+// Timed players and rated uploads share the Islets leaderboard. Each
 // uploaded version has its own bot ID. Publications can include many games.
 export const botRatingChanges = sqliteTable("bot_rating_changes", {
   id: integer("id").primaryKey(),

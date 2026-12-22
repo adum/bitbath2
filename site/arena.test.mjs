@@ -234,6 +234,52 @@ test("Luna has one rating for both medium Supply games and both xhigh Naval game
   await checkLuna(1797892561, { supply: [138, "medium"], naval: [1000, "xhigh"] });
 });
 
+test("benchmark history reconstructs the published calibration games in runner order", async () => {
+  const migration = "1797899600_benchmark_rating_history.sql";
+  const env = { DB: localDatabase(parseInt(migration, 10) - 1) };
+  const get = async path => (await worker.fetch(new Request("https://test/api/arena/" + path), env)).json();
+  const profile = id => get("bots/" + id + "?league=minute");
+  // Luna was seeded in migrations. Opus came from the live runner, with
+  // delayed uploads and two games that predate the started_at column.
+  const opus = "claude-opus-5-6-high-cc-hand";
+  env.DB.prepare(`INSERT INTO league_players (league, bot, name, type, rating, deviation, rating_low, rating_high)
+    VALUES ('minute', ?, 'Opus 5.6', 'reasoning-eval', 1750, 195, 1445, 2085)`).bind(opus).run();
+  for (const [stamp, start, opponent, seat, seed] of [
+    ["20261221-230947", 1797894588, "naval", 2, 8411],
+    ["20261221-231553", 1797894953, "armada", 1, 8411],
+    ["20261222-001528", 1797898528, "armada", 1, 8412],
+    ["20261222-002238", 1797898958, "breakwater", 2, 8411],
+  ]) {
+    const name = `${stamp}-${opus}-vs-${opponent}-p${seat}-s${seed}-minute`;
+    const replay = gzipSync(JSON.stringify({ started: start }) + "\n").toString("base64");
+    env.DB.prepare(`INSERT INTO arena_games (season, name, p1, p2, seed, winner, round, reason, replay, published_at, started_at)
+      VALUES ('islets-minute', ?, ?, ?, ?, ?, 20, 'elimination', ?, ?, ?)`)
+      .bind(name, seat === 1 ? opus : opponent, seat === 2 ? opus : opponent, seed, seat,
+        replay, start * 1000 + 450000, stamp.startsWith("20261221") ? null : start * 1000).run();
+  }
+  const before = await get("standings?league=minute");
+  const astra = await profile("agent-astra");
+  env.DB.migrate(migration);
+  assert.deepEqual(await get("standings?league=minute"), before);
+  assert.deepEqual(await profile("agent-astra"), astra);
+  for (const id of [leagues.luna, opus]) {
+    const { games, ratingHistory } = await profile(id);
+    assert.equal(games.length, 4);
+    let weights = prior;
+    const expected = games.sort((a, b) => a.name.localeCompare(b.name)).map(g => {
+      const seat = g.p1 === id ? 1 : 2;
+      const opponent = before.players.find(p => p.id === (seat === 1 ? g.p2 : g.p1));
+      weights = againstBot(weights, opponent.rating, Number(g.winner === seat));
+      const { elo, interval: [low, high] } = estimate(weights);
+      return { at: g.startedAt, elo, low, high };
+    });
+    assert.deepEqual(ratingHistory, expected);
+    const { rating, interval } = before.players.find(p => p.id === id);
+    assert.deepEqual([rating, ...interval], [expected.at(-1).elo, expected.at(-1).low, expected.at(-1).high]);
+  }
+  assert.deepEqual((await profile("gpt-6-luna-medium-codex-hand")).ratingHistory, (await profile(leagues.luna)).ratingHistory);
+});
+
 test("older runner uploads keep the short Opus 5.6 profile name while updating its rating", async () => {
   const env = { DB: localDatabase(), BITBATH_RUNNER_TOKEN: "runner-secret" };
   const id = "claude-opus-5-6-high-cc-hand";
@@ -248,6 +294,8 @@ test("older runner uploads keep the short Opus 5.6 profile name while updating i
   const board = await worker.fetch(new Request("https://test/api/arena/standings?league=minute"), env);
   const opus = (await board.json()).players.filter(p => p.id === id);
   assert.deepEqual(opus.map(p => [p.name, p.rating]), [["Opus 5.6", 1300]]);
+  const profile = await worker.fetch(new Request("https://test/api/arena/bots/" + id + "?league=minute"), env);
+  assert.deepEqual((await profile.json()).ratingHistory.map(p => p.elo), [1213, 1300]);
 });
 
 test("only provisional 1 Minute reasoning ratings can be recalibrated, and the lock is permanent", async () => {
@@ -272,9 +320,13 @@ test("only provisional 1 Minute reasoning ratings can be recalibrated, and the l
   await check(825, true);
   assert.equal(await save(840, provisionalThreshold), 200);
   await check(840, false);
+  assert.equal(await save(840, provisionalThreshold), 200); // Retry after the lock.
   assert.equal(await save(840, 230), 400);
   assert.equal(await save(841, 145), 400);
   await check(840, false);
+  const profile = await worker.fetch(new Request("https://test/api/arena/bots/trial-reasoning-eval?league=minute"), env);
+  assert.deepEqual((await profile.json()).ratingHistory.map(p => [p.elo, p.low, p.high]),
+    [[800, 500, 1100], [825, 525, 1125], [840, 540, 1140]]);
   for (const [type, league] of [["coding-eval", "minute"], ["reference", "minute"], ["reasoning-eval", "fast"]]) {
     assert.equal(await save(900, 240, type, league), 200);
     assert.equal(await save(940, 230, type, league), 400);
@@ -332,8 +384,9 @@ test("league publications have independent ratings, records, replays, and paged 
   ]);
   assert.ok(updates.every(p => Number.isSafeInteger(p.at) && p.at > 0));
   assert.equal((await history("code")).length, 1);
-  assert.deepEqual(await history("reasoning-eval"), []);
-  assert.deepEqual(await history("coding-eval"), []);
+  // A fixed player has just its initial estimate, even after a retry.
+  assert.deepEqual((await history("reasoning-eval")).map(p => p.elo), [1012]);
+  assert.deepEqual((await history("coding-eval")).map(p => p.elo), [1070]);
   assert.deepEqual((await get("arena/bots/agent?league=fast")).ratingHistory, []);
   assert.deepEqual((await get("arena/bots/agent?season=islets-minute")).ratingHistory, []);
   assert.equal((await save({ players: [{ ...players[0], rating: 1810 }], games: [] })).status, 200);
@@ -359,12 +412,14 @@ test("league publications have independent ratings, records, replays, and paged 
 function localDatabase(through = Infinity) {
   const db = new DatabaseSync(":memory:");
   const migrations = new URL("./drizzle/", import.meta.url);
+  const migrate = file => db.exec(readFileSync(new URL(file, migrations), "utf8"));
   // Historical fixture cutoffs restrict the published games, not the columns
   // that the current bot profile queries.
   for (const file of readdirSync(migrations).filter(n => n.endsWith(".sql") &&
     (parseInt(n, 10) <= through || n.endsWith("_arena_start_times.sql"))).sort())
-    db.exec(readFileSync(new URL(file, migrations), "utf8"));
+    migrate(file);
   return {
+    migrate,
     prepare(sql) {
       const stmt = db.prepare(sql);
       return {
