@@ -125,8 +125,13 @@ test("the 1 Minute field has balanced replays and reproducible Code ratings", as
   }
 });
 
-test("Astra's 1 Minute rating history follows its first rated games", async () => {
+test("Astra's 1 Minute rating history follows both seats against every opponent", async () => {
+  // Replay the initial field and its timestamped D1 results in isolation,
+  // so a future rating change to an opponent cannot affect this calibration.
   const env = { DB: localDatabase(15) };
+  const files = readdirSync(new URL("./drizzle/", import.meta.url));
+  for (const file of files.filter(n => /^\d{10}_minute_astra_\d{2}\.sql$/.test(n)).sort())
+    env.DB.migrate(file);
   const request = path => worker.fetch(new Request("https://test" + path), env);
   const get = async path => (await request("/api/arena/" + path)).json();
   const { players } = await get("standings?league=minute");
@@ -134,10 +139,10 @@ test("Astra's 1 Minute rating history follows its first rated games", async () =
   assert.deepEqual([astra.name, astra.type], ["Astra", "agent"]);
   const opponents = players.filter(p => ["code", "reference"].includes(p.type));
   assert.equal(opponents.length, 10);
-  const expected = new Set(["trident/1", "fathom/1", "breakwater/1"]);
+  const expected = new Set(opponents.flatMap(p => [p.id + "/1", p.id + "/2"]));
   const { games, total } = await get("games?league=minute&filter=agent&limit=50");
   assert.equal(total, expected.size);
-  assert.equal((await get("games?league=minute&filter=code")).total, 108 + 1);
+  assert.equal((await get("games?league=minute&filter=code")).total, 108 + 6);
   const history = [];
   let weights = prior, ms = 0, turns = 0, wins = 0, draws = 0;
   for (const game of games.reverse()) {
