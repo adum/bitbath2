@@ -180,7 +180,7 @@
       cell(row, main, "entry");
       cell(row, TypeTips.button(p.type), "category");
       const rating = cell(row, number.format(Math.round(p.rating)) + (p.provisional ? "?" : ""), "league-elo");
-      if (L.locked(p, state.league)) {
+      if (L.locked(p)) {
         rating.prepend(icon("lock"));
         rating.setAttribute("aria-label", "Fixed rating " + rating.textContent);
       } else if (p.provisional) {
@@ -207,6 +207,7 @@
       gameTable(feed.games);
     }
     panel.append(el("p", "A question mark indicates a provisional rating. " +
+      "Eval ratings keep updating after the mark disappears at a deviation of 75 Elo or less. " +
       (state.league === "minute" ? "Reference ratings start from Fast calibration. Only 1 Minute games count here." :
         "Accounts appear after their first rated game."), "league-note"));
   }
@@ -263,7 +264,7 @@
     for (const [group, types] of Object.entries(L.groups)) {
       const column = el("section");
       const head = el("h2", groupNames[group]);
-      head.append(el("small", group === "competitors" ? "Dynamic ratings" : "Fixed after calibration"));
+      head.append(el("small", group === "competitors" ? "Dynamic ratings" : "Only reference bots have fixed ratings"));
       column.append(head);
       for (const type of types) {
         const item = el("div"), info = el("div");
@@ -303,7 +304,8 @@
     const key = $("league-key");
     key.replaceChildren();
     if (gamePage && feed) key.textContent = number.format(feed.total) + (feed.total === 1 ? " game" : " games");
-    else if (state.page === "rankings") key.append(icon("lock"), "Fixed rating");
+    else if (state.page === "rankings" && players.some(p => L.locked(p) && L.matches(p.type, state.filter)))
+      key.append(icon("lock"), "Fixed rating");
     TypeTips.close();
     panel.replaceChildren();
     ({ rankings, games, rules })[state.page]();

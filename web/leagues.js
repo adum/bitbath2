@@ -23,10 +23,9 @@ const BitbathLeagues = (() => {
   };
   const botType = kind => ({ entry: "coding-eval", guest: "code", sample: "code", hand: "reasoning-eval" })[kind] ??
     (Object.hasOwn(types, kind) ? kind : null);
-  const fixed = type => groups.benchmarks.includes(type);
-  // An evaluator can be published while its initial calibration is still in progress.
-  const locked = (player, league) => fixed(player.type) &&
-    !(league === "minute" && player.type === "reasoning-eval" && player.provisional);
+  const isEval = type => type === "coding-eval" || type === "reasoning-eval";
+  const fixed = type => type === "reference";
+  const locked = player => fixed(player.type);
   const matches = (type, filter) => filter === "all" || filter === type ||
     (Object.hasOwn(groups, filter) && groups[filter].includes(type));
   const validFilter = key => key === "all" || Object.hasOwn(groups, key) || Object.hasOwn(types, key);
@@ -61,6 +60,6 @@ const BitbathLeagues = (() => {
     if (!response.ok) throw new Error("Standings unavailable");
     return (await response.json()).players;
   }
-  return { names, pageLeague, luna, profileId, groups, types, botType, fixed, locked, matches, validFilter, field, rank, link, load };
+  return { names, pageLeague, luna, profileId, groups, types, botType, isEval, fixed, locked, matches, validFilter, field, rank, link, load };
 })();
 if (typeof module !== "undefined") module.exports = BitbathLeagues;

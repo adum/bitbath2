@@ -23,8 +23,9 @@ async function test() {
     await image.decode();
     check(new URL(image.src).hash === "#" + type, "Wrong illustration for " + type);
     check(tip.querySelectorAll(".type-turn span").length === 3, "Missing step for " + type);
-    check(tip.getAttribute("aria-label").includes(type === "reasoning-eval" ? "Fixed after calibration" :
-      filter.closest('[aria-label="Benchmarks"]') ? "Fixed rating" : "Dynamic rating"), "Wrong rating for " + type);
+    const group = filter.closest('[aria-label="Benchmarks"]') ? "Benchmark" : "Competitor";
+    const rating = type === "reference" ? "Fixed rating" : "Dynamic rating";
+    check(tip.getAttribute("aria-label").startsWith(group + " · " + rating), "Wrong rating for " + type);
   }
   for (const [width, height] of [[1040, 740], [320, 568], [568, 320], [610, 320], [640, 320]]) {
     frame.width = width;

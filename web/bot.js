@@ -99,7 +99,7 @@
     if (type) origin.append(TypeTips.button(type));
     else if (kind) origin.append(kind);
     if (model) origin.append(" · Historical trial · " + model.limits.seconds / 60 + " min per turn");
-    else if (!micro) origin.append(" · " + L.names[league] + (bot && L.locked(bot, league) ? " · Fixed rating" : ""));
+    else if (!micro) origin.append(" · " + L.names[league] + (bot && L.locked(bot) ? " · Fixed rating" : ""));
     if (bot && !model && !indexed?.about) {
       $("about").textContent = league === "minute" && id === L.luna
         ? "GPT‑6 Luna plays through Codex. Its rating combines games at different reasoning efforts."
@@ -385,7 +385,6 @@
         : error.message + " Reload the page to try again.";
       return;
     }
-    // Calibration history stays visible even after a benchmark locks.
     if (bot && data.ratingHistory?.length) {
       const ladder = micro ? "micro" : league === "minute" ? "minute" : "islets";
       RatingHistory.show({ [ladder]: data.ratingHistory }, ladder, { bot: true, upload: bot.kind === "guest" });

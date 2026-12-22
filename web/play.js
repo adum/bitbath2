@@ -4479,6 +4479,7 @@
    * @type {{id: string, name: string, label?: string, about: string, rules: string[] | "any", maps: string[] | "any", rated: string | null, guest?: any, command: string, create: (seed: number) => any}[]}
    */
   const opponents = Bots.list.map((/** @type {any} */ b) => Object.assign({ command: "built-in " + b.id + " bot", rated: b.id }, b));
+  const fastEvalRatings = new Map();
 
   /**
    * The mark in the opponent list on a bot that knows the rules with ships
@@ -4729,9 +4730,11 @@
         "Guests are rated in a table of their own, apart from the season's, so the two scales differ a little." + others];
     }
     if (map.id === "islets") {
-      const row = RankedMaps.board(map.id, chosenLeague(map)).rows.find((/** @type {any} */ r) => r.bot === kind.rated);
+      const league = chosenLeague(map);
+      const row = RankedMaps.board(map.id, league).rows.find((/** @type {any} */ r) => r.bot === kind.rated);
       if (!row) return ["", "Unrated in the Islets arena."];
-      const elo = String(Math.round(row.rating));
+      const updated = league === "fast" ? fastEvalRatings.get(kind.rated) : null;
+      const elo = String(updated ?? Math.round(row.rating));
       return [elo, "Islets arena rating: " + elo + "."];
     }
     const found = ladderFor(map);
@@ -4951,6 +4954,10 @@
     fetch("/api/hosted", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((/** @type {any} */ data) => {
+        if (data?.fastEvalRatings) {
+          for (const [id, elo] of Object.entries(data.fastEvalRatings)) fastEvalRatings.set(id, elo);
+          if (!data.online) offerOpponents();
+        }
         if (!data?.online || !islets) return;
         for (const b of data.bots) {
           const league = b.league ?? "fast";

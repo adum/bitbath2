@@ -11,6 +11,7 @@ import standings from "../web/islets-standings.js";
 import builds from "../bench/minute-builds.json" with { type: "json" };
 import { Match, maps } from "./game-runtime.mjs";
 import { saveMatch } from "./challenges.mjs";
+import { fastEvalRatings } from "./leagues.mjs";
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const error = (message, status) => json({ error: message }, status);
@@ -30,7 +31,10 @@ const MAX_ORDERS = 2000, MAX_LINE = 1024;
 const FORFEITS = new Set(["crash", "hang", "init", "resignation"]);
 
 async function host(db, league) {
-  const row = await db.prepare("SELECT bots, seen_at FROM hosts WHERE id = ?").bind(hosts[league]).first();
+  const [row, evals] = await Promise.all([
+    db.prepare("SELECT bots, seen_at FROM hosts WHERE id = ?").bind(hosts[league]).first(),
+    league === "fast" ? fastEvalRatings(db) : null,
+  ]);
   let bots = row ? JSON.parse(row.bots) : [];
   if (league === "minute" && bots.length) {
     // The runner supplies availability and the build. Only the league can
@@ -41,9 +45,9 @@ async function host(db, league) {
       ...b, league, label: rated.name, elo: Math.round(rated.rating), interval: [rated.rating_low, rated.rating_high],
     })) : [];
   } else {
-    bots = bots.map(bot => ({ ...bot, league, elo: eloOf(bot) }));
+    bots = bots.map(bot => ({ ...bot, league, elo: evals?.get(bot.id) ?? eloOf(bot) }));
   }
-  return { online: !!row && bots.length > 0 && Date.now() - row.seen_at < ONLINE_MS, seenAt: row?.seen_at ?? null, bots };
+  return { online: !!row && bots.length > 0 && Date.now() - row.seen_at < ONLINE_MS, seenAt: row?.seen_at ?? null, bots, evals };
 }
 
 /**
@@ -61,7 +65,10 @@ export async function hostedBots(env, league = null) {
   if (league !== null && !Object.hasOwn(hosts, league)) return error("Invalid league.", 400);
   const rows = await Promise.all((league ? [league] : Object.keys(hosts)).map(key => host(env.DB, key)));
   const bots = rows.flatMap(row => row.online ? row.bots : []);
-  return json({ online: bots.length > 0, seenAt: Math.max(...rows.map(row => row.seenAt ?? 0)) || null, bots });
+  // The browser can run some entries locally even while the PC is offline.
+  const evals = rows.find(row => row.evals?.size)?.evals;
+  return json({ online: bots.length > 0, seenAt: Math.max(...rows.map(row => row.seenAt ?? 0)) || null, bots,
+    ...(evals && { fastEvalRatings: Object.fromEntries(evals) }) });
 }
 
 /**

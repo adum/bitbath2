@@ -61,8 +61,8 @@ const TypeTips = (() => {
       ? "M5 7h10v9H5zM7 7V5a3 3 0 0 1 6 0v2m-3 4v1"
       : "M1 14l6-6 4 4 7-8m-6 0h6v6");
     icon.append(path);
-    kind.append(fixed ? "Benchmark · " : "Competitor · ", icon,
-      type === "reasoning-eval" ? "Fixed after calibration" : fixed ? "Fixed rating" : "Dynamic rating");
+    kind.append(L.matches(type, "benchmarks") ? "Benchmark · " : "Competitor · ", icon,
+      fixed ? "Fixed rating" : "Dynamic rating");
     return kind;
   }
 

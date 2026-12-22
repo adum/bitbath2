@@ -92,7 +92,7 @@ TRIES = 2
 STEP, RADIUS, START, SPREAD = 5, 600, 1000, 350
 THRESHOLDS = json.loads(Path(__file__).with_name("rating-thresholds.json").read_text(encoding="utf-8"))
 PROVISIONAL = THRESHOLDS["provisional"]
-MINUTE_REASONING_THRESHOLD = THRESHOLDS["minuteReasoningEval"]
+EVAL_THRESHOLD = THRESHOLDS["evaluation"]
 GRID = [START + (i - RADIUS) * STEP for i in range(2 * RADIUS + 1)]
 
 
@@ -373,7 +373,7 @@ def standings(root, track, scripted=False, *, agents=False, timed=False):
         groups = STAGES[track]
     by_player = collections.defaultdict(list)
     group = season + ("-agent" if agents else "-hand")
-    threshold = MINUTE_REASONING_THRESHOLD if group == minute.HAND_GROUP else PROVISIONAL
+    threshold = PROVISIONAL if agents else EVAL_THRESHOLD
     for record in counted(group):
         if (record["track"] == track and record["opponent"] in elo
                 and (scripted or record["provider"] != "scripted")):
@@ -1056,10 +1056,8 @@ def command(args):
                 print(f"  doesn't count: {record['id']}: {why}")
     if args.publish:
         if timed:
-            # Select a single evaluator explicitly. Its first non-provisional
-            # publication fixes its rating.
             if not args.model or args.model == "scripted":
-                raise BenchmarkError("Publishing a non-provisional rating locks it. Select one player with "
+                raise BenchmarkError("Select one player to publish with "
                                      "--model, --effort and, for an account, --account")
             identity = rating_identity(minute.HAND_GROUP, args.model, args.effort, games.provider_of(args))
             player = player_name(*identity)

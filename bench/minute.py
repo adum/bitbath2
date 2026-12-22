@@ -169,10 +169,6 @@ def publications(root, have, name=None, *, agents=True, current=None):
         bot = row["player"]
         player = dict(id=bot, name=display_name(row), type="agent" if agents else "reasoning-eval",
                       **{k: row[k] for k in ("rating", "seconds", "deviation", "interval")})
-        if current and not current.get("provisional"):
-            # The site locks the first non-provisional estimate. New replays
-            # and the average time still update the same profile.
-            player.update({k: current.get(k) for k in ("rating", "deviation", "interval")})
         missing = [r for r in counted if rated.rating_player(r) == bot and r["id"] not in have]
         if not missing:
             continue
@@ -212,8 +208,8 @@ def publish(root, to=None, name=None, *, agents=True):
         sent += len(payload["games"])
         if not agents:
             player, = payload["players"]
-            status = "provisional" if (player["deviation"] or 0) > rated.MINUTE_REASONING_THRESHOLD else "fixed"
-            print(f"{player['name']} on {to.url} has {player['rating']} Elo ({status}).")
+            marker = "?" if player["deviation"] > rated.EVAL_THRESHOLD else ""
+            print(f"{player['name']} on {to.url} has {player['rating']}{marker} Elo (deviation {player['deviation']}).")
     print(f"Published {sent} new 1 Minute {'agent' if agents else 'Reasoning Eval'} games.")
     return sent
 

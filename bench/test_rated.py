@@ -588,19 +588,20 @@ class TheTable(unittest.TestCase):
         entered(self, mock.patch.object(play, "PLAYS", self.tmp / "plays"))
         self.root = site_files(self.tmp / "root")
 
-    def test_minute_reasoning_calibration_continues_until_75(self):
+    def test_minute_reasoning_keeps_updating_after_losing_the_question_mark(self):
         # Unlike learning agents, a reasoning evaluation can go below 80.
-        expected = {12: (100, True), 21: (76, True), 22: (75, False)}
-        for count in range(1, 23):
-            bot, elo = ("naval", 1000) if count <= 21 else ("brigantine", 1277)
-            game = finished("gpt-6-luna-medium-hand", bot, 0.5, seed=8410 + count, season=minute.HAND_GROUP,
+        expected = {12: (1000, 100, True), 21: (1000, 76, True), 22: (1010, 75, False), 23: (1025, 73, False)}
+        for count in range(1, 24):
+            bot, elo = ("brigantine", 1277) if count == 22 else ("naval", 1000)
+            game = finished("gpt-6-luna-medium-hand", bot, 1 if count == 23 else 0.5,
+                            seed=8410 + count, season=minute.HAND_GROUP,
                             limits=minute.HAND_LIMITS, turn_clock=True, opponent_turn_seconds=60,
                             runner={"turns": 10, "think_ms": 20000})
             game["rated"].update(league="minute", opponent_rating=elo)
             kept(game)
             if count in expected:
                 row, = rated.standings(self.root, "islets", timed=True)["rows"]
-                self.assertEqual((row["deviation"], row["provisional"]), expected[count])
+                self.assertEqual((row["rating"], row["deviation"], row["provisional"]), expected[count])
 
     def a_season(self):
         medium, high = "gpt-6-luna-medium-hand", "gpt-6-luna-high-hand"
@@ -1831,7 +1832,7 @@ class FakeSite:
         self.names += [game["name"] for game in data["games"]]
         for player in data.get("players", []):
             games = self.players.get(player["id"], {}).get("games", 0) + len(data["games"])
-            threshold = rated.MINUTE_REASONING_THRESHOLD if player["type"] == "reasoning-eval" else rated.PROVISIONAL
+            threshold = rated.EVAL_THRESHOLD if player["type"] in ("coding-eval", "reasoning-eval") else rated.PROVISIONAL
             self.players[player["id"]] = dict(player, games=games, provisional=player["deviation"] > threshold)
         return {"stored": len(data["games"])}
 
@@ -2074,8 +2075,7 @@ class ThroughTheRunner(unittest.TestCase):
                 results.append((1000, rated.points(records[game["name"]])))
                 self.assertEqual(payload["players"][0]["rating"], rated.rating(results)["rating"])
                 self.assertNotIn(b"idler.py", gzip.decompress(base64.b64decode(game["replay"])))
-            # A later invocation adds games. Catch up on a local game before
-            # starting the next one, preserving a rating already fixed by the site.
+            # Even an established estimate gets updated on both catch-up and the next game.
             site.players[player].update(rating=825, deviation=75, interval=[700, 950], provisional=False)
             play.play(arguments(*run, "--max-games", "1"))
             publisher.assert_called_once()
@@ -2084,7 +2084,14 @@ class ThroughTheRunner(unittest.TestCase):
             self.assertEqual(len(site.sent), 6)
             self.assertEqual(len(set(site.names)), 6)
             self.assertEqual(site.players[player]["games"], 6)
-            self.assertEqual(site.players[player]["rating"], 825)
+            records = {r["id"]: r for r in rated.counted(minute.HAND_GROUP)}
+            for _, payload in site.sent[4:]:
+                game, = payload["games"]
+                results.append((1000, rated.points(records[game["name"]])))
+                published, = payload["players"]
+                estimate = rated.rating(results)
+                for key in ("rating", "deviation", "interval"):
+                    self.assertEqual(published[key], estimate[key])
             site.players[player]["games"] += 1
             before = Room.asked
             with self.assertRaisesRegex(BenchmarkError, "6 of 7"):
@@ -2122,7 +2129,7 @@ class ThroughTheRunner(unittest.TestCase):
             self.assertEqual({k: row[k] for k in expected}, expected)
             self.assertIn("s per turn", out.getvalue())
             self.assertFalse(site.asked)
-            with self.assertRaisesRegex(BenchmarkError, "locks"):
+            with self.assertRaisesRegex(BenchmarkError, "Select one player"):
                 play.play(arguments("--publish", "--league", "minute"))
             play.play(arguments(*player, "--publish"))
             play.play(arguments(*player, "--effort", "medium", "--publish"))

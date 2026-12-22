@@ -7,6 +7,7 @@ import { Match } from "./game-runtime.mjs";
 import { againstBot, againstHuman, estimate, prior } from "./rating-model.mjs";
 import Engine from "../web/engine.js";
 import bots from "../web/bots.js";
+import ranked from "../web/ranked-maps.js";
 import Kit from "../web/kit.js";
 
 const unrated = { elo: 1000, games: 0, deviation: 350, interval: [425, 1575], provisional: true };
@@ -776,6 +777,14 @@ test("personal API keys, private games, revisions and full server matches", asyn
   assert.equal(even.provisional, false);
   assert.ok(even.deviation <= 150);
   assert.equal(even.games, 8);
+  // The browser's Fast Coding Eval uses the current Elo at game start.
+  const vsEval = () => begin(crypto.randomUUID(), { ...metadata, opponent: "GPT-6 Astra" });
+  assert.equal((await vsEval()).status, 204);
+  env.DB.exec(`INSERT INTO league_players (league, bot, name, type, rating)
+    VALUES ('fast', 'gpt-6-astra', 'GPT-6 Astra', 'coding-eval', 1500)`);
+  assert.equal((await vsEval()).status, 204);
+  const opponents = env.DB.prepare("SELECT opponent_elo FROM games WHERE opponent='GPT-6 Astra' ORDER BY rowid").all().results;
+  assert.deepEqual(opponents.map(r => r.opponent_elo), [ranked.opponentElo("islets", "gpt-6-astra"), 1500]);
   await api("account/logout", token, {});
   assert.equal((await api("account/key", token)).status, 401);
   assert.equal((await api("v1/me", key)).status, 200);

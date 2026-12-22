@@ -201,7 +201,7 @@ async function checkLuna(through, opponents) {
   const { players } = await get("standings?league=minute");
   const luna = players.find(p => p.id === id);
   assert.deepEqual(players.filter(p => p.id.startsWith("gpt-6-luna-")).map(p => p.id), [id]);
-  assert.deepEqual([luna.name, luna.type, luna.games, luna.provisional, leagues.locked(luna, "minute")],
+  assert.deepEqual([luna.name, luna.type, luna.games, luna.provisional, leagues.locked(luna)],
     ["Luna", "reasoning-eval", count, true, false]);
   const profile = await get("bots/" + id + "?league=minute");
   assert.deepEqual(await get("bots/" + original + "?league=minute"), profile);
@@ -325,40 +325,56 @@ test("older runner uploads keep the short Opus 5.6 profile name while updating i
   assert.deepEqual((await profile.json()).ratingHistory.map(p => p.elo), [1213, 1300]);
 });
 
-test("1 Minute reasoning ratings reopen above 75 and lock at 75", async () => {
+test("only references lock, and eval ratings keep updating at or below 75 Elo deviation", async () => {
   const env = { DB: localDatabase(), BITBATH_RUNNER_TOKEN: "runner-secret" };
-  const save = async (rating, deviation, type = "reasoning-eval", league = "minute") => {
-    const p = { type, id: "trial-" + type, name: "Trial", rating, provisional: true };
-    if (deviation != null) Object.assign(p, { deviation, interval: [rating - 300, rating + 300] });
-    return (await worker.fetch(new Request("https://test/api/runner/games", {
-      method: "POST", headers: { Authorization: "Bearer runner-secret" },
-      body: JSON.stringify({ league, players: [p], games: [] }),
-    }), env)).status;
-  };
-  async function check(rating, provisional) {
-    const board = await worker.fetch(new Request("https://test/api/arena/standings?league=minute"), env);
-    const p = (await board.json()).players.find(row => row.id === "trial-reasoning-eval");
-    assert.deepEqual([p.rating, p.provisional, leagues.locked(p, "minute")], [rating, provisional, !provisional]);
-  }
-  // A stored estimate from before the cutoff changed has no separate lock bit.
-  env.DB.prepare(`INSERT INTO league_players (league, bot, name, type, rating, deviation, rating_low, rating_high)
-    VALUES ('minute', 'trial-reasoning-eval', 'Trial', 'reasoning-eval', 800, 100, 500, 1100)`).run();
-  await check(800, true);
-  assert.equal(await save(810, null), 400);
-  assert.equal(await save(825, 76), 200);
-  await check(825, true);
-  assert.equal(await save(840, 75), 200);
-  await check(840, false);
-  assert.equal(await save(840, 75), 200); // Retry after the lock.
-  assert.equal(await save(840, 76), 400);
-  assert.equal(await save(841, 74), 400);
-  await check(840, false);
-  const profile = await worker.fetch(new Request("https://test/api/arena/bots/trial-reasoning-eval?league=minute"), env);
-  assert.deepEqual((await profile.json()).ratingHistory.map(p => [p.elo, p.low, p.high]),
-    [[800, 500, 1100], [825, 525, 1125], [840, 540, 1140]]);
-  for (const [type, league] of [["coding-eval", "minute"], ["reference", "minute"], ["reasoning-eval", "fast"]]) {
-    assert.equal(await save(900, 240, type, league), 200);
-    assert.equal(await save(940, 230, type, league), 400);
+  for (const league of ["minute", "fast"]) {
+    const board = async () => (await (await worker.fetch(
+      new Request("https://test/api/arena/standings?league=" + league), env)).json()).players;
+    const save = async (type, rating, deviation, id = "trial-" + type) => {
+      // Deliberately send the wrong marker. The site derives it from the estimate.
+      const p = { type, id, name: "Trial", rating, provisional: deviation <= 75 };
+      if (deviation != null) Object.assign(p, { deviation, interval: [rating - 200, rating + 200] });
+      const response = await worker.fetch(new Request("https://test/api/runner/games", {
+        method: "POST", headers: { Authorization: "Bearer runner-secret" },
+        body: JSON.stringify({ league, players: [p], games: [] }),
+      }), env);
+      return response.status;
+    };
+    for (const type of ["coding-eval", "reasoning-eval"]) {
+      const id = "trial-" + type;
+      for (const [rating, deviation, provisional] of [[800, 76, true], [825, 75, false], [825, 75, false],
+        [840, 74, false], [850, 76, true]]) {
+        assert.equal(await save(type, rating, deviation), 200);
+        const p = (await board()).find(row => row.id === id);
+        assert.deepEqual([p.rating, p.provisional, leagues.locked(p)], [rating, provisional, false]);
+      }
+      assert.equal(await save(type, 860, null), 400);
+      assert.equal(await save("code", 860, 72, id), 400);
+      const profile = await worker.fetch(new Request("https://test/api/arena/bots/" + id + "?league=" + league), env);
+      assert.deepEqual((await profile.json()).ratingHistory.map(p => [p.elo, p.low, p.high]),
+        [[800, 600, 1000], [825, 625, 1025], [840, 640, 1040], [850, 650, 1050]]);
+    }
+    assert.equal(await save("reference", 900, 240), 200);
+    assert.equal(await save("reference", 900, 240), 200);
+    assert.equal(await save("reference", 940, 230), 400);
+    assert.equal(await save("reference", 940, 70, "naval"), 400);
+    const ref = (await board()).find(p => p.id === "trial-reference");
+    assert.deepEqual([ref.rating, ref.provisional, leagues.locked(ref)], [900, false, true]);
+    for (const type of ["code", "agent"]) {
+      for (const deviation of [151, 150]) {
+        assert.equal(await save(type, 1000, deviation), 200);
+        const p = (await board()).find(row => row.id === "trial-" + type);
+        assert.deepEqual([p.provisional, leagues.locked(p)], [deviation > 150, false]);
+      }
+    }
+    if (league === "fast") {
+      const original = (await board()).find(p => p.kind === "entry");
+      assert.equal(await save(original.type, 1811, 76, original.id), 200);
+      assert.equal(await save(original.type, 1820, 75, original.id), 200);
+      const rows = (await board()).filter(p => p.id === original.id);
+      assert.deepEqual(rows.map(p => [p.rating, p.games, p.provisional, p.kind]), [[1820, original.games, false, "entry"]]);
+      assert.equal(leagues.field("islets", "fast").find(p => p.id === original.id).rating, original.rating);
+    }
   }
 });
 
@@ -401,7 +417,7 @@ test("league publications have independent ratings, records, replays, and paged 
   for (let n = 0; n < 2; n++) assert.equal((await save({ players, games })).status, 200);
   assert.equal((await board("minute")).find(p => p.id === "agent").provisional, true);
   assert.deepEqual((await get("runner/games?league=minute")).names.sort(), ["a","b","c"]);
-  assert.equal((await save({ players: [player("reasoning-eval", 1000)], games: [] })).status, 400);
+  assert.equal((await save({ players: [player("reasoning-eval", 1000)], games: [] })).status, 200);
   assert.equal((await save({ players: [player("agent", 1810)], games: [] })).status, 200);
   assert.deepEqual(await board("fast"), before);
   const after = await board("minute"), agent = after.find(p => p.id === "agent");
@@ -413,8 +429,8 @@ test("league publications have independent ratings, records, replays, and paged 
   ]);
   assert.ok(updates.every(p => Number.isSafeInteger(p.at) && p.at > 0));
   assert.equal((await history("code")).length, 1);
-  // A fixed player has just its initial estimate, even after a retry.
-  assert.deepEqual((await history("reasoning-eval")).map(p => p.elo), [1012]);
+  // Updates without a reported deviation are allowed too. Retries don't add points.
+  assert.deepEqual((await history("reasoning-eval")).map(p => p.elo), [1012, 1000]);
   assert.deepEqual((await history("coding-eval")).map(p => p.elo), [1070]);
   assert.deepEqual((await get("arena/bots/agent?league=fast")).ratingHistory, []);
   assert.deepEqual((await get("arena/bots/agent?season=islets-minute")).ratingHistory, []);

@@ -84,6 +84,11 @@ test("games against bots the arena's PC hosts", async () => {
   assert.notEqual(leaderboard, 1);
   assert.deepEqual(offered.bots.map(b => [b.id, b.elo]), [["gunwale", 1500], ["claude-opus-5-5", leaderboard], ["newbie", null]]);
   assert.equal(offered.bots[0].extra, undefined);
+  const updated = { id: "claude-opus-5-5", type: "coding-eval", name: "Claude Opus 5.5", rating: 1420 };
+  assert.equal((await call("runner/games", "runner-secret", { league: "fast", players: [updated], games: [] })).status, 200);
+  const refreshed = (await call("hosted")).data;
+  assert.equal(refreshed.bots.find(b => b.id === updated.id).elo, 1420);
+  assert.deepEqual(refreshed.fastEvalRatings, { [updated.id]: 1420 });
 
   // Starting a game.
   assert.equal((await call("hosted/games", null, { bot: "gunwale" })).status, 401);

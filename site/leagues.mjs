@@ -28,6 +28,14 @@ function profileName(league, { id, type, name }) {
     ? minuteNames[id] : name.trim();
 }
 
+// A new game against a Fast entry uses its latest published Elo. The
+// tournament table is the fallback until the runner posts an update.
+export async function fastEvalRatings(db) {
+  const { results } = await db.prepare(`SELECT bot, rating FROM league_players
+    WHERE league='fast' AND type='coding-eval'`).all();
+  return new Map(results.map(p => [p.bot, Math.round(p.rating)]));
+}
+
 async function roster(db, map, league) {
   const field = leagues.field(map, league);
   if (map === "micro") return field;
@@ -39,11 +47,22 @@ async function roster(db, map, league) {
   const { results } = await db.prepare(`SELECT bot AS id, name, type, rating, seconds, deviation, rating_low, rating_high
     FROM league_players WHERE league=?`)
     .bind(league).all();
-  return field.concat(results.map(({ deviation, rating_low, rating_high, ...p }) => ({
-    ...p, name: profileName(league, p), kind: p.type, games: 0, wins: 0, draws: 0, losses: 0,
-    ...(deviation == null ? {} : { deviation, interval: [rating_low, rating_high],
-      provisional: deviation > ratingThreshold(league, p.type) }),
-  })));
+  // Fast's original Coding Evals already have tournament records. Apply a
+  // newer estimate to the same row so those games still count exactly once.
+  const entries = new Map(field.filter(p => leagues.isEval(p.type)).map(p => [p.id, p]));
+  for (const { deviation, rating_low, rating_high, ...p } of results) {
+    const entry = entries.get(p.id);
+    const player = entry ?? { kind: p.type, games: 0, wins: 0, draws: 0, losses: 0 };
+    Object.assign(player, p, { name: profileName(league, p) });
+    if (deviation != null) {
+      Object.assign(player, { deviation, interval: [rating_low, rating_high],
+        provisional: !leagues.locked(p) && deviation > ratingThreshold(league, p.type) });
+    } else if (entry) {
+      delete player.interval;
+    }
+    if (!entry) field.push(player);
+  }
+  return field;
 }
 
 // Runner ratings come from its evaluation, as with uploaded code. Count
@@ -137,9 +156,8 @@ export function leaguePage(env, page, params) {
   return page === "games" ? games(env, map, league, params) : standings(env.DB, map, league);
 }
 
-// Only the authenticated runner can introduce timed bots. A type belongs to
-// one player identity. A provisional 1 Minute Reasoning Eval can receive
-// further calibration results until its first non-provisional estimate.
+// Only the authenticated runner can introduce timed bots. A player's type
+// stays the same. Reference bots keep their original Elo in each league.
 export async function playerWrites(db, league, players, games) {
   if (!Array.isArray(players) || players.length > 50) return null;
   const known = new Map((await roster(db, "islets", league)).map(p => [p.id, p]));
@@ -160,28 +178,20 @@ export async function playerWrites(db, league, players, games) {
           p.interval[0] > p.rating || p.interval[1] < p.rating) return null;
     }
     const old = known.get(p.id);
-    const threshold = ratingThreshold(league, p.type);
-    if (old && (old.bot || old.type !== p.type)) return null;
-    if (old && leagues.fixed(p.type)) {
-      // Derive provisional status from the estimate, never from a submitted flag.
-      const next = { type: p.type, provisional: p.deviation > threshold };
-      if (leagues.locked(old, league)) {
-        if (old.rating !== p.rating || !leagues.locked(next, league)) return null;
-      } else if (p.deviation == null) return null;
-    }
+    if (old && (old.type !== p.type || (old.bot && !leagues.isEval(p.type)))) return null;
+    if (old && leagues.locked(old) && old.rating !== p.rating) return null;
+    // Dropping an eval's uncertainty would hide its provisional marker.
+    if (old?.deviation != null && leagues.isEval(p.type) && p.deviation == null) return null;
     known.set(p.id, p);
     seen.add(p.id);
     writes.push(db.prepare(`INSERT INTO league_players (league, bot, name, type, rating, seconds, deviation, rating_low, rating_high)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (league, bot) DO UPDATE SET name=excluded.name, seconds=excluded.seconds,
         deviation=excluded.deviation, rating_low=excluded.rating_low, rating_high=excluded.rating_high,
         rating=excluded.rating
-        WHERE league_players.type=excluded.type AND (
-          league_players.type IN ('code','agent') OR
-          (league_players.league='minute' AND league_players.type='reasoning-eval' AND league_players.deviation > ?) OR
-          (league_players.rating=excluded.rating AND (league_players.league<>'minute' OR
-            league_players.type<>'reasoning-eval' OR COALESCE(excluded.deviation,0) <= ?)))`)
+        WHERE league_players.type=excluded.type AND
+          (league_players.type <> 'reference' OR league_players.rating=excluded.rating)`)
       .bind(league, p.id, profileName(league, p), p.type, p.rating, p.seconds ?? null,
-        p.deviation ?? null, p.interval?.[0] ?? null, p.interval?.[1] ?? null, threshold, threshold));
+        p.deviation ?? null, p.interval?.[0] ?? null, p.interval?.[1] ?? null));
   }
   return games.every(g => g.p1 !== g.p2 && known.has(g.p1) && known.has(g.p2)) ? writes : null;
 }

@@ -71,7 +71,7 @@ const ISLETS_HAND_STANDINGS = {
         1775,
         2200
       ],
-      "provisional": false,
+      "provisional": true,
       "wins": 17,
       "draws": 0,
       "losses": 1,

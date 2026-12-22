@@ -5,6 +5,7 @@ import ranked from "../web/ranked-maps.js";
 import { backfillRatings, personalRatings, rankedStandings, ratedAccounts, resultBatch, withUncertainty } from "./ratings.mjs";
 import { uploadsApi } from "./uploads.mjs";
 import { arenaApi } from "./arena.mjs";
+import { fastEvalRatings } from "./leagues.mjs";
 import { hostedBots, startHosted } from "./hosted.mjs";
 import { utf8, hex, random, digest, matches, overLimit } from "./auth.mjs";
 import { adminApi } from "./admin.mjs";
@@ -148,6 +149,8 @@ async function save(env, id, request, user) {
           if (setup.length !== header.setup.length || !setup.every((line, i) => line === header.setup[i]))
             return json({ error: "Rated games require the official map settings." }, 400);
           opponentElo = ranked.opponentElo(mapId, bot?.id, league);
+          if (mapId === "islets" && league === "fast" && bot?.kind === "entry")
+            opponentElo = (await fastEvalRatings(db)).get(bot.id) ?? opponentElo;
         }
         header.rated = rated;
         if (map === "Islets") header.league = league;

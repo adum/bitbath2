@@ -996,7 +996,7 @@ def add_arguments(p):
                         "current Elo before each game. Use --against to restrict the pool")
     p.add_argument("--publish-each", action="store_true",
                    help="with --rated --league minute, verify publishing access and send this player's missing "
-                        "games at startup and after each game. The first non-provisional Elo is fixed")
+                        "games and updated rating at startup and after each game")
     p.add_argument("--new-token", action="store_true",
                    help="with --publish-each, prompt again for the Bitbath runner token")
     p.add_argument("--at-once", type=int, default=6, metavar="N",
@@ -1007,5 +1007,4 @@ def add_arguments(p):
                    help="show local ratings. Without --league, also write the historical table for the site")
     p.add_argument("--publish", action="store_true",
                    help="send missing rated games to the site. In 1 Minute, select one player with "
-                        "--model, --effort and optionally --account. Luna on Codex includes all efforts. "
-                        "The first non-provisional Elo is fixed")
+                        "--model, --effort and optionally --account. Luna on Codex includes all efforts.")
