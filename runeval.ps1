@@ -5,8 +5,11 @@ Play new rated Islets 1 Minute games with one model on your account.
 The runner picks an opponent near the model's current Elo before each game.
 It checks your Bitbath runner token before using the model and publishes each
 verified result. Use -NoPublish for local play or -WhatIf for a preview.
+Neon uses Antigravity in Docker. Its first run opens Google sign-in if needed.
 .EXAMPLE
 .\runeval.ps1 -Model 'opus-5.6' 4
+.EXAMPLE
+.\runeval.ps1 -Model 'neon' 4
 .EXAMPLE
 .\runeval.ps1 -Model 'luna' 2 -Against naval,brigantine -NoPublish
 #>
@@ -41,6 +44,15 @@ if ($Model -match '^(?:claude-)?(opus|sonnet|haiku|fable)-(\d+)[.-](\d+)$') {
 }
 elseif ($Model -eq 'luna') {
     $Model = 'gpt-6-luna'
+}
+elseif ($Model -match '^(?:gemini-4-)?neon(?:-(low|medium|high|xhigh|max))?$') {
+    $Model = 'gemini-4-neon'
+    if ($Matches[1]) {
+        if ($PSBoundParameters.ContainsKey('Effort') -and $Effort -ne $Matches[1]) {
+            throw 'Give the same effort in the model name and -Effort, or leave one out.'
+        }
+        $Effort = $Matches[1]
+    }
 }
 
 $runnerArgs = @(

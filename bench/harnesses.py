@@ -137,6 +137,17 @@ def claude_settings():
     }
 
 
+def agy_hooks(docker, container, policy):
+    """Keep the tool policy owned by root. Sticky directories let Antigravity
+    keep its own files alongside the hook without replacing it."""
+    hooks = {"bitbath": {"PreToolUse": [{"matcher": "*", "hooks": [
+        {"type": "command", "command": policy, "timeout": 10}]}]}}
+    docker.run(container, "sh", "-c",
+               "umask 022; cd /home/bench && mkdir -p .gemini/config && cat > .gemini/config/hooks.json"
+               " && chmod 1777 .gemini .gemini/config",
+               user="0:0", input_bytes=json.dumps(hooks).encode())
+
+
 def agy_settings(account=False):
     """Antigravity's settings for a build container: no web or MCP tools,
     and the Gemini API with a key unless it runs on an account's sign-in."""
@@ -266,16 +277,7 @@ class Harness:
         """Codex keeps its login in a file, and so does Antigravity on an
         account; the others read the environment."""
         if self.name == "agy":
-            # Root makes Antigravity's hook file, which names the tool policy,
-            # so the model, which is another user, can't change or remove it.
-            # The directories are sticky: Antigravity keeps its own files in
-            # them, but nobody else can rename or delete root's.
-            hooks = {"bitbath": {"PreToolUse": [{"matcher": "*", "hooks": [
-                {"type": "command", "command": "python3 /opt/bench/agy-policy", "timeout": 10}]}]}}
-            docker.run(container, "sh", "-c",
-                       "umask 022; cd /home/bench && mkdir -p .gemini/config && cat > .gemini/config/hooks.json"
-                       " && chmod 1777 .gemini .gemini/config",
-                       user="0:0", input_bytes=json.dumps(hooks).encode())
+            agy_hooks(docker, container, "python3 /opt/bench/agy-policy")
         if self.account and self.name == "agy":
             docker.run(container, "python3", "-c", RESTORE_SIGNIN, AGY_TOKEN, input_bytes=auth_file.read_bytes())
         if self.name != "codex":

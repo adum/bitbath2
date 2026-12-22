@@ -168,6 +168,20 @@ def check(docker, path, model=None):
         print(f"Couldn't list the account's models: {e}")
 
 
+def save(track, image, path, *, interactive):
+    """Complete the Google sign-in in a separate, disposable login container."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise BenchmarkError("signing in needs a terminal: run this command in one yourself")
+    with Docker(image) as docker:
+        docker.preflight(track)
+        data = sign_in(docker, interactive)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    os.chmod(path, 0o600)
+    print(f"\nSaved the sign-in: {path}\n"
+          "Keep that file to yourself. Whoever has it can use your Google account's cloud access.")
+
+
 def login(args):
     """Signs Antigravity in to a Google account and saves the sign-in for
     runs, then checks it. With --check, only checks the one that is saved."""
@@ -177,16 +191,7 @@ def login(args):
     if args.check:
         archive(path)
     else:
-        if not (sys.stdin.isatty() and sys.stdout.isatty()):
-            raise BenchmarkError("signing in needs a terminal: run this command in one yourself")
-        with Docker(image) as docker:
-            docker.preflight(track["name"])
-            data = sign_in(docker, args.interactive)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-        os.chmod(path, 0o600)
-        print(f"\nSaved the sign-in: {path}\n"
-              "Keep that file to yourself. Whoever has it can use your Google account's cloud access.")
+        save(track["name"], image, path, interactive=args.interactive)
     with Docker(image) as docker:
         docker.preflight(track["name"])
         check(docker, path, args.model)

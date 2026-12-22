@@ -78,9 +78,9 @@ SHORT = ("replies", "tokens", "time", "silent")
 # stand. Of a turn that has gone on for LONG seconds it says how long that is.
 BEAT = 60
 LONG = 120
-# The plan's limits that are for one family of models, by Claude Code's names
-# for them.
-OF_A_FAMILY = {"seven_day_opus": "Opus", "seven_day_sonnet": "Sonnet", "seven_day_overage_included": "Fable"}
+# The plan's limits that are for one family of models.
+OF_A_FAMILY = {"seven_day_opus": "Opus", "seven_day_sonnet": "Sonnet", "seven_day_overage_included": "Fable",
+               "gemini-5h": "Gemini", "gemini-weekly": "Gemini"}
 # What a side had as a turn of its began, in the runner's text of a replay.
 HOLDS = re.compile(r"^  P([12]) .* bread +\d+ +cities +(\d+) +units +(\d+) +army +(\d+) ", re.MULTILINE)
 
@@ -217,7 +217,7 @@ class Setup:
 @dataclasses.dataclass
 class Game:
     """One game, with its record begun and its runner's command ready, and
-    with the containers that are its own: the room that Codex or Claude Code
+    with the containers that are its own: the room the account program
     is in, for a game on an account, and the opened `Entrant` it is against,
     where that isn't a reference bot."""
     directory: Path
@@ -240,6 +240,14 @@ def provider_of(args):
     of the program that it is played through on an account."""
     if args.model == "scripted":
         return "scripted"
+    if args.model == "gemini-4-neon":
+        if not args.account:
+            raise BenchmarkError("Neon plays through Antigravity (agy) on your Google account. Add --account.")
+        if getattr(args, "agent", None):
+            raise BenchmarkError("Antigravity supports playing by hand only. Use benchmark.py play.")
+        return "agy"
+    if args.model.startswith("gemini-") or args.model == "neon":
+        raise BenchmarkError("For Neon through Antigravity use --model gemini-4-neon --effort high --account")
     claude = args.model.startswith("claude-")
     if args.model in CLAUDES:
         raise BenchmarkError(f"'{args.model}' is whichever {args.model.title()} is the newest: give the model's own "
@@ -461,7 +469,8 @@ def play(args):
         if args.new_token and not args.publish_each:
             raise BenchmarkError("--new-token needs --publish-each")
     if args.effort is None and not getattr(args, "agent", None):
-        args.effort = "high" if args.league == minute.LEAGUE and args.model == "gpt-6-luna" else "medium"
+        high = args.league == minute.LEAGUE and args.model in ("gpt-6-luna", "gemini-4-neon")
+        args.effort = "high" if high else "medium"
     if args.league == minute.LEAGUE and not getattr(args, "agent", None):
         args.turn_clock = True
         args.turn_seconds = args.opponent_seconds = minute.HAND_LIMITS["seconds"]
@@ -522,6 +531,9 @@ def room_for(args, setup):
     if setup.provider == "claude-code":
         from .claude import Room
         return Room(args.track, args.model, setup.effort).open()
+    if setup.provider == "agy":
+        from .agy import Room
+        return Room(args.track, args.model, setup.effort, args.auth_file).open()
     return None
 
 
@@ -949,7 +961,7 @@ def add_arguments(p):
                         "bot. With --rated --league minute, select one or more opponents separated by commas")
     p.add_argument("--track", default="islets", choices=TRACKS, help="the game they play (default: islets)")
     p.add_argument("--provider", default="openai", choices=("openai",), help="whose API the model is behind (default: openai)")
-    p.add_argument("--effort", help="reasoning effort (default: high for gpt-6-luna in 1 Minute, medium otherwise)")
+    p.add_argument("--effort", help="reasoning effort (default: high for Luna and Neon in 1 Minute, medium otherwise)")
     p.add_argument("--seed", type=int, default=1, help="the map's seed (default: 1)")
     p.add_argument("--side", type=int, default=1, choices=(1, 2), help="which player the model is; 1 moves first (default: 1)")
     p.add_argument("--rounds", type=int, metavar="N",
@@ -975,11 +987,12 @@ def add_arguments(p):
                         "is on it)")
     p.add_argument("--account", action="store_true",
                    help="play on your account's plan in place of an API key: a Claude model through Claude Code, on "
-                        "the sign-in that `login --claude` saves, and any other through Codex, on the ChatGPT sign-in "
+                        "the sign-in that `login --claude` saves, gemini-4-neon through Antigravity on the sign-in "
+                        "from `login`, and GPT models through Codex on the ChatGPT sign-in "
                         "in ~/.codex/auth.json. The program runs in the track's image, in a container, with the "
                         "game's tools alone")
     p.add_argument("--auth-file", metavar="PATH",
-                   help="with --account, another Codex auth.json to sign in with")
+                   help="with --account, another Codex auth.json or Antigravity sign-in archive")
     p.add_argument("--no-check", action="store_true", help="skip the two small requests that check the model answers")
     p.add_argument("--verbose", action="store_true", help="print each turn's orders and notes as it's played")
     p.add_argument("--list", action="store_true", help="list the games played so far")

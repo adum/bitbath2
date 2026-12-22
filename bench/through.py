@@ -1,7 +1,6 @@
 """A model that plays by hand through a program of its provider's, on an
-account's sign-in in place of an API key. The programs are Codex (codex.py)
-and Claude Code (claude.py), and this is what playing through them has in
-common.
+account's sign-in in place of an API key. Codex, Claude Code and Antigravity
+share this interface.
 
 An account's sign-in works through the provider's own program and nothing
 else, so the model is reached by running that program: the version the
@@ -45,7 +44,7 @@ from .models import Call, ModelError, Reply, Usage
 from .turn_clock import TurnExpired
 
 # The programs there are: what a game's settings call each, and its name.
-PROGRAMS = {"codex": "Codex", "claude-code": "Claude Code"}
+PROGRAMS = {"codex": "Codex", "claude-code": "Claude Code", "agy": "Antigravity"}
 # Where the seat is in the container.
 SEAT = "/home/bench/hand"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")

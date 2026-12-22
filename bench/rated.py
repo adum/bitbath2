@@ -3,7 +3,7 @@
 
 A player is usually a model at one reasoning effort. In 1 Minute, Luna
 through Codex shares one rating and schedule across efforts. A
-model reached through Codex or Claude Code on an account (`--account`,
+model reached through its provider's program on an account (`--account`,
 through.py) is a player of its own, apart from the same model at the same
 effort behind the API: it needn't play the same, and its name says which it
 is.
@@ -98,9 +98,9 @@ GRID = [START + (i - RADIUS) * STEP for i in range(2 * RADIUS + 1)]
 
 def player_name(model, effort, provider=None):
     """A player's name, as its games and the site have it: the model's, its
-    effort, -codex or -cc where the model is reached through Codex or Claude
-    Code on an account, and -hand, within the 32 characters a name may have."""
-    parts = (bot_name(effort) if effort else "", {"codex": "codex", "claude-code": "cc"}.get(provider), "hand")
+    effort, account program and -hand, within the 32 characters a name may have."""
+    program = {"codex": "codex", "claude-code": "cc", "agy": "agy"}.get(provider)
+    parts = (bot_name(effort) if effort else "", program, "hand")
     tail = "-".join(part for part in parts if part)
     return bot_name(model)[:31 - len(tail)].rstrip("-") + "-" + tail
 
@@ -395,9 +395,7 @@ def standings(root, track, scripted=False, *, agents=False, timed=False):
         efforts = {r["effort"] for r in theirs}
         rows.append({
             "player": player, "model": theirs[0]["model"], "effort": theirs[0]["effort"] if len(efforts) == 1 else "mixed",
-            # How the model is reached: behind its provider's API, or through Codex or Claude Code on an
-            # account, in which case the versions of it that its games were played through are there too,
-            # under the same name.
+            # For an account, keep the program versions used across the player's games.
             "provider": provider, **({provider: versions} if provider in PROGRAMS else {}),
             **({"agent": theirs[0]["agent"]} if agents else {}),
             **rating([(r["rated"]["opponent_rating"] if timed else elo[r["opponent"]], p)

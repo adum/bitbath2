@@ -2098,6 +2098,30 @@ class ThroughTheRunner(unittest.TestCase):
                 play.play(arguments(*run, "--max-games", "1", "--publish-each"))
             self.assertEqual(Room.asked, before)
 
+    def test_neon_is_rated_and_published_as_a_hand_player_through_agy(self):
+        script = self.tmp / "idler.py"
+        script.write_text(IDLER, encoding="utf-8", newline="\n")
+
+        def standin(settings):
+            return " ".join(play.quoted(p) for p in (sys.executable, script, settings, ROOT))
+
+        site = FakeSite()
+        args = ("--model", "gemini-4-neon", "--league", "minute", "--rated", "--account", "--max-plan", "50",
+                "--matchmake", "--against", "naval", "--max-games", "2", "--publish-each")
+        # The account reaches the limit just before the second game.
+        with mock.patch("bench.agy.Room", Room.fresh(used={3: 50})), mock.patch.object(play, "player_command", standin), \
+                mock.patch.object(minute, "ratings", return_value={"naval": 1000}), \
+                mock.patch.object(minute, "eval_site", return_value=site), contextlib.redirect_stdout(io.StringIO()):
+            play.play(arguments(*args))
+        game, = rated.counted(minute.HAND_GROUP)
+        self.assertEqual((game["model"], game["provider"], game["effort"]), ("gemini-4-neon", "agy", "high"))
+        self.assertIn("agy", game)
+        self.assertNotIn("codex", game)
+        player, = site.players.values()
+        self.assertEqual((player["id"], player["name"], player["type"], player["games"]),
+                         ("gemini-4-neon-high-agy-hand", "Neon", "reasoning-eval", 1))
+        self.assertTrue(player["provisional"])
+
     def test_minute_luna_shares_schedule_and_rating_across_codex_efforts_only(self):
         script = self.tmp / "idler.py"
         script.write_text(IDLER, encoding="utf-8", newline="\n")

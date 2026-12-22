@@ -1,8 +1,7 @@
 """The models that can sit in a player's place (`player.py`): one behind
 OpenAI's Responses API, and a scripted stand-in that needs no model, for
-trying the harness out. Two more, on an account's sign-in, are reached
-through their provider's own program: Codex (`codex.py`) and Claude Code
-(`claude.py`).
+trying the harness out. Accounts use the provider's own program, Codex,
+Claude Code or Antigravity.
 
 A model is used a turn at a time. `begin` gives it the game's briefing and
 its tools, once. Each turn, `turn` starts it afresh on that turn's report,
@@ -358,12 +357,15 @@ def make(settings, log=None, *, key=None):
         return OpenAI(settings["model"], key, effort=settings.get("effort"),
                       timeout=settings.get("timeout", 300), patience=settings.get("patience", 900),
                       cache_key=settings.get("id"), log=log)
-    if provider in ("codex", "claude-code"):
+    if provider in ("codex", "claude-code", "agy"):
         # No key: the program signs in with the account, inside the game's container.
         from .through import serving
         if provider == "codex":
             from .codex import Codex as through
             command = serving(settings["container"])
+        elif provider == "agy":
+            from .agy import Antigravity as through
+            command = serving(settings["container"], "agy_seat.py")
         else:
             from .claude import Claude as through
             command = serving(settings["container"], "claude_seat.py")
