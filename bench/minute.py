@@ -232,13 +232,19 @@ class CodeBot(Entrant):
         paths = ["Cargo.toml", "bot.toml", "src"]
         if name == "riptide":
             paths.append("vendor/fathom")
+        repo = play_store.LINKED.parent
         try:
-            data = subprocess.check_output(["git", "-C", str(play_store.LINKED.parent), "archive",
+            data = subprocess.check_output([play_store.git_executable(), "-C", str(repo), "archive",
                                             "--format=tar", source, *paths], stderr=subprocess.PIPE)
-        except (OSError, subprocess.CalledProcessError):
-            raise BenchmarkError(f"Cannot read {source} in the linked results repository") from None
-        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-            files = {f.name: tar.extractfile(f).read() for f in tar if f.isfile()}
+            with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+                files = {f.name: tar.extractfile(f).read() for f in tar if f.isfile()}
+        except FileNotFoundError:
+            raise BenchmarkError(f"Git is required to load {name}. Install Git or add it to PATH.") from None
+        except subprocess.CalledProcessError as e:
+            detail = e.stderr.decode(errors="replace").strip()[:500] if e.stderr else f"exit {e.returncode}"
+            raise BenchmarkError(f"Cannot read {source} in {repo}. Git reported {detail}") from None
+        except (OSError, tarfile.TarError) as e:
+            raise BenchmarkError(f"Cannot read {source} in {repo}. {e}") from None
         self.track, self.name, self.season = "islets", name, BOARD
         self.archive = archive_of(files)
         self.bot = dict(kind="code", source=source, sha256=hashlib.sha256(self.archive).hexdigest())

@@ -618,7 +618,8 @@ def environment(name, key):
 def commit():
     """Record the revision when available. A built game can run without Git."""
     try:
-        done = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True)
+        done = subprocess.run([play_store.git_executable(), "rev-parse", "HEAD"], cwd=ROOT,
+                              capture_output=True, text=True)
     except FileNotFoundError:
         return None
     return done.stdout.strip() if done.returncode == 0 else None

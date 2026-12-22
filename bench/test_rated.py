@@ -331,6 +331,42 @@ class Players(unittest.TestCase):
 
 
 class TheSchedule(unittest.TestCase):
+    def test_windows_git_install_works_in_a_terminal_with_an_old_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            git = Path(tmp) / "Git" / "cmd" / "git.exe"
+            git.parent.mkdir(parents=True)
+            git.touch()
+            data = archive_of({"bot.toml": b"pinned"})
+            with mock.patch.object(sys, "platform", "win32"), mock.patch.object(shutil, "which", return_value=None), \
+                    mock.patch.dict(os.environ, ProgramFiles=tmp), \
+                    mock.patch.object(minute.play_store, "LINKED", Path(tmp) / "plays"), \
+                    mock.patch.object(subprocess, "check_output", return_value=data) as archive, \
+                    mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "revision")) as run:
+                self.assertEqual(play.commit(), "revision")
+                self.assertEqual(run.call_args.args[0][0], str(git))
+                self.assertEqual(minute.CodeBot("fathom").archive, data)
+                self.assertEqual(archive.call_args.args[0][:6], [str(git), "-C", tmp, "archive", "--format=tar",
+                                                              minute.BUILDS["fathom"] + ":bots/fathom"])
+
+    def test_matchmaking_removes_an_unreadable_build_and_keeps_the_git_error(self):
+        failed = subprocess.CalledProcessError(128, "git", stderr=b"fatal: not a valid object name")
+        pool = {"fathom": 1776, "trident": 1735}
+        with mock.patch.object(minute.play_store, "LINKED", Path("private/plays")), \
+                mock.patch.object(subprocess, "check_output", side_effect=failed) as archive, \
+                mock.patch.object(rated, "counted", return_value=[]), \
+                mock.patch.object(minute, "match", side_effect=lambda elo, *_: (next(iter(elo)), 2, 8411)), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            for _ in range(2):
+                self.assertEqual(rated.matchup("model", pool), (1000, ("trident", 2, 8411), None))
+            archive.assert_called_once()
+            self.assertIn("Skipping fathom", out.getvalue())
+            self.assertIn("not a valid object name", out.getvalue())
+            with self.assertRaisesRegex(BenchmarkError, "bots/fathom.*not a valid object name"):
+                rated.matchup("model", {"fathom": 1776})
+            archive.side_effect = FileNotFoundError()
+            with self.assertRaisesRegex(BenchmarkError, "Git is required to load fathom"):
+                rated.matchup("model", {"fathom": 1776})
+
     def test_minute_draw_uses_nearby_opponents_and_new_balanced_fixtures(self):
         with mock.patch.object(minute.play_store, "LINKED", None):
             bots = minute.opponents(None, matchmake=True)

@@ -226,11 +226,23 @@ def played(season, player):
 
 
 def matchup(player, elo):
-    """Use the same counted games and historical opponent ratings as the standings."""
+    """Draw a playable opponent, removing unavailable builds from this run's pool."""
     history = [r for r in counted(minute.HAND_GROUP) if rating_player(r) == player]
     level = rating([(r["rated"]["opponent_rating"], points(r)) for r in history])["rating"]
     taken = {(r["opponent"], r["side"], r["seed"]) for r in history}
-    return level, minute.match(elo, level, taken)
+    while True:
+        spec = minute.match(elo, level, taken)
+        bot = spec[0]
+        if bot not in minute.BUILDS:
+            return level, spec, None
+        try:
+            # Resolve the pinned source before opening a model session or counting an attempt.
+            return level, spec, minute.CodeBot(bot)
+        except BenchmarkError as error:
+            if len(elo) == 1:
+                raise
+            print(f"Skipping {bot} for this run. {error}", flush=True)
+            del elo[bot]
 
 
 def here(track, name, root=None):
@@ -785,7 +797,7 @@ def stages(args, setup, against, player, seeds, minute_ratings=None, publisher=N
                 if over == args.max_games:
                     print(f"Finished {games.some(over, 'game')} in this run.")
                     break
-                level, spec = matchup(player, minute_ratings)
+                level, spec, selected_build = matchup(player, minute_ratings)
                 number, due = next(i for i, group in enumerate(MINUTE_STAGES, 1) if spec[0] in group), [spec]
             elif timed and (agents or args.against):
                 number, through = 1, "played both seats on all selected maps"
@@ -855,7 +867,9 @@ def stages(args, setup, against, player, seeds, minute_ratings=None, publisher=N
             def begin(spec, number=number):
                 bot, side, seed = spec
                 # Looked at again as each game begins: a stage's last games may begin hours after its first.
-                code_bot = minute.CodeBot(bot) if timed and bot in minute.BUILDS else None
+                code_bot = None
+                if timed and bot in minute.BUILDS:
+                    code_bot = selected_build if matchmake else minute.CodeBot(bot)
                 if timed:
                     sha256 = code_bot.bot["sha256"] if code_bot else here(setup.track, bot)
                 else:

@@ -421,6 +421,8 @@ The site marks provisional ratings with a question mark. The first published est
 
 **Matchmaking** uses live opponent ratings at startup and recalculates the model's local Elo before every game, starting a new player at 1000. It draws randomly within 400 Elo, favors closer opponents and falls back to the nearest available bot. It balances seats and skips previously counted combinations of opponent, seat and map. Supply is excluded by default because it can take all 300 rounds against an idle player. Use `-Against naval,brigantine` to choose the pool. The Python equivalent is `--matchmake --max-games 4` on a rated 1 Minute run.
 
+Fathom, Deepwater and Riptide use specific Git revisions in the [private results checkout](COMBO.md#private-storage). If the runner cannot read a selected revision, it reports why and draws another opponent from your pool without using a game slot. If none remain, it stops before starting that game.
+
 **Plan limits** default to `-MaxPlan 50`. No new game starts once any reported usage window reaches 50%, including earlier usage. Games in progress can take usage higher. Add `-StopAtMaxPlan` to interrupt at the next check. A void game uses one of the requested attempts and earns no rating. Claude Code needs a small model reply to check the plan.
 
 #### Earlier long-clock trials

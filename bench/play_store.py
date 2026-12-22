@@ -1,6 +1,20 @@
 """Paths shared by the offline players and the local replay server."""
 
+import os
+import shutil
+import sys
 from pathlib import Path
+
+
+def git_executable():
+    """A Windows terminal opened before Git was installed can still have the old PATH."""
+    if sys.platform == "win32" and not shutil.which("git.exe"):
+        for key, directory in (("ProgramFiles", "Git"), ("ProgramW6432", "Git"), ("LOCALAPPDATA", "Programs/Git")):
+            if base := os.environ.get(key):
+                git = Path(base) / directory / "cmd" / "git.exe"
+                if git.is_file():
+                    return str(git)
+    return "git"
 
 
 def linked_plays(root):
