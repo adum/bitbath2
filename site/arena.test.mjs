@@ -325,7 +325,7 @@ test("older runner uploads keep the short Opus 5.6 profile name while updating i
   assert.deepEqual((await profile.json()).ratingHistory.map(p => p.elo), [1213, 1300]);
 });
 
-test("only provisional 1 Minute reasoning ratings can be recalibrated, and the lock is permanent", async () => {
+test("1 Minute reasoning ratings reopen above 100 and lock at 100", async () => {
   const env = { DB: localDatabase(), BITBATH_RUNNER_TOKEN: "runner-secret" };
   const save = async (rating, deviation, type = "reasoning-eval", league = "minute") => {
     const p = { type, id: "trial-" + type, name: "Trial", rating, provisional: true };
@@ -340,16 +340,18 @@ test("only provisional 1 Minute reasoning ratings can be recalibrated, and the l
     const p = (await board.json()).players.find(row => row.id === "trial-reasoning-eval");
     assert.deepEqual([p.rating, p.provisional, leagues.locked(p, "minute")], [rating, provisional, !provisional]);
   }
-  assert.equal(await save(800, 250), 200);
+  // A stored estimate from before the cutoff changed has no separate lock bit.
+  env.DB.prepare(`INSERT INTO league_players (league, bot, name, type, rating, deviation, rating_low, rating_high)
+    VALUES ('minute', 'trial-reasoning-eval', 'Trial', 'reasoning-eval', 800, 139, 500, 1100)`).run();
   await check(800, true);
   assert.equal(await save(810, null), 400);
-  assert.equal(await save(825, provisionalThreshold + 1), 200);
+  assert.equal(await save(825, 101), 200);
   await check(825, true);
-  assert.equal(await save(840, provisionalThreshold), 200);
+  assert.equal(await save(840, 100), 200);
   await check(840, false);
-  assert.equal(await save(840, provisionalThreshold), 200); // Retry after the lock.
-  assert.equal(await save(840, 230), 400);
-  assert.equal(await save(841, 145), 400);
+  assert.equal(await save(840, 100), 200); // Retry after the lock.
+  assert.equal(await save(840, 101), 400);
+  assert.equal(await save(841, 99), 400);
   await check(840, false);
   const profile = await worker.fetch(new Request("https://test/api/arena/bots/trial-reasoning-eval?league=minute"), env);
   assert.deepEqual((await profile.json()).ratingHistory.map(p => [p.elo, p.low, p.high]),

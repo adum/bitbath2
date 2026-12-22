@@ -588,6 +588,18 @@ class TheTable(unittest.TestCase):
         entered(self, mock.patch.object(play, "PLAYS", self.tmp / "plays"))
         self.root = site_files(self.tmp / "root")
 
+    def test_minute_reasoning_calibration_continues_until_100(self):
+        for i in range(12):
+            game = finished("gpt-6-luna-medium-hand", "naval", 0.5, seed=8411 + i, season=minute.HAND_GROUP,
+                            limits=minute.HAND_LIMITS, turn_clock=True, opponent_turn_seconds=60,
+                            runner={"turns": 10, "think_ms": 20000})
+            game["rated"].update(league="minute", opponent_rating=1000)
+            kept(game)
+            if i in (5, 10, 11):
+                row, = rated.standings(self.root, "islets", timed=True)["rows"]
+                self.assertEqual((row["deviation"], row["provisional"]),
+                                 {5: (140, True), 10: (104, True), 11: (100, False)}[i])
+
     def a_season(self):
         medium, high = "gpt-6-luna-medium-hand", "gpt-6-luna-high-hand"
         for bot, side, took in (("supply", 1, 1), ("supply", 2, 1), ("forager", 1, 1), ("forager", 2, 0), ("naval", 1, 0)):
@@ -1817,7 +1829,8 @@ class FakeSite:
         self.names += [game["name"] for game in data["games"]]
         for player in data.get("players", []):
             games = self.players.get(player["id"], {}).get("games", 0) + len(data["games"])
-            self.players[player["id"]] = dict(player, games=games, provisional=player["deviation"] > rated.PROVISIONAL)
+            threshold = rated.MINUTE_REASONING_THRESHOLD if player["type"] == "reasoning-eval" else rated.PROVISIONAL
+            self.players[player["id"]] = dict(player, games=games, provisional=player["deviation"] > threshold)
         return {"stored": len(data["games"])}
 
 
@@ -2061,7 +2074,7 @@ class ThroughTheRunner(unittest.TestCase):
                 self.assertNotIn(b"idler.py", gzip.decompress(base64.b64decode(game["replay"])))
             # A later invocation adds games. Catch up on a local game before
             # starting the next one, preserving a rating already fixed by the site.
-            site.players[player].update(rating=825, deviation=120, interval=[620, 1015], provisional=False)
+            site.players[player].update(rating=825, deviation=100, interval=[660, 990], provisional=False)
             play.play(arguments(*run, "--max-games", "1"))
             publisher.assert_called_once()
             self.assertEqual(len(site.sent), 4)

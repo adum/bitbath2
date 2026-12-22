@@ -89,7 +89,10 @@ LOOK = 5
 TRIES = 2
 # The site's rating of a person (site/rating-model.mjs): the Elo each point of
 # its grid stands for, where a player starts, and when a rating is provisional.
-STEP, RADIUS, START, SPREAD, PROVISIONAL = 5, 600, 1000, 350, 150
+STEP, RADIUS, START, SPREAD = 5, 600, 1000, 350
+THRESHOLDS = json.loads(Path(__file__).with_name("rating-thresholds.json").read_text(encoding="utf-8"))
+PROVISIONAL = THRESHOLDS["provisional"]
+MINUTE_REASONING_THRESHOLD = THRESHOLDS["minuteReasoningEval"]
 GRID = [START + (i - RADIUS) * STEP for i in range(2 * RADIUS + 1)]
 
 
@@ -306,7 +309,7 @@ def total(numbers):
     return result
 
 
-def rating(results, adaptive=False):
+def rating(results, adaptive=False, *, provisional_threshold=PROVISIONAL):
     """A player's rating from its results, each (the bot's rating, the
     points taken): the mean of the site's distribution for a person, how
     wide it is, and the range that holds 90% of it."""
@@ -340,7 +343,7 @@ def rating(results, adaptive=False):
         return GRID[-1]
 
     return {"rating": math.floor(mean + 0.5), "deviation": deviation, "interval": [quantile(0.05), quantile(0.95)],
-            "provisional": deviation > PROVISIONAL}
+            "provisional": deviation > provisional_threshold}
 
 
 def built_by(root, season):
@@ -370,6 +373,7 @@ def standings(root, track, scripted=False, *, agents=False, timed=False):
         groups = STAGES[track]
     by_player = collections.defaultdict(list)
     group = season + ("-agent" if agents else "-hand")
+    threshold = MINUTE_REASONING_THRESHOLD if group == minute.HAND_GROUP else PROVISIONAL
     for record in counted(group):
         if (record["track"] == track and record["opponent"] in elo
                 and (scripted or record["provider"] != "scripted")):
@@ -397,7 +401,7 @@ def standings(root, track, scripted=False, *, agents=False, timed=False):
             "provider": provider, **({provider: versions} if provider in PROGRAMS else {}),
             **({"agent": theirs[0]["agent"]} if agents else {}),
             **rating([(r["rated"]["opponent_rating"] if timed else elo[r["opponent"]], p)
-                      for r, p in zip(theirs, took)], adaptive=agents),
+                      for r, p in zip(theirs, took)], adaptive=agents, provisional_threshold=threshold),
             "wins": took.count(1), "draws": took.count(0.5), "losses": took.count(0),
             # The last stage it has played a game of, and the season's bots that the same model built.
             "stage": max(r["rated"]["stage"] for r in theirs),

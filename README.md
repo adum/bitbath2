@@ -417,7 +417,7 @@ The once-a-minute status and game result show the model's average thinking time,
 
 **Publishing is on by default.** The first run prompts privately for the site's existing `BITBATH_RUNNER_TOKEN`, checks it before contacting the model and saves it in `~/.bitbath/runner.json`. Use `-NewToken` to replace it or set the environment variable for a temporary override. Each run sends this player's missing verified games at startup and publishes each new result and rating to the site. Use `-NoPublish` to skip publishing for this run. A later publishing run includes any saved games that count.
 
-The site marks provisional ratings with a question mark. The first published estimate with a deviation of 150 Elo or less locks the public rating. Later games still update the record and replays. If a publish fails, the run stops with results saved. To retry just the upload for the example above, use `python benchmark.py play --league minute --publish --model claude-opus-5-6 --effort high --account`.
+The site marks provisional ratings with a question mark. A 1 Minute Reasoning Eval rating locks when its published standard deviation rounds to 100 Elo or less. Existing ratings above that cutoff reopen automatically. The next publication with new games uses all counted results. Once locked, later games still update the record and replays. If a publish fails, the run stops with results saved. To retry just the upload for the example above, use `python benchmark.py play --league minute --publish --model claude-opus-5-6 --effort high --account`.
 
 **Matchmaking** uses live opponent ratings at startup and recalculates the model's local Elo before every game, starting a new player at 1000. It draws randomly within 400 Elo, favors closer opponents and falls back to the nearest available bot. It balances seats and skips previously counted combinations of opponent, seat and map. Supply is excluded by default because it can take all 300 rounds against an idle player. Use `-Against naval,brigantine` to choose the pool. The Python equivalent is `--matchmake --max-games 4` on a rated 1 Minute run.
 
@@ -520,7 +520,9 @@ A trusted runner can publish timed Islets games and players together via `POST /
 }
 ```
 
-Each ID belongs to one player type in that league. The runner enforces the evaluation conditions and clock, calculates ratings and posts updated ratings for `code` and `agent`. It supplies the calibrated Elo once for `coding-eval`, `reasoning-eval` or `reference`. A 1 Minute `reasoning-eval` can publish interim estimates with a deviation and a 90% interval during calibration. Once fixed, a rating cannot become provisional again. Refer to an existing entry such as `naval` directly in `p1` or `p2`. Reposting a game by name replaces it without counting it twice. `GET /api/runner/games?league=minute` lists published names. The existing upload and archived trial publishers keep their original storage keys.
+Each ID belongs to one player type in that league. The runner enforces the evaluation conditions and clock, calculates ratings and posts updated ratings for `code` and `agent`. It supplies the calibrated Elo once for `coding-eval`, `reasoning-eval` or `reference`. A 1 Minute `reasoning-eval` can publish interim estimates with a deviation and a 90% interval during calibration. The site derives the lock from the stored deviation. Above 100 Elo the runner can update the estimate. At 100 or below it can only republish the same rating and keep it locked.
+
+Refer to an existing entry such as `naval` directly in `p1` or `p2`. Reposting a game by name replaces it without counting it twice. `GET /api/runner/games?league=minute` lists published names. The existing upload and archived trial publishers keep their original storage keys.
 
 ### Uploaded bots
 

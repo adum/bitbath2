@@ -212,7 +212,7 @@ def publish(root, to=None, name=None, *, agents=True):
         sent += len(payload["games"])
         if not agents:
             player, = payload["players"]
-            status = "provisional" if (player["deviation"] or 0) > rated.PROVISIONAL else "fixed"
+            status = "provisional" if (player["deviation"] or 0) > rated.MINUTE_REASONING_THRESHOLD else "fixed"
             print(f"{player['name']} on {to.url} has {player['rating']} Elo ({status}).")
     print(f"Published {sent} new 1 Minute {'agent' if agents else 'Reasoning Eval'} games.")
     return sent

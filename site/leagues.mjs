@@ -2,7 +2,7 @@ import leagues from "../web/leagues.js";
 import ranked from "../web/ranked-maps.js";
 import minuteNames from "../bench/minute-names.json" with { type: "json" };
 import { backfillRatings, ratedAccounts } from "./ratings.mjs";
-import { provisionalThreshold } from "./rating-model.mjs";
+import { ratingThreshold } from "./rating-model.mjs";
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
@@ -41,7 +41,8 @@ async function roster(db, map, league) {
     .bind(league).all();
   return field.concat(results.map(({ deviation, rating_low, rating_high, ...p }) => ({
     ...p, name: profileName(league, p), kind: p.type, games: 0, wins: 0, draws: 0, losses: 0,
-    ...(deviation == null ? {} : { deviation, interval: [rating_low, rating_high], provisional: deviation > provisionalThreshold }),
+    ...(deviation == null ? {} : { deviation, interval: [rating_low, rating_high],
+      provisional: deviation > ratingThreshold(league, p.type) }),
   })));
 }
 
@@ -159,10 +160,11 @@ export async function playerWrites(db, league, players, games) {
           p.interval[0] > p.rating || p.interval[1] < p.rating) return null;
     }
     const old = known.get(p.id);
+    const threshold = ratingThreshold(league, p.type);
     if (old && (old.bot || old.type !== p.type)) return null;
     if (old && leagues.fixed(p.type)) {
       // Derive provisional status from the estimate, never from a submitted flag.
-      const next = { type: p.type, provisional: p.deviation > provisionalThreshold };
+      const next = { type: p.type, provisional: p.deviation > threshold };
       if (leagues.locked(old, league)) {
         if (old.rating !== p.rating || !leagues.locked(next, league)) return null;
       } else if (p.deviation == null) return null;
@@ -179,7 +181,7 @@ export async function playerWrites(db, league, players, games) {
           (league_players.rating=excluded.rating AND (league_players.league<>'minute' OR
             league_players.type<>'reasoning-eval' OR COALESCE(excluded.deviation,0) <= ?)))`)
       .bind(league, p.id, profileName(league, p), p.type, p.rating, p.seconds ?? null,
-        p.deviation ?? null, p.interval?.[0] ?? null, p.interval?.[1] ?? null, provisionalThreshold, provisionalThreshold));
+        p.deviation ?? null, p.interval?.[0] ?? null, p.interval?.[1] ?? null, threshold, threshold));
   }
   return games.every(g => g.p1 !== g.p2 && known.has(g.p1) && known.has(g.p2)) ? writes : null;
 }

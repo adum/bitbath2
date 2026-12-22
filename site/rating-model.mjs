@@ -1,11 +1,18 @@
 import ranked from "../web/ranked-maps.js";
+import thresholds from "../bench/rating-thresholds.json" with { type: "json" };
 
 // Probability mass at each 5-point Elo step. Keep the whole distribution:
 // the first few results can leave it very asymmetric.
 const step = 5, radius = 600;
 const grid = Array.from({ length: 2 * radius + 1 }, (_, i) => ranked.initial + (i - radius) * step);
 const minimumDeviation = 80;
-export const provisionalThreshold = 150;
+export const provisionalThreshold = thresholds.provisional;
+
+// Reasoning Eval freezes the estimate after calibration. Live competitors
+// keep their usual provisional marker and continue to update after it clears.
+export function ratingThreshold(league, type) {
+  return league === "minute" && type === "reasoning-eval" ? thresholds.minuteReasoningEval : provisionalThreshold;
+}
 
 function normalize(weights) {
   const sum = weights.reduce((s, w) => s + w, 0);
