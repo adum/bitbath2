@@ -213,6 +213,8 @@ target/release/bitbath play --p1 "python bots/bastion_bot.py" --p2 "python bots/
 
 `made.by` is who git credits: the person who committed the bot, and the model named as co-author of that commit. For a benchmark entry, `session` copies the main facts from its run's record in `entries/`, which isn't in git.
 
+**Bot profiles** show the playing style and any recorded authors from `made.by` for reference and sample bots, including those the browser cannot run. [Bot descriptions](web/bot-names.js) cover the 1 Minute Code bots and the Coding Eval submissions. Each submission is identified by season and bot id because two maps can have different programs with the same name.
+
 The Play page and `bitbath serve` read the index:
 
 - **The Play page** offers the bots whose `play_page` isn't null, weakest first by their ratings, and the ones without a rating in the index's order. It offers each bot on the maps it's made for, if it knows their rules. The web build writes what the page needs into `web/bot-index.js`, with the ratings. After changing the index or the ratings, run `python scripts/build_web.py` again, or `python scripts/build_web_bots.py --skip-runtime` to rebuild only the bots.

@@ -1,5 +1,5 @@
 "use strict";
-// Bots' names and marks, as the leaderboard (home.js) and the bot pages
+// Bots' names, descriptions and marks, as the leaderboard (home.js) and the bot pages
 // (bot.js) show them.
 var BitbathBots = (() => {
   const titleCase = (text) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -8,6 +8,54 @@ var BitbathBots = (() => {
   function name(id) {
     return id.replace(/^gpt-/i, "GPT‑").replace(/(\d)-(\d)(?=-|$)/g, "$1.$2")
       .split("-").map(titleCase).join(" ").replace(/^Deepseek\b/, "DeepSeek");
+  }
+
+  // The league's Code builds aren't part of the browser's playable bot index.
+  const minuteCode = {
+    riptide: "Riptide was made by Astra 6.3. It uses Fathom’s simulator to play out both sides of a battle, " +
+      "trying different positions for enemy units it can’t see.",
+    deepwater: "Deepwater was made by Neon. It uses the enemy’s bread supply to estimate which units might be hidden " +
+      "in the fog, then tests its moves against those possible armies.",
+    fathom: "Fathom was built with Claude Opus 5.5. It starts with a plan based on handwritten rules, then simulates " +
+      "changes to individual orders to see which ones improve the result.",
+  };
+
+  // Development budgets belong to a submission. Even identical ids can be
+  // different programs on Micro and Islets.
+  const submissions = {
+    "islets-3": {
+      "gemini-4-neon-high": ["Gemini 4 Neon", "Antigravity", 1],
+      "gemini-4-neon-high-2": ["Gemini 4 Neon", "Antigravity", 4],
+      "gemini-4-neon-high-4h": ["Gemini 4 Neon", "Antigravity", 4],
+      "gemini-4-neon-high-8h": ["Gemini 4 Neon", "Antigravity", 8],
+      "gpt-6-astra": ["GPT 6 Astra", "Codex", 1],
+      "gpt-6-astra-4h": ["GPT 6 Astra", "Codex", 4],
+      "gpt-6-3-astra-4h": ["GPT 6.3 Astra", "Codex", 4],
+      "gpt-6-sol-gpu": ["GPT 6 Sol", "Codex", 12],
+      "claude-opus-5-5": ["Claude Opus 5.5", "Claude Code", 1],
+      "claude-opus-5-5-4h": ["Claude Opus 5.5", "Claude Code", 4],
+      "deepseek-v4-1-flash": ["DeepSeek V4.1 Flash", "OpenCode", 1],
+      "deepseek-v4-1-flash-8h": ["DeepSeek V4.1 Flash", "OpenCode", 8],
+    },
+    "micro-5": {
+      "gpt-6-astra": ["GPT 6 Astra", "Codex", 4],
+      "gpt-6-sol": ["GPT 6 Sol", "Codex", 1],
+      "gemini-4-neon-high": ["Gemini 4 Neon", "Antigravity"],
+      "claude-opus-5-5": ["Claude Opus 5.5", "Claude Code"],
+    },
+  };
+
+  /** A build-specific description, leaving uploads and unknown builds to the page's usual fallback. */
+  function description(bot, season, profiles, about) {
+    const { id, kind } = bot;
+    if (kind === "code" && season === "islets-minute" && Object.hasOwn(minuteCode, id)) return minuteCode[id];
+    if (kind === "reference" || kind === "sample") return profiles?.[id] ?? about;
+    if (kind !== "entry") return about;
+    const entry = submissions[season]?.[id];
+    if (!Array.isArray(entry)) return about;
+    const [author, tool, hours] = entry;
+    const built = hours ? " had " + hours + (hours === 1 ? " hour" : " hours") + " to build" : " built";
+    return author + built + " this bot in " + tool + ". " + (about ?? "The finished program plays on its own.");
   }
 
   /** The programs that a model on an account is reached through, by the by-hand standings' word for each. */
@@ -63,6 +111,6 @@ var BitbathBots = (() => {
     return "bot.html?" + params;
   }
 
-  return { name, handName, modelPlayers, badge, page, PROGRAMS };
+  return { name, description, handName, modelPlayers, badge, page, PROGRAMS };
 })();
 if (typeof module !== "undefined") module.exports = BitbathBots;

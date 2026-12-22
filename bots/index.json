@@ -363,7 +363,7 @@
     },
     "gpt-6-astra": {
       "name": "GPT-6 Astra",
-      "about": "The Micro tournament bot. Searches ahead with a value model trained on self-play.",
+      "about": "It searches ahead on Micro and evaluates positions using a model trained through self-play.",
       "kind": "entry",
       "made": {
         "by": ["gpt-6-astra"],

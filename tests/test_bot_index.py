@@ -168,6 +168,15 @@ class BotIndex(unittest.TestCase):
                 if b["play_page"] == "wasm":
                     self.assertTrue(f'"{bid}"' in worker, "web/reference-worker.js should load it")
 
+    def test_profile_credits(self):
+        index = bots()
+        profiles = json.loads(build_web_bots.page_list(index, {}).split(" = ", 1)[1].split(";\n", 1)[0])["profiles"]
+        self.assertEqual(profiles["trident"], index["trident"]["about"] + " Made by adum and Gemini 4 Neon.")
+        self.assertIn("Made by OpenAI Codex.", profiles["breakwater"])
+        self.assertIn("Claude Opus 5.5", profiles["forager"])  # No browser build.
+        self.assertEqual(profiles["bastion"], index["bastion"]["about"])  # No known author.
+        self.assertNotIn("gpt-6-astra", profiles)  # Different programs share this id.
+
     def test_benchmark(self):
         index = bots()
         for name in tracks.names():

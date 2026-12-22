@@ -8,7 +8,7 @@ const vm = require("node:vm");
 // The script as a page loads it: it leaves BitbathBots behind.
 const page = {};
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "web", "bot-names.js"), "utf8"), page);
-const { name, handName } = page.BitbathBots;
+const { name, handName, description } = page.BitbathBots;
 // The hyphen of GPT‑6, which doesn't break across lines.
 const GPT = "GPT" + String.fromCharCode(0x2011);
 
@@ -34,6 +34,26 @@ test("a bot's id reads as a name", () => {
   assert.equal(name("gpt-6-3-astra-4h"), GPT + "6.3 Astra 4h");
   assert.equal(name("claude-opus-5-5"), "Claude Opus 5.5");
   assert.equal(name("trident"), "Trident");
+});
+
+test("the 1 Minute Code profiles credit their builders without attributing other bots", () => {
+  const minute = require("../web/ranked-maps.js").board("islets", "minute").season;
+  const profile = (id, kind = "code") => description({ id, kind }, minute);
+  assert.match(profile("riptide"), /Riptide was made by Astra 6\.3/);
+  assert.match(profile("deepwater"), /Neon/);
+  assert.match(profile("fathom"), /Claude Opus 5\.5/);
+  assert.equal(profile("riptide", "guest"), undefined);
+  assert.equal(profile("unknown"), undefined);
+  assert.equal(description({ id: "riptide", kind: "code" }, "islets-3"), undefined);
+});
+
+test("profiles distinguish same-named submissions and retain the bot's playing style", () => {
+  const astra = { id: "gpt-6-astra", kind: "entry" };
+  assert.match(description(astra, "islets-3"), /1 hour .*Codex/);
+  assert.match(description(astra, "micro-5", {}, "Searches ahead."), /4 hours .*Codex\. Searches ahead\./);
+  assert.equal(description(astra, "another-season"), undefined);
+  const profiles = { trident: "Trident’s strategy and authors." };
+  assert.equal(description({ id: "trident", kind: "reference" }, "islets-minute", profiles), profiles.trident);
 });
 
 test("a model that plays by hand is named for its model and its effort", () => {

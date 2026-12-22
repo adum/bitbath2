@@ -14,6 +14,7 @@
   const league = query.has("archive") ? "fast" : L.pageLeague(query);
   const id = L.profileId(query.get("id") || "", league);
   const board = RankedMaps.board(map, league);
+  const index = typeof BitbathBotIndex === "undefined" ? null : BitbathBotIndex;
   const mapName = micro ? "Micro" : "Islets · " + L.names[league];
   const context = new URLSearchParams({ map, league });
   const back = "index.html?" + context;
@@ -100,12 +101,6 @@
     else if (kind) origin.append(kind);
     if (model) origin.append(" · Historical trial · " + model.limits.seconds / 60 + " min per turn");
     else if (!micro) origin.append(" · " + L.names[league] + (bot && L.locked(bot) ? " · Fixed rating" : ""));
-    if (bot && !model && !indexed?.about) {
-      $("about").textContent = league === "minute" && id === L.luna
-        ? "GPT‑6 Luna plays through Codex. Its rating combines games at different reasoning efforts."
-        : L.types[bot.type][1];
-      $("about").hidden = false;
-    }
     if (bot?.owner) {
       const owner = el("a", bot.owner);
       owner.href = "player.html?id=" + encodeURIComponent(bot.ownerId);
@@ -132,12 +127,14 @@
           program + "'s own, and is rated apart from the same model behind the API: the two needn't play alike." : "");
       $("about").hidden = false;
       $("games-title").textContent = "Games played by hand";
-    }
-    if (indexed?.about) {
-      $("about").textContent = indexed.about;
+    } else if (bot || indexed) {
+      $("about").textContent = BitbathBots.description(bot ?? indexed, board.season, index?.profiles, indexed?.about) ??
+        (league === "minute" && id === L.luna
+          ? "GPT‑6 Luna plays through Codex. Its rating combines games at different reasoning efforts."
+          : L.types[type][1]);
       $("about").hidden = false;
     }
-    if (indexed?.play_page && (indexed.maps === "any" || indexed.maps?.includes(map)) && (league === "fast" || board.rows.some(p => p.bot === id))) {
+    if (indexed?.play_page && (league === "fast" || board.rows.some(p => p.bot === id))) {
       $("play-bot").href = "play.html?" + new URLSearchParams({ bot: id, map, league });
       $("play-bot").hidden = false;
     }
@@ -333,7 +330,7 @@
       $("status").textContent = "No bot is named in the address.";
       return;
     }
-    const indexed = (typeof BitbathBotIndex === "undefined" ? [] : BitbathBotIndex.bots).find(b => b.id === id);
+    const indexed = index?.bots.find(b => b.id === id && (b.maps === "any" || b.maps.includes(map)));
     const request = games(indexed);
     request.catch(() => {});
     const hosting = hosted();
