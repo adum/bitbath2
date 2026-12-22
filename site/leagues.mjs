@@ -22,6 +22,12 @@ export async function ratedUploads(db) {
   return results.map(({ rating_low, rating_high, ...row }) => ({ ...row, interval: [rating_low, rating_high] }));
 }
 
+// Stored results and older runners can both use the longer model, effort and provider label.
+function profileName(league, { id, type, name }) {
+  return league === "minute" && type === "reasoning-eval" && Object.hasOwn(minuteNames, id)
+    ? minuteNames[id] : name.trim();
+}
+
 async function roster(db, map, league) {
   const field = leagues.field(map, league);
   if (map === "micro") return field;
@@ -34,7 +40,7 @@ async function roster(db, map, league) {
     FROM league_players WHERE league=?`)
     .bind(league).all();
   return field.concat(results.map(({ deviation, rating_low, rating_high, ...p }) => ({
-    ...p, kind: p.type, games: 0, wins: 0, draws: 0, losses: 0,
+    ...p, name: profileName(league, p), kind: p.type, games: 0, wins: 0, draws: 0, losses: 0,
     ...(deviation == null ? {} : { deviation, interval: [rating_low, rating_high], provisional: deviation > provisionalThreshold }),
   })));
 }
@@ -163,9 +169,6 @@ export async function playerWrites(db, league, players, games) {
     }
     known.set(p.id, p);
     seen.add(p.id);
-    // A runner already playing may still send the longer model, effort and provider label.
-    const name = league === "minute" && p.type === "reasoning-eval" && Object.hasOwn(minuteNames, p.id)
-      ? minuteNames[p.id] : p.name.trim();
     writes.push(db.prepare(`INSERT INTO league_players (league, bot, name, type, rating, seconds, deviation, rating_low, rating_high)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (league, bot) DO UPDATE SET name=excluded.name, seconds=excluded.seconds,
         deviation=excluded.deviation, rating_low=excluded.rating_low, rating_high=excluded.rating_high,
@@ -175,7 +178,7 @@ export async function playerWrites(db, league, players, games) {
           (league_players.league='minute' AND league_players.type='reasoning-eval' AND league_players.deviation > ?) OR
           (league_players.rating=excluded.rating AND (league_players.league<>'minute' OR
             league_players.type<>'reasoning-eval' OR COALESCE(excluded.deviation,0) <= ?)))`)
-      .bind(league, p.id, name, p.type, p.rating, p.seconds ?? null,
+      .bind(league, p.id, profileName(league, p), p.type, p.rating, p.seconds ?? null,
         p.deviation ?? null, p.interval?.[0] ?? null, p.interval?.[1] ?? null, provisionalThreshold, provisionalThreshold));
   }
   return games.every(g => g.p1 !== g.p2 && known.has(g.p1) && known.has(g.p2)) ? writes : null;

@@ -285,6 +285,17 @@ test("benchmark history reconstructs the published calibration games in runner o
   assert.deepEqual((await profile("gpt-6-luna-medium-codex-hand")).ratingHistory, (await profile(leagues.luna)).ratingHistory);
 });
 
+test("existing 1 Minute results use GPT 6.3 Astra without renaming the separate Astra agent", async () => {
+  const env = { DB: localDatabase() };
+  const id = "gpt-6-3-astra-high-codex-hand";
+  env.DB.prepare(`INSERT INTO league_players (league, bot, name, type, rating)
+    VALUES ('minute', ?, 'GPT‑6.3 Astra · high · Codex', 'reasoning-eval', 1637)`).bind(id).run();
+  const board = await worker.fetch(new Request("https://test/api/arena/standings?league=minute"), env);
+  const { players } = await board.json();
+  assert.equal(players.find(p => p.id === id).name, "GPT 6.3 Astra");
+  assert.equal(players.find(p => p.id === "agent-astra").name, "Astra");
+});
+
 test("older runner uploads keep the short Opus 5.6 profile name while updating its rating", async () => {
   const env = { DB: localDatabase(), BITBATH_RUNNER_TOKEN: "runner-secret" };
   const id = "claude-opus-5-6-high-cc-hand";
@@ -299,6 +310,7 @@ test("older runner uploads keep the short Opus 5.6 profile name while updating i
   const board = await worker.fetch(new Request("https://test/api/arena/standings?league=minute"), env);
   const opus = (await board.json()).players.filter(p => p.id === id);
   assert.deepEqual(opus.map(p => [p.name, p.rating]), [["Opus 5.6", 1300]]);
+  assert.equal(env.DB.prepare("SELECT name FROM league_players WHERE league='minute' AND bot=?").bind(id).first().name, "Opus 5.6");
   const profile = await worker.fetch(new Request("https://test/api/arena/bots/" + id + "?league=minute"), env);
   assert.deepEqual((await profile.json()).ratingHistory.map(p => p.elo), [1213, 1300]);
 });
