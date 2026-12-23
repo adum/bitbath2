@@ -10,6 +10,20 @@ from .sandbox import ROOT, BenchmarkError, archive_of
 from .through import SEAT, Through, named
 from .through import Room as AnyRoom
 
+EFFORTS = {
+    "gemini-4-carbon": ("low", "medium", "high"),
+    "gemini-4-neon": ("low", "medium", "high", "xhigh"),
+}
+
+
+def validate(model, effort):
+    named(model, effort)
+    if model not in EFFORTS:
+        raise ModelError("For Antigravity use --model gemini-4-carbon or --model gemini-4-neon "
+                         "with --effort high --account")
+    if effort is not None and effort not in EFFORTS[model]:
+        raise ModelError(f"Choose an effort for {model} from {', '.join(EFFORTS[model])}. You selected {effort!r}.")
+
 
 class Antigravity(Through):
     provider, name = "agy", "Antigravity"
@@ -24,9 +38,9 @@ class Room(AnyRoom):
         self.default_login = not auth_file
 
     def access(self):
-        named(self.model, self.effort)
-        if self.effort not in ("low", "medium", "high", "xhigh"):
-            raise ModelError(f"Neon supports low, medium, high and xhigh effort. You selected {self.effort!r}.")
+        validate(self.model, self.effort)
+        if self.effort is None:
+            raise ModelError(f"Antigravity needs an effort for {self.model}.")
         if self.default_login and not self.path.exists() and sys.stdin.isatty() and sys.stdout.isatty():
             print("Sign in once to use your Antigravity account. The saved sign-in includes Google Cloud access.",
                   flush=True)

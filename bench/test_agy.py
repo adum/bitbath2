@@ -1,4 +1,4 @@
-"""Offline checks of Neon's account, isolation and turn protocol."""
+"""Offline checks of Antigravity's account, isolation and turn protocol."""
 
 import contextlib
 import io
@@ -26,7 +26,7 @@ def result(*calls):
             "usage": {"input_tokens": 90, "cache_read_tokens": 30, "thinking_tokens": 9, "output_tokens": 12}}
 
 
-class Neon(unittest.TestCase):
+class Antigravity(unittest.TestCase):
     def test_command(self):
         args = arguments("--model", "gemini-4-neon", "--league", "minute", "--against", "naval")
         with self.assertRaisesRegex(BenchmarkError, "Add --account"):
@@ -39,6 +39,23 @@ class Neon(unittest.TestCase):
         model = models.make(dict(provider="agy", model=args.model, effort="high", container="box", directory="here"))
         self.assertIsInstance(model, agy.Antigravity)
         self.assertEqual(model.command, ["docker", "exec", "-i", "box", "python3", f"{SEAT}/agy_seat.py", "serve", SEAT])
+
+    def test_carbon_uses_the_account_and_rejects_unsupported_effort_before_matchmaking(self):
+        args = arguments("--model", "gemini-4-carbon", "--league", "minute", "--rated", "--max-plan", "50",
+                         "--matchmake", "--max-games", "2", "--publish-each")
+        with self.assertRaisesRegex(BenchmarkError, "Add --account"):
+            play.provider_of(args)
+        args.account = True
+        for effort in ("low", "medium", "high"):
+            args.effort = effort
+            self.assertEqual(play.provider_of(args), "agy")
+        args.effort = "xhigh"
+        with mock.patch.object(play.minute, "eval_site") as site:
+            with self.assertRaisesRegex(BenchmarkError, "gemini-4-carbon.*low, medium, high.*xhigh"):
+                play.play(args)
+            site.assert_not_called()
+        args.model = "gemini-4-neon"
+        self.assertEqual(play.provider_of(args), "agy")
 
     def test_missing_login_only_opens_an_interactive_terminal_for_the_default_path(self):
         with tempfile.TemporaryDirectory() as root, mock.patch.object(signin, "DEFAULT", Path(root) / "login.tar"), \

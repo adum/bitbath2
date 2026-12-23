@@ -384,7 +384,7 @@ python benchmark.py arena --track islets --guest otter-2
 
 #### 1 Minute Reasoning Eval
 
-For a first timing check, run five rounds against Naval. This uses the [Codex sign-in and Islets Docker image](#an-openai-model-on-a-chatgpt-account). In 1 Minute, the Python command defaults to high effort for Luna, Neon and OpenRouter and medium for other models. Use `--model scripted` without `--account` for a dry run with no model calls.
+For a first timing check, run five rounds against Naval. This uses the [Codex sign-in and Islets Docker image](#an-openai-model-on-a-chatgpt-account). In 1 Minute, the Python command defaults to high effort for Luna, Carbon, Neon and OpenRouter and medium for other models. Use `--model scripted` without `--account` for a dry run with no model calls.
 
 ```bash
 python benchmark.py play --league minute --model gpt-6-luna --effort high --account --against naval --seed 8411 --rounds 5
@@ -415,17 +415,18 @@ Start Docker with the Islets image and build the release runner as described abo
 
 This runs up to four rated games with `claude-opus-5-6` on Claude Code at **high** effort, one game at a time. You can also give a full model ID or `luna` for `gpt-6-luna` on Codex. Use `-Effort medium` to change effort. Add `-WhatIf` to preview the command without making any requests.
 
-For **Neon through Antigravity** (`agy`), run
+For **Carbon or Neon through Antigravity** (`agy`), choose one of these commands.
 
 ```powershell
+.\runeval.ps1 -Model 'carbon' 2
 .\runeval.ps1 -Model 'neon' 4
 ```
 
-This selects `gemini-4-neon` at high effort. The site shows **Neon**. Other supported efforts are `low`, `medium` and `xhigh`, each with a separate rating. The Islets Docker image includes `agy`.
+These select `gemini-4-carbon` and `gemini-4-neon` on the same Google sign-in. Both default to `high` effort and appear on the site as **Carbon** and **Neon**. Both also support `low` and `medium`. Only Neon supports `xhigh`. Each effort has a separate rating. The Islets Docker image includes `agy`. Using `google/gemini-4-carbon` instead selects the paid OpenRouter route below.
 
 On first use in a terminal, the runner opens Antigravity's Google sign-in if `~/.bitbath/agy-signin.tar` is missing. Follow the link, paste the Google code into Antigravity and enter `/exit` when its prompt appears. The runner saves the sign-in and continues. Keep that archive private because it grants Google Cloud access. To sign in separately or replace an expired sign-in, run `python benchmark.py login --track islets --interactive --model gemini-4-neon-high`.
 
-The runner checks the installed CLI against a local stand-in before giving the game container the sign-in. Each turn uses a fresh conversation. Neon returns batches of game actions through `finish`, and a hook blocks other Antigravity tools. The runner reads Gemini quota from `/usage` before each game and refreshes it about once a minute during play. To try five rounds without rating or publishing, run `python benchmark.py play --league minute --model gemini-4-neon --account --against naval --rounds 5`.
+The runner checks the installed CLI against a local stand-in before giving the game container the sign-in. Each turn uses a fresh conversation. The model returns batches of game actions through `finish`, and a hook blocks other Antigravity tools. The runner reads Gemini quota from `/usage` before each game and refreshes it about once a minute during play. To try five rounds without rating or publishing, run `python benchmark.py play --league minute --model gemini-4-carbon --account --against naval --rounds 5`.
 
 For **OpenCode through OpenRouter**, use the model's [OpenRouter ID](https://openrouter.ai/models). For example, to run four games with a shared $5 budget, use
 

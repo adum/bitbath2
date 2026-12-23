@@ -39,7 +39,7 @@ import threading
 import time
 from pathlib import Path, PurePosixPath
 
-from . import minute, play_store, tracks, uploads
+from . import agy, minute, play_store, tracks, uploads
 from .entrant import KINDS, Entrant
 from .harnesses import KEYS_FILE, PROVIDERS, keys_file
 from .models import PRICES, ModelError, OpenAI, cost
@@ -250,14 +250,16 @@ def provider_of(args):
         return "opencode"
     if args.model == "scripted":
         return "scripted"
-    if args.model == "gemini-4-neon":
+    if args.model.startswith("gemini-") or args.model in ("carbon", "neon"):
+        try:
+            agy.validate(args.model, args.effort)
+        except ModelError as e:
+            raise BenchmarkError(str(e)) from None
         if not args.account:
-            raise BenchmarkError("Neon plays through Antigravity (agy) on your Google account. Add --account.")
+            raise BenchmarkError(f"{args.model} plays through Antigravity (agy) on your Google account. Add --account.")
         if getattr(args, "agent", None):
             raise BenchmarkError("Antigravity supports playing by hand only. Use benchmark.py play.")
         return "agy"
-    if args.model.startswith("gemini-") or args.model == "neon":
-        raise BenchmarkError("For Neon through Antigravity use --model gemini-4-neon --effort high --account")
     claude = args.model.startswith("claude-")
     if args.model in CLAUDES:
         raise BenchmarkError(f"'{args.model}' is whichever {args.model.title()} is the newest: give the model's own "
@@ -491,7 +493,7 @@ def play(args):
         if args.new_token and not args.publish_each:
             raise BenchmarkError("--new-token needs --publish-each")
     if args.effort is None and not getattr(args, "agent", None):
-        high = args.league == minute.LEAGUE and (args.model in ("gpt-6-luna", "gemini-4-neon")
+        high = args.league == minute.LEAGUE and (args.model == "gpt-6-luna" or args.model in agy.EFFORTS
                                                  or (args.model or "").startswith("openrouter/"))
         args.effort = "high" if high else "medium"
     if args.league == minute.LEAGUE and not getattr(args, "agent", None):
@@ -557,8 +559,7 @@ def room_for(args, setup):
         from .claude import Room
         return Room(args.track, args.model, setup.effort).open()
     if setup.provider == "agy":
-        from .agy import Room
-        return Room(args.track, args.model, setup.effort, args.auth_file).open()
+        return agy.Room(args.track, args.model, setup.effort, args.auth_file).open()
     if setup.provider == "opencode":
         from .opencode import Room
         return Room(args.track, args.model, setup.effort, setup.router).open()
@@ -994,7 +995,8 @@ def add_arguments(p):
     p.add_argument("--provider", default="openai", choices=("openai", "openrouter"),
                    help="OpenRouter runs vendor/model through OpenCode. A model ID starting with openrouter/ "
                         "selects it automatically.")
-    p.add_argument("--effort", help="reasoning effort (high for Luna, Neon and OpenRouter in 1 Minute, medium otherwise)")
+    p.add_argument("--effort", help="reasoning effort (high for Luna, Carbon, Neon and OpenRouter in 1 Minute, "
+                                    "medium otherwise)")
     p.add_argument("--seed", type=int, default=1, help="the map's seed (default: 1)")
     p.add_argument("--side", type=int, default=1, choices=(1, 2), help="which player the model is; 1 moves first (default: 1)")
     p.add_argument("--rounds", type=int, metavar="N",
@@ -1020,8 +1022,8 @@ def add_arguments(p):
                         "is on it)")
     p.add_argument("--account", action="store_true",
                    help="play on your account's plan in place of an API key: a Claude model through Claude Code, on "
-                        "the sign-in that `login --claude` saves, gemini-4-neon through Antigravity on the sign-in "
-                        "from `login`, and GPT models through Codex on the ChatGPT sign-in "
+                        "the sign-in that `login --claude` saves, gemini-4-carbon and gemini-4-neon through Antigravity "
+                        "on the sign-in from `login`, and GPT models through Codex on the ChatGPT sign-in "
                         "in ~/.codex/auth.json. The program runs in the track's image, in a container, with the "
                         "game's tools alone")
     p.add_argument("--auth-file", metavar="PATH",

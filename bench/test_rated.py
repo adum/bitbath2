@@ -2129,6 +2129,12 @@ class ThroughTheRunner(unittest.TestCase):
                 self.assertNotIn(b"private-key", path.read_bytes())
 
     def test_neon_is_rated_and_published_as_a_hand_player_through_agy(self):
+        self.check_agy_player("gemini-4-neon", "Neon")
+
+    def test_carbon_is_rated_and_published_as_a_hand_player_through_agy(self):
+        self.check_agy_player("gemini-4-carbon", "Carbon")
+
+    def check_agy_player(self, model, name):
         script = self.tmp / "idler.py"
         script.write_text(IDLER, encoding="utf-8", newline="\n")
 
@@ -2136,7 +2142,7 @@ class ThroughTheRunner(unittest.TestCase):
             return " ".join(play.quoted(p) for p in (sys.executable, script, settings, ROOT))
 
         site = FakeSite()
-        args = ("--model", "gemini-4-neon", "--league", "minute", "--rated", "--account", "--max-plan", "50",
+        args = ("--model", model, "--league", "minute", "--rated", "--account", "--max-plan", "50",
                 "--matchmake", "--against", "naval", "--max-games", "2", "--publish-each")
         # The account reaches the limit just before the second game.
         with mock.patch("bench.agy.Room", Room.fresh(used={3: 50})), mock.patch.object(play, "player_command", standin), \
@@ -2144,12 +2150,12 @@ class ThroughTheRunner(unittest.TestCase):
                 mock.patch.object(minute, "eval_site", return_value=site), contextlib.redirect_stdout(io.StringIO()):
             play.play(arguments(*args))
         game, = rated.counted(minute.HAND_GROUP)
-        self.assertEqual((game["model"], game["provider"], game["effort"]), ("gemini-4-neon", "agy", "high"))
+        self.assertEqual((game["model"], game["provider"], game["effort"]), (model, "agy", "high"))
         self.assertIn("agy", game)
         self.assertNotIn("codex", game)
         player, = site.players.values()
         self.assertEqual((player["id"], player["name"], player["type"], player["games"]),
-                         ("gemini-4-neon-high-agy-hand", "Neon", "reasoning-eval", 1))
+                         (f"{model}-high-agy-hand", name, "reasoning-eval", 1))
         self.assertTrue(player["provisional"])
 
     def test_minute_luna_shares_schedule_and_rating_across_codex_efforts_only(self):
