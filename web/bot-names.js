@@ -12,6 +12,8 @@ var BitbathBots = (() => {
 
   // The league's Code builds aren't part of the browser's playable bot index.
   const minuteCode = {
+    undertow: "Undertow was built with Claude Opus 5.6. A neural network proposes a plan for the whole turn. " +
+      "Undertow tests variations by simulating both sides from different guesses about where enemy units are hiding.",
     riptide: "Riptide was made by Astra 6.3. It uses Fathom’s simulator to play out both sides of a battle, " +
       "trying different positions for enemy units it can’t see.",
     deepwater: "Deepwater was made by Neon. It uses the enemy’s bread supply to estimate which units might be hidden " +
