@@ -86,7 +86,7 @@ class MinuteUploads(unittest.TestCase):
             self.assertEqual(self.status[-1], "playing")
             minute_uploads.play_upload(self.site, self.upload, "runner", 1)
         self.assertEqual(played, [(other, side, 8411) for side in (1, 2) for other in minute.ORDER])
-        self.assertEqual(len(self.games), 20)
+        self.assertEqual(len(self.games), 2 * len(minute.ORDER))
         self.assertEqual(self.status[-1], "rated")
 
     def test_bad_build_or_first_game_forfeit_fails_without_a_fast_check_or_rating(self):

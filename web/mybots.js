@@ -21,7 +21,7 @@
   function showLeague() {
     const minute = league.value === "minute";
     $("league-help").textContent = minute
-      ? "Your bot plays both sides against 10 bots. Its rating updates after each game."
+      ? "Your bot plays both sides against 11 bots. Its rating updates after each game."
       : "Your bot plays the Fast field and other uploads. Ratings appear after the tournament.";
     $("clock-args").textContent = minute ? " --time1 60 --time2 60" : "";
     $("upload-arg").textContent = league.value;

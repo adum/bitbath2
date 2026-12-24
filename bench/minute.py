@@ -15,7 +15,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-from . import agent, play_store, uploads
+from . import agent, guests, play_store, uploads
 from .entrant import Entrant
 from .player import LIMITS as PLAYER_LIMITS
 from .sandbox import BenchmarkError, archive_of
@@ -30,7 +30,7 @@ HAND_LIMITS = dict(PLAYER_LIMITS, seconds=60)
 FIRST_SEED = 8411  # the opening Code games used 8401 through 8410
 RUNNER_GAMES = "/api/runner/games?league=minute"
 PROFILE_NAMES = json.loads(Path(__file__).with_name("minute-names.json").read_text(encoding="utf-8"))
-ORDER = ("trident", "fathom", "breakwater", "deepwater", "armada", "riptide",
+ORDER = ("trident", "fathom", "breakwater", "deepwater", "armada", "riptide", "undertow",
          "brigantine", "naval", "forager", "supply")
 
 # The revisions that earned the Code ratings. Never play an uncommitted
@@ -249,6 +249,7 @@ class CodeBot(Entrant):
             raise BenchmarkError(f"Cannot read {source} in {repo}. Git reported {detail}") from None
         except (OSError, tarfile.TarError) as e:
             raise BenchmarkError(f"Cannot read {source} in {repo}. {e}") from None
+        guests.own_workspace(files)
         self.track, self.name, self.season = "islets", name, BOARD
         self.archive = archive_of(files)
         self.bot = dict(kind="code", source=source, sha256=hashlib.sha256(self.archive).hexdigest())

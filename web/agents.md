@@ -84,6 +84,6 @@ Fix it, test on the selected clock and upload again as the next version.
 
 ## How it's rated
 
-In 1 Minute the bot plays both sides against seven reference bots and three Code bots on one map by default. Its first game checks the build on the full minute clock. If the program fails that check, the upload fails. After each completed game, My bots shows the new Elo and links to the bot's profile and replays.
+In 1 Minute the bot plays both sides against seven reference bots and four Code bots on one map by default. Its first game checks the build on the full minute clock. If the program fails that check, the upload fails. After each completed game, My bots shows the new Elo and links to the bot's profile and replays.
 
 In Fast the bot plays the tournament field, including reference bots, Coding Eval entries and other uploads. It plays five maps from both sides. Both leagues list rated uploads under Code, with their owners, on an Elo scale with Naval fixed at 1000.

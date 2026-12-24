@@ -61,7 +61,7 @@ python benchmark.py combo standings --league minute
 
 Both seats get a fresh 60 seconds each turn, with no bank. Thinking, program execution and orders share that minute. Reflection has its own budget between games. The agent keeps its workspace across runs. Its rating starts fresh in this league. Long-clock games, human games and fixed-clock trials never enter it.
 
-The default schedule covers the seven Islets reference bots plus Fathom, Deepwater and Riptide. On each map the agent plays everyone from seat one, then switches sides. Use `--against fathom,deepwater,riptide` to select a subset. The first map is seed 8411. Use `--maps N` to include more maps, or `--max-games N` to limit this run. Repeat the command to resume. Each player, opponent, seed and seat counts once.
+The default schedule covers the seven Islets reference bots plus Fathom, Deepwater, Riptide and Undertow. On each map the agent plays everyone from seat one, then switches sides. Use `--against fathom,deepwater,riptide,undertow` to select a subset. The first map is seed 8411. Use `--maps N` to include more maps, or `--max-games N` to limit this run. Repeat the command to resume. Each player, opponent, seed and seat counts once.
 
 The runner reads opponent Elo from the live 1 Minute board when the run starts and stores it with each result. A later change to an opponent's rating leaves earlier games intact. Code opponents require the [linked results checkout](#private-storage) with the published revisions in its Git history. The runner builds those revisions offline with two search threads. Working copies can have newer edits.
 

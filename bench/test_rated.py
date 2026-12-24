@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -347,6 +348,20 @@ class TheSchedule(unittest.TestCase):
                 self.assertEqual(minute.CodeBot("fathom").archive, data)
                 self.assertEqual(archive.call_args.args[0][:6], [str(git), "-C", tmp, "archive", "--format=tar",
                                                               minute.BUILDS["fathom"] + ":bots/fathom"])
+
+    def test_code_builds_are_crates_of_their_own_and_search_with_two_threads(self):
+        # Undertow's committed manifest has no [workspace] table. The kit's own would claim it.
+        plain, own = b"[package]\nname = 'undertow'\n", b"[package]\nname = 'riptide'\n\n[workspace]\n"
+        with mock.patch.object(minute.play_store, "LINKED", Path("private/plays")), \
+                mock.patch.object(subprocess, "check_output") as archive:
+            for name, cargo in (("undertow", plain), ("riptide", own)):
+                archive.return_value = archive_of({"Cargo.toml": cargo, "bot.toml": b"pinned"})
+                bot = minute.CodeBot(name)
+                self.assertIn(minute.BUILDS[name] + ":bots/" + name, archive.call_args.args[0])
+                with tarfile.open(fileobj=io.BytesIO(bot.archive)) as tar:
+                    self.assertEqual(tar.extractfile("Cargo.toml").read().count(b"[workspace]"), 1)
+                self.assertEqual((bot.run_args, name in minute.ORDER), (("--threads", "2"), True))
+            self.assertEqual(bot.archive, archive.return_value)     # one that has its own table stays as pinned
 
     def test_matchmaking_removes_an_unreadable_build_and_keeps_the_git_error(self):
         failed = subprocess.CalledProcessError(128, "git", stderr=b"fatal: not a valid object name")
