@@ -7,12 +7,13 @@ import json
 import shutil
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
+from http.client import HTTPConnection
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from bench import automatch, autoplay, matchmaker, minute, play, rated, sandbox
+from bench import automatch, autoplay, manual, matchmaker, minute, play, rated, sandbox, watch
 from bench.matchmaker import Match, Player
 from bench.run import write_json
 from bench.sandbox import BenchmarkError
@@ -56,6 +57,91 @@ class Selection(unittest.TestCase):
         models = {"agent-lake": {"agent": "lake"}}
         available = matchmaker.players(board, models, {"undertow"})
         self.assertEqual([p.id for p in available], ["undertow", "agent-lake"])
+
+
+class Watching(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(entered(self, tempfile.TemporaryDirectory()))
+        self.game = "2026-12-24T123456-auto-8411-agent-blue-vs-red"
+        self.folder = self.root / self.game
+        self.folder.mkdir()
+        self.replay = self.folder / "replay.bbr"
+        self.seats = [dict(name="Blue", elo=1710), dict(name="Red", elo=1750)]
+        self.status = dict(running=True, games=0, watch=dict(game=self.game, seats=self.seats))
+        self.header = dict(type="header", seed=8411, map="seed:8411", setup=["MAP 24 18"],
+                           players=[dict(name=n, command="private") for n in ("agent-blue", "red")])
+        self.turn = dict(type="turn", round=1, player=1, orders=["M 1 0 1"], stderr="private",
+                         note="private", debug=["private"], used_ms=1000)
+
+    def write(self, *rows):
+        self.replay.write_bytes(b"".join(json.dumps(r).encode() + b"\n" for r in rows))
+
+    def test_incomplete_lines_never_disclose_diagnostics_or_disturb_the_board(self):
+        write_json(self.root / "status.json", self.status)
+        self.write(self.header, {"type": "init", "notes": ["private"]}, self.turn)
+        with self.replay.open("ab") as f:
+            f.write(b'{"type":"result",')
+        data = watch.snapshot(self.root)
+        self.assertNotIn("private", json.dumps(data))
+        head, turn = map(json.loads, data["replay"].splitlines())
+        self.assertEqual([p["name"] for p in head["players"]], ["Blue", "Red"])
+        self.assertEqual(turn["orders"], self.turn["orders"])
+        self.assertNotIn("replay", watch.snapshot(self.root, data["version"]))
+        self.write(self.header, self.turn, dict(type="result", winner=1, reason="army", round=1,
+                                               stderr="private", stats=[dict(turns=1, debug="private")]))
+        finished = watch.snapshot(self.root, data["version"])
+        self.assertNotIn("private", json.dumps(finished))
+        self.assertEqual(json.loads(finished["replay"].splitlines()[-1])["winner"], 1)
+        write_json(self.root / "status.json", dict(self.status, games=1, message="Reviewing blue"))
+        self.assertTrue(watch.snapshot(self.root, finished["version"])["reviewing"])
+
+    def test_attaches_to_existing_run_and_switches_games(self):
+        write_json(self.root / "status.json", dict(running=True, match="P1 Blue (1710) vs P2 Red (1750) on 8411 | gap"))
+        self.write(self.header)
+        first = watch.snapshot(self.root)
+        self.assertEqual(first["seats"], self.seats)
+        game = "2026-12-24T135700-auto-8411-red-vs-agent-blue"
+        self.status.update(games=1, watch=dict(game=game, seats=self.seats[::-1]))
+        write_json(self.root / "status.json", self.status)
+        self.assertNotIn("replay", watch.snapshot(self.root, first["version"]))
+        self.folder.rename(self.root / game)
+        second = watch.snapshot(self.root, first["version"])
+        self.assertEqual(second["game"], game)
+        self.assertEqual(json.loads(second["replay"])["players"][0]["name"], "Red")
+        self.status["watch"]["game"] = "../outside"
+        write_json(self.root / "status.json", self.status)
+        self.assertNotIn("replay", watch.snapshot(self.root))
+
+    def test_server_is_local_and_read_only(self):
+        web = self.root / "web"
+        web.mkdir()
+        (web / "bitbath_wasm.js").touch()
+        (web / "play.html").write_text("viewer")
+        write_json(self.root / "status.json", dict(self.status, running=False))
+        self.write(self.header, self.turn)
+        with mock.patch.object(manual, "WEB", web), watch.background(self.root, 0) as url:
+            def call(path, method="GET", **headers):
+                with closing(HTTPConnection(url.split("/")[2], timeout=3)) as client:
+                    client.request(method, path, headers=headers)
+                    response = client.getresponse()
+                    return response.status, response.read()
+
+            self.assertEqual(call("/")[0], 302)
+            self.assertEqual(call("/play.html"), (200, b"viewer"))
+            self.assertEqual(call("/api/autoplay", Origin="https://elsewhere.test")[0], 403)
+            self.assertEqual(call("/api/autoplay", Host="elsewhere.test")[0], 403)
+            self.assertEqual(call("/status.json")[0], 404)
+            self.assertEqual(call("/" + self.game + "/replay.bbr")[0], 404)
+            self.assertGreaterEqual(call("/api/autoplay", method="POST")[0], 400)
+            code, data = call("/api/autoplay")
+            self.assertEqual(code, 200)
+            self.assertNotIn(b"private", data)
+            self.assertFalse(json.loads(data)["running"])
+            # A running standalone viewer must keep its existing address.
+            port = int(url.rstrip("/").rsplit(":", 1)[1])
+            with watch.server(self.root, port, fallback=True) as second:
+                self.assertNotEqual(second.server_port, port)
+            self.assertEqual(call("/api/autoplay")[0], 200)
 
 
 class Site:
@@ -153,7 +239,7 @@ class Runner(unittest.TestCase):
 
     def test_preview_is_read_only_then_two_games_use_live_ratings_and_swapped_seats(self):
         args = SimpleNamespace(status=False, stop=False, dry_run=True, sync=False,
-                               code_only=True, max_plan=80, max_games=2)
+                               code_only=True, max_plan=80, max_games=2, port=0)
         played = []
 
         def run(match, directory, builds, limit, stopping, report, deliver):

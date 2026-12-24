@@ -2515,7 +2515,7 @@
    * about to be played in the page.
    * @param {any} replay @param {any} [play]
    */
-  async function show(replay, play, savedPosition = false) {
+  async function show(replay, play, savedPosition = false, refresh = false) {
     stop();
     if (v.play) v.play.close();
     showMismatch("");
@@ -2528,12 +2528,15 @@
       setHomeLabels();
       v.steps = steps;
       v.ends = [0].concat(replay.turnStart.slice(1), replay.turns.length ? [steps] : []);
-      v.zoom = 1;
-      v.pan = [0, 0];
-      viewport = mini = null;
-      firstView = true;
-      v.hover = null;
+      if (!refresh) {
+        v.zoom = 1;
+        v.pan = [0, 0];
+        viewport = mini = null;
+        firstView = true;
+        v.hover = null;
+      }
       v.listTurn = -1;
+      v.autoOf = { key: "", auto: [] };
       v.marks = [];
       v.base = { ti: -1, state: null };
       v.chartHover = -1;
@@ -2554,7 +2557,7 @@
       buildTerrain();
       if (unfinished) $("matchup").textContent += " · Unfinished";
       setPos(savedPosition ? steps : 0);
-      if ($("new-game").hidden) {
+      if (!refresh && $("new-game").hidden) {
         $("arena").scrollIntoView({ block: "start" });
         $("arena").focus({ preventScroll: true });
       }
@@ -2569,7 +2572,7 @@
   }
 
   /** @param {string} text */
-  async function openText(text, savedPosition = false) {
+  async function openText(text, savedPosition = false, refresh = false) {
     let replay;
     try {
       replay = BitbathEngine.parseReplay(text);
@@ -2577,7 +2580,7 @@
       $("error").textContent = String(e instanceof Error ? e.message : e);
       return;
     }
-    await show(replay, null, savedPosition);
+    return show(replay, null, savedPosition, refresh);
   }
 
   // Live games. A game played in the page is a replay that grows: each step

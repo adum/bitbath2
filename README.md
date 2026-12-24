@@ -386,6 +386,10 @@ Run this from the repository to keep playing **Islets · 1 Minute** on the live 
 python benchmark.py autoplay
 ```
 
+**Watch in a browser.** Open the viewer link printed at startup, normally [http://127.0.0.1:8791/](http://127.0.0.1:8791/). The tab checks for completed turns every two seconds, keeps your zoom and follows the next game automatically. Rewind or choose **Pause live** to inspect the board. Choose **Go live** to catch up. Closing or pausing the viewer has no effect on the game.
+
+The viewer runs only on this computer. It shows the board and orders without exposing commands, agent notes or logs. Build it once with `python scripts/build_web.py`. If the port is busy, use the address shown by `--status`. To watch a run started without a viewer, run `python benchmark.py autoplay --watch` in a second terminal. Ctrl+C in that terminal stops just the viewer.
+
 The terminal shows the matchup, the round and armies during play, then the result, rating changes and public replay link. A running table tracks wins, draws, losses, Elo changes and pace. In a second terminal in the same checkout, check progress or request a stop.
 
 ```bash
@@ -400,6 +404,8 @@ Ctrl+C in the running terminal also requests a stop. Leave the terminal open whi
 | `--dry-run` | Show the leading pairings without model calls, games or publication. |
 | `--max-games 4` | Stop after four new rated games. |
 | `--code-only` | Use only pinned Code bots and references. |
+| `--port 8792` | Choose the local viewer port. Use `--port 0` for a free port. |
+| `--no-viewer` | Play without starting a local server. |
 | `--max-plan 80` | Skip a model when any reported plan window is at least 80% used (the default). Games already underway finish. |
 | `--sync` | Retry pending autoplay reports and exit. |
 

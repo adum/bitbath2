@@ -1,0 +1,153 @@
+"""Read-only, loopback spectator for the current autoplay game."""
+
+import json
+import re
+import socket
+import threading
+import time
+from contextlib import contextmanager
+from http.server import ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+from . import manual, play
+from .sandbox import BenchmarkError
+
+PORT = 8791
+GAME = re.compile(r"\d{4}-\d\d-\d\dT\d{6}-auto-\d+-[a-z0-9_-]+")
+
+
+def replay_text(raw, seats):
+    """Only completed lines and public game fields. Never send model logs or commands."""
+    lines = []
+    for line in raw[:raw.rfind(b"\n") + 1].splitlines():
+        row = json.loads(line)
+        kind = row["type"]
+        if kind == "header":
+            names = [p["name"] for p in seats] if seats else [p["name"] for p in row["players"]]
+            record = {k: row[k] for k in ("type", "seed", "map", "setup")}
+            record["players"] = [dict(name=name, command="", turn_ms=60000) for name in names]
+        elif kind == "turn":
+            record = {k: row[k] for k in ("type", "round", "player", "orders", "rejected", "used_ms") if k in row}
+        elif kind == "result":
+            record = {k: row[k] for k in ("type", "round", "winner", "reason")}
+            record["stats"] = [{k: s[k] for k in ("turns", "think_ms", "invalid", "orders", "late", "timeouts") if k in s}
+                               for s in row.get("stats", [])]
+        else:
+            continue
+        lines.append(json.dumps(record, separators=(",", ":")))
+    return "\n".join(lines)
+
+
+def snapshot(root, since=None):
+    state = play.read_json(root / "status.json") or {}
+    info = state.get("watch")
+    if info:
+        game = info["game"]
+        seats = [dict(name=p["name"], elo=p["elo"]) for p in info["seats"]]
+    else:
+        # A standalone viewer can also attach to a run started before watch support.
+        game = max((p.name for p in root.glob("*-auto-*") if GAME.fullmatch(p.name)), default="")
+        match = re.match(r"P1 (.+?) \((\d+)\) vs P2 (.+?) \((\d+)\) on (\d+) \|", state.get("match") or "")
+        seats = []
+        if match and f"-auto-{match[5]}-" in game:
+            seats = [dict(name=match[i], elo=int(match[i+1])) for i in (1, 3)]
+    data = dict(running=bool(state.get("running")), games=state.get("games", 0),
+                reviewing=state.get("message", "").startswith("Reviewing "))
+    if not GAME.fullmatch(game):
+        return data
+    path = root / game / "replay.bbr"
+    if not path.is_file() or not path.resolve().is_relative_to(root.resolve()):
+        return data
+    stat = path.stat()
+    version = f"{game}-{stat.st_size}-{stat.st_mtime_ns}"
+    data.update(game=game, version=version, seats=seats)
+    if since != version:
+        data["replay"] = replay_text(path.read_bytes(), seats)
+    return data
+
+
+class Handler(manual.ViewerHandler):
+    def do_GET(self):
+        if not self.local():
+            return self.respond(403)
+        url = urlsplit(self.path)
+        if url.path == "/":
+            self.send_response(302)
+            self.send_header("Location", "/play.html?watch=autoplay")
+            self.end_headers()
+        elif url.path == "/api/autoplay":
+            try:
+                data = snapshot(self.server.root, parse_qs(url.query).get("since", [None])[0])
+            except (OSError, ValueError, KeyError, IndexError, TypeError):
+                return self.respond(503)
+            self.server.last_poll = time.monotonic()
+            self.respond(200, data)
+            if not data["running"]:
+                self.server.stopped.set()
+            else:
+                self.server.stopped.clear()
+        elif url.path.startswith("/api/"):
+            self.respond(404)
+        else:
+            super().do_GET()
+
+
+class Server(ThreadingHTTPServer):
+    # On Windows SO_REUSEADDR can silently bind a second active listener.
+    allow_reuse_address = not hasattr(socket, "SO_EXCLUSIVEADDRUSE")
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def server(root, port, *, fallback=False):
+    if not (manual.WEB / "bitbath_wasm.js").is_file():
+        raise BenchmarkError("Build the viewer with python scripts/build_web.py")
+    try:
+        http = Server(("127.0.0.1", port), Handler)
+    except OSError as exc:
+        if fallback and port:
+            print(f"Spectator port {port} is busy. Choosing a free port.", flush=True)
+            return server(root, 0)
+        raise BenchmarkError(f"Cannot serve the viewer on port {port} ({exc}). Choose another --port") from exc
+    http.root = root
+    http.last_poll = None
+    http.stopped = threading.Event()
+    http.address = f"127.0.0.1:{http.server_port}"
+    http.origin = "http://" + http.address
+    print(f"Watch autoplay at {http.origin}/", flush=True)
+    return http
+
+
+def serve(root, port):
+    with server(root, port) as http:
+        try:
+            http.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+@contextmanager
+def background(root, port):
+    if port is None:
+        yield None
+        return
+    try:
+        http = server(root, port, fallback=True)
+    except BenchmarkError as exc:
+        print(f"Continuing without a new viewer. {exc}", flush=True)
+        yield None
+        return
+    with http:
+        thread = threading.Thread(target=http.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield http.origin + "/"
+        finally:
+            # If someone is watching, leave one poll for the final position.
+            if http.last_poll is not None and time.monotonic() - http.last_poll < 4:
+                http.stopped.wait(2.5)
+            http.shutdown()
+            thread.join()

@@ -328,6 +328,21 @@ body { margin: 0; }
   .chip { display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px; border-radius: 3px; border: 1px solid rgba(0, 0, 0, .2); }
   #mismatch { padding: 8px 16px; background: var(--warn-bg); border-bottom: 1px solid var(--warn-border); border-left: 4px solid var(--warn-border); }
   #matchup { color: var(--muted); }
+  :scope.watching :is(#map-button, #game-menu, #play-button, #debug, #settings label:has(#debug)) { display: none; }
+  :scope.watching .brand { pointer-events: none; }
+  :scope.watching #matchup { font-size: 13px; }
+  :scope.watching #watch-follow { margin-left: auto; }
+  #watch-status {
+    display: inline-flex; gap: 6px; align-items: center; border-radius: 5px; padding: 4px 8px;
+    color: var(--muted); background: var(--bg); font-size: 12px; font-weight: 650;
+  }
+  #watch-status.on { color: var(--partial-reach); background: color-mix(in srgb, currentColor 10%, transparent); }
+  #watch-status.on::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  #watch-pair { font-variant-numeric: tabular-nums; color: var(--muted); }
+  @media (max-width: 800px) {
+    :scope.watching .brand, :scope.watching #matchup { display: none; }
+    :scope.watching #watch-pair { font-size: 12px; }
+  }
   #recording-status { color: var(--muted); }
   .notify-turns { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
   .notify-turns:has(input:disabled) { color: var(--muted); cursor: default; }

@@ -117,7 +117,8 @@ class Match:
             return 200, dict(game=game, header=self.header, board=frame["board"], replies=replies, report=self.report)
 
 
-class Handler(SimpleHTTPRequestHandler):
+class ViewerHandler(SimpleHTTPRequestHandler):
+    """Serve only the local viewer assets, never game directories."""
     extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".js": "text/javascript", ".wasm": "application/wasm"}
 
     def __init__(self, *args):
@@ -139,6 +140,15 @@ class Handler(SimpleHTTPRequestHandler):
         return (self.headers.get("Host") == self.server.address
                 and self.headers.get("Origin", self.server.origin) == self.server.origin)
 
+    def send_head(self):
+        path = Path(self.translate_path(self.path)).resolve()
+        if not self.local() or not path.is_relative_to(WEB) or not path.is_file():
+            self.send_error(404)
+            return None
+        return super().send_head()
+
+
+class Handler(ViewerHandler):
     def do_GET(self):
         if not self.local():
             return self.respond(403)
@@ -156,13 +166,6 @@ class Handler(SimpleHTTPRequestHandler):
             self.respond(404, {"error": "No such local game."})
         else:
             super().do_GET()
-
-    def send_head(self):
-        path = Path(self.translate_path(self.path)).resolve()
-        if not self.local() or not path.is_relative_to(WEB) or not path.is_file():
-            self.send_error(404)
-            return None
-        return super().send_head()
 
     def do_POST(self):
         if not self.local() or self.headers.get_content_type() != "application/json":

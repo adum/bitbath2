@@ -5345,7 +5345,11 @@
       $("recording-status").textContent = previous.problem;
     }
   });
-  if (query.has("match") && !query.has("replay")) {
+  if (query.get("watch") === "autoplay" && location.hostname === "127.0.0.1" && !query.has("replay")) {
+    const script = document.createElement("script");
+    script.src = "watch.js";
+    document.body.append(script);
+  } else if (query.has("match") && !query.has("replay")) {
     $("new-game-button").disabled = $("play-button").disabled = true;
     openMatch(query.get("match")).catch(e=>{ $("error").textContent=e.message; }).finally(()=>{
       $("new-game-button").disabled = $("play-button").disabled = false;

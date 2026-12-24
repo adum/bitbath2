@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlencode
 
-from . import automatch, matchmaker, minute, play, play_store, rated, uploads
+from . import automatch, matchmaker, minute, play, play_store, rated, uploads, watch
 from .run import duration, now, write_json
 from .sandbox import BenchmarkError
 
@@ -22,6 +22,9 @@ def commands(parser):
     mode.add_argument("--status", action="store_true", help="show the current or last run, without contacting the site")
     mode.add_argument("--dry-run", action="store_true", help="preview matchups without starting games or publishing")
     mode.add_argument("--sync", action="store_true", help="retry only this runner's pending results and exit")
+    mode.add_argument("--watch", action="store_true", help="serve the local spectator page without starting games")
+    parser.add_argument("--port", type=int, default=watch.PORT, help="local spectator port (default: 8791)")
+    parser.add_argument("--no-viewer", action="store_true", help="play without serving the spectator page")
     parser.add_argument("--max-games", "--games", type=int, help="stop after N new games (default: keep going)")
     parser.add_argument("--code-only", action="store_true", help="use pinned Code players and references only")
     parser.add_argument("--max-plan", type=float, default=80, help="skip models at this percent used (default: 80)")
@@ -177,8 +180,9 @@ class Session:
                 raise BenchmarkError("No playable rated pair remains. Check the linked builds and account sign-ins")
             match = matches[0]
             self.state["match"] = match.describe()
-            self.report(f"Preparing game {new + 1} | " + match.describe())
             folder = self.root / (now().replace(":", "").split("+")[0] + "-" + match.name)
+            self.state["watch"] = dict(game=folder.name, seats=[dict(name=p.name, elo=p.elo) for p in match.seats])
+            self.report(f"Preparing game {new + 1} | " + match.describe())
             try:
                 receipt = automatch.run(match, folder, builds, args.max_plan, self.stop.exists,
                                         self.report, self.deliver)
@@ -239,6 +243,8 @@ def control(root, stop):
         flag.touch()
     status = "Stopped" if not running else "Stopping after this game" if flag.exists() else "Running"
     print(f"{status} | {state['updated']} | {state['message']}")
+    if running and state.get("viewer"):
+        print("Watch autoplay at", state["viewer"])
     if state["match"] and running and state["match"] not in state["message"]:
         print(state["match"])
     print(summary(state))
@@ -253,6 +259,11 @@ def command(args):
     root = play_store.live(play.PLAYS) / ".autoplay"
     if args.status or args.stop:
         return control(root, args.stop)
+    port = getattr(args, "port", watch.PORT)
+    if not 0 <= port <= 65535:
+        raise BenchmarkError("Choose a port from 0 to 65535")
+    if getattr(args, "watch", False):
+        return watch.serve(root, port)
     if (args.max_games is not None and args.max_games < 1) or not 1 <= args.max_plan <= 100:
         raise BenchmarkError("Give a positive game count and a plan percentage from 1 to 100")
     site = rated.site()
@@ -269,8 +280,11 @@ def command(args):
     if not shutil.which("node"):
         raise BenchmarkError("Node.js is required for the site's rating model")
     root.mkdir(parents=True, exist_ok=True)
-    with rated.hold("autoplay"):
+    if args.sync or getattr(args, "no_viewer", False):
+        port = None
+    with rated.hold("autoplay"), watch.background(root, port) as viewer:
         session = Session(root, site)
+        session.state["viewer"] = viewer
         old = signal.signal(signal.SIGINT, session.request_stop)
         message = "Finished"
         try:
