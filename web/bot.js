@@ -56,7 +56,6 @@
     link.href = BitbathBots.page(other, map, league);
     return link;
   }
-  const record = b => [b.wins, b.draws, b.losses].map(n => number.format(n)).join("–");
   const winRate = b => {
     const games = b.wins + b.draws + b.losses;
     return games ? pct.format(b.wins / games) + " of " + number.format(games) + " games won" : "No games";
@@ -149,7 +148,9 @@
     $("rank").textContent = "#" + (above + 1);
     const group = agent ? (all.length === 1 ? " agent" : " agents") : model ? " reasoning trials" : " players";
     $("rank-of").textContent = "of " + all.length + group;
-    $("record").textContent = record(bot);
+    const record = L.recordFormat([bot]);
+    $("record-label").textContent = record.label;
+    $("record").textContent = record.format(bot);
     $("win-rate").textContent = winRate(bot);
     if (model) modelStats(bots);
   }
@@ -185,7 +186,8 @@
     }
     const rating = other => bots.get(other)?.rating ?? -Infinity;
     const rows = [...by.values()].sort((a, b) => rating(b.id) - rating(a.id) || a.id.localeCompare(b.id));
-    const { wrap, body } = table(["Opponent", "Elo", "W–D–L", "Won", "Games"], "matchups");
+    const record = L.recordFormat(rows);
+    const { wrap, body } = table(["Opponent", "Elo", record.label, "Won", "Games"], "matchups");
     for (const m of rows) {
       const row = body.insertRow();
       const name = row.insertCell();
@@ -193,7 +195,7 @@
       if (bots.get(m.id)?.kind === "guest") name.append(el("small", "uploaded"));
       const other = bots.get(m.id);
       row.insertCell().textContent = other ? number.format(Math.round(other.rating)) : "—";
-      row.insertCell().textContent = record(m);
+      row.insertCell().textContent = record.format(m);
       const games = m.wins + m.draws + m.losses;
       row.insertCell().textContent = pct.format(m.wins / games);
       const show = el("button", number.format(games), "link");
@@ -210,6 +212,7 @@
 
   /** The games list, with its filters and a page at a time. */
   function gameList(list, bots, season) {
+    if (list.some(g => g.result === "draw")) $("result-filter").add(new Option("Draws", "draw"));
     const hasEffort = list.some(g => g.effort);
     const hasStarts = list.some(g => g.startedAt != null);
     const opponents = [...new Set(list.map(g => g.opponent))]

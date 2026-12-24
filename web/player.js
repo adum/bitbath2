@@ -115,7 +115,9 @@
       $("profile-description").hidden = !data.player.description;
       $("status").textContent = "";
       const r = data.record;
-      $("record").textContent = [r.wins, r.draws, r.losses].join("–");
+      const record = BitbathLeagues.recordFormat([r]);
+      $("record-label").textContent = record.label;
+      $("record").textContent = record.format(r);
       $("record-games").textContent = gamesLabel(r.finished, "finished");
       for (const [map, rating] of Object.entries(data.ratings)) {
         $(map).textContent = rating.games ? rating.elo.toLocaleString() + (rating.provisional ? "?" : "") : "—";

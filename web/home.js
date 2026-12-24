@@ -163,8 +163,9 @@
       return;
     }
     const timed = players.some(p => p.seconds != null);
+    const record = L.recordFormat(rows);
     const body = table([["Rank", "position"], ["Player", "entry"], ["Type", "category"], ["Elo"],
-      ["Games", "played"], ["W–D–L", "record"], [timed ? "Avg. turn" : "Win rate", "metric"], ["", "more"]]);
+      ["Games", "played"], [record.label, "record"], [timed ? "Avg. turn" : "Win rate", "metric"], ["", "more"]]);
     body.parentElement.setAttribute("aria-label", title + " " + L.names[state.league] + " overall rankings");
     for (const p of rows) {
       const row = body.insertRow();
@@ -186,7 +187,7 @@
       }
       if (p.interval) rating.title = (p.account || p.deviation != null ? "90%" : "95%") + " range " + p.interval.map(Math.round).join("–");
       cell(row, number.format(p.games), "played");
-      cell(row, p.games ? [p.wins, p.draws, p.losses].join("–") : "—", "record");
+      cell(row, p.games ? record.format(p) : "—", "record");
       const avg = p.type === "human" ? "Untimed" : p.seconds == null ? "—" : p.seconds.toFixed(p.seconds < 1 ? 2 : 1) + "s";
       cell(row, timed ? avg : p.games ? percent.format(p.wins / p.games) : "—", "metric");
       const more = link("", L.link(p, map, state.league));

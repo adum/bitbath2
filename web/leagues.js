@@ -29,6 +29,17 @@ const BitbathLeagues = (() => {
   const matches = (type, filter) => filter === "all" || filter === type ||
     (Object.hasOwn(groups, filter) && groups[filter].includes(type));
   const validFilter = key => key === "all" || Object.hasOwn(groups, key) || Object.hasOwn(types, key);
+  // Keep the heading and all visible records in the same order.
+  function recordFormat(rows) {
+    const showDraws = rows.some(row => row.draws > 0);
+    const number = new Intl.NumberFormat("en-US");
+    return {
+      label: showDraws ? "W–D–L" : "W–L",
+      format({ wins, draws = 0, losses }) {
+        return (showDraws ? [wins, draws, losses] : [wins, losses]).map(number.format).join("–");
+      },
+    };
+  }
   // Pages that only need the league selection don't load the bot tables.
   const botNames = () => typeof BitbathBots !== "undefined" ? BitbathBots : require("./bot-names.js");
   function field(map, league) {
@@ -60,6 +71,7 @@ const BitbathLeagues = (() => {
     if (!response.ok) throw new Error("Standings unavailable");
     return (await response.json()).players;
   }
-  return { names, pageLeague, luna, profileId, groups, types, botType, isEval, fixed, locked, matches, validFilter, field, rank, link, load };
+  return { names, pageLeague, luna, profileId, groups, types, botType, isEval, fixed, locked, matches, validFilter,
+    recordFormat, field, rank, link, load };
 })();
 if (typeof module !== "undefined") module.exports = BitbathLeagues;

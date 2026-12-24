@@ -143,8 +143,10 @@
         (s.finished ? " (" + rate(s.wins, s.finished) + ")" : "")].join(" · ");
       if (s.avgRounds !== null) previous += " · " + s.avgRounds + " rounds on average in finished games";
       totals.textContent = previous;
+      const record = BitbathLeagues.recordFormat(players);
+      document.getElementById("record-label").textContent = record.label;
       display("human-rows", players.map((p, i) => row([p.finished ? i + 1 : "-", playerLink(p.playerId, p.name), p.games, p.games - p.finished,
-        p.wins, p.draws, p.losses, rate(p.wins, p.finished)])), 8, "No named players have started a game yet.");
+        record.format(p), rate(p.wins, p.finished)])), 6, "No named players have started a game yet.");
       const partials = new Set(recent.filter(g => !g.outcome).map(g => g.id));
       for (const id of positions.keys()) if (!partials.has(id)) positions.delete(id);
       document.getElementById("position-key").hidden = partials.size === 0;

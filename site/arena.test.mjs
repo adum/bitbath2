@@ -18,6 +18,20 @@ test("Islets pages default to 1 Minute and respect explicit Fast and Micro links
   assert.equal(league("map=micro&league=minute"), "fast");
 });
 
+test("records only include draws when a visible player has one", () => {
+  const code = { type: "code", wins: 12, draws: 0, losses: 3 };
+  const human = { type: "human", wins: 0, draws: 1, losses: 2 };
+  const players = [code, human];
+  const all = leagues.recordFormat(players);
+  assert.equal(all.label, "W–D–L");
+  assert.equal(all.format(code), "12–0–3");
+  assert.equal(all.format(human), "0–1–2");
+  const filtered = leagues.recordFormat(players.filter(p => leagues.matches(p.type, "code")));
+  assert.equal(filtered.label, "W–L");
+  assert.equal(filtered.format(code), "12–3");
+  assert.equal(leagues.recordFormat([]).label, "W–L");
+});
+
 test("Islets clocks and filters keep each player's overall position", () => {
   const last = { used_ms: 800, bank_ms: 1500 };
   assert.deepEqual(ranked.turnClock("fast", {}, last), { time: 2600, bank: 1600 });
