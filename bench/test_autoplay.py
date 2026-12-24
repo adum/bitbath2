@@ -68,7 +68,7 @@ class Watching(unittest.TestCase):
         self.replay = self.folder / "replay.bbr"
         self.seats = [dict(name="Blue", elo=1710), dict(name="Red", elo=1750)]
         self.status = dict(running=True, games=0, watch=dict(game=self.game, seats=self.seats))
-        self.header = dict(type="header", seed=8411, map="seed:8411", setup=["MAP 24 18"],
+        self.header = dict(type="header", seed=8411, map="seed:8411", setup=["MAP 24 18"], started=1798115700,
                            players=[dict(name=n, command="private") for n in ("agent-blue", "red")])
         self.turn = dict(type="turn", round=1, player=1, orders=["M 1 0 1"], stderr="private",
                          note="private", debug=["private"], used_ms=1000)
@@ -83,6 +83,8 @@ class Watching(unittest.TestCase):
             f.write(b'{"type":"result",')
         data = watch.snapshot(self.root)
         self.assertNotIn("private", json.dumps(data))
+        self.assertEqual(data["startedAt"], self.header["started"] * 1000)
+        self.assertNotIn("finishedAt", data)
         head, turn = map(json.loads, data["replay"].splitlines())
         self.assertEqual([p["name"] for p in head["players"]], ["Blue", "Red"])
         self.assertEqual(turn["orders"], self.turn["orders"])
@@ -91,9 +93,20 @@ class Watching(unittest.TestCase):
                                                stderr="private", stats=[dict(turns=1, debug="private")]))
         finished = watch.snapshot(self.root, data["version"])
         self.assertNotIn("private", json.dumps(finished))
+        self.assertEqual(finished["startedAt"], data["startedAt"])
+        self.assertEqual(finished["finishedAt"], self.replay.stat().st_mtime_ns // 1_000_000)
         self.assertEqual(json.loads(finished["replay"].splitlines()[-1])["winner"], 1)
         write_json(self.root / "status.json", dict(self.status, games=1, message="Reviewing blue"))
         self.assertTrue(watch.snapshot(self.root, finished["version"])["reviewing"])
+
+    def test_clock_stops_when_an_unfinished_game_is_interrupted(self):
+        self.write(self.header, self.turn)
+        write_json(self.root / "status.json", self.status)
+        live = watch.snapshot(self.root)
+        write_json(self.root / "status.json", dict(self.status, running=False))
+        stopped = watch.snapshot(self.root, live["version"])
+        self.assertNotIn("replay", stopped)
+        self.assertEqual(stopped["finishedAt"], self.replay.stat().st_mtime_ns // 1_000_000)
 
     def test_attaches_to_existing_run_and_switches_games(self):
         write_json(self.root / "status.json", dict(running=True, match="P1 Blue (1710) vs P2 Red (1750) on 8411 | gap"))

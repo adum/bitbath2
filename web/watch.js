@@ -8,15 +8,41 @@
   const status = document.createElement("span");
   status.id = "watch-status";
   status.setAttribute("role", "status");
+  const clock = document.createElement("span");
+  clock.id = "watch-clock";
+  clock.setAttribute("role", "timer");
+  clock.setAttribute("aria-label", "Elapsed game time");
+  clock.title = "Elapsed game time";
+  clock.hidden = true;
   const follow = document.createElement("button");
   follow.id = "watch-follow";
   follow.type = "button";
   follow.hidden = true;
-  $("game-menu").after(status, title, follow, $("rules-button"));
+  $("game-menu").after(status, title, clock, follow, $("rules-button"));
   arena.querySelector(".brand").removeAttribute("href");
   $("empty").firstElementChild.textContent = "Waiting for an autoplay game…";
   document.title = "Watch autoplay · Bitbath";
   let game = "", version = "", pending, paused = false, online = false;
+  let startedAt, finishedAt;
+
+  function tick() {
+    clock.hidden = !startedAt;
+    if (clock.hidden) return;
+    const seconds = Math.max(0, Math.floor(((finishedAt ?? Date.now()) - startedAt) / 1000));
+    const time = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+      .map(n => String(n).padStart(2, "0")).join(":");
+    if (clock.textContent !== time) clock.textContent = time;
+  }
+
+  // Viewers already running before timestamps were added still have the last
+  // write time (nanoseconds) and the time spent on each completed turn.
+  function legacyTiming(data) {
+    const written = Math.floor(Number(data.version.split("-").at(-1)) / 1e6);
+    if (!written) return;
+    const rows = data.replay.split("\n").map(line => JSON.parse(line));
+    data.startedAt = written - rows.reduce((ms, row) => ms + (row.used_ms || 0), 0);
+    if (!data.running || rows.at(-1).type === "result") data.finishedAt = written;
+  }
 
   function display() {
     const data = pending || {};
@@ -24,6 +50,14 @@
     const players = v.replay?.header.players;
     const next = players?.[latest ? 2 - latest.player : 0];
     const between = !data.game || data.game !== game;
+    // Pausing the board doesn't pause the referee. Keep the old game's
+    // duration if another game starts while the spectator is rewound.
+    if (!between) {
+      startedAt = data.startedAt;
+      finishedAt = data.finishedAt;
+    }
+    if (between) finishedAt ??= Date.now();
+    tick();
     const live = online && data.running && !between && !v.replay?.result;
     status.classList.toggle("on", live && !paused);
     const label = paused ? "Paused" : data.running === false ? "Stopped" : !online ? "Reconnecting…"
@@ -95,8 +129,9 @@
         { cache: "no-store", signal: AbortSignal.timeout(6000) });
       if (!response.ok) throw new Error("Spectator feed unavailable");
       const data = await response.json();
-      if (data.version && data.version === since) data.replay = pending.replay;
-      pending = data;
+      if (data.replay && !data.startedAt) legacyTiming(data);
+      pending = data.version && data.version === since ? { ...pending, ...data } : data;
+      if (!pending.running) pending.finishedAt ??= Date.now();
       online = true;
       checkPosition();
       await apply();
@@ -107,5 +142,6 @@
       setTimeout(poll, 2000);
     }
   }
+  setInterval(tick, 1000);
   poll();
 })();

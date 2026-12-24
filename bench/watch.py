@@ -16,26 +16,32 @@ PORT = 8791
 GAME = re.compile(r"\d{4}-\d\d-\d\dT\d{6}-auto-\d+-[a-z0-9_-]+")
 
 
-def replay_text(raw, seats):
+def replay_data(raw, seats, written_at):
     """Only completed lines and public game fields. Never send model logs or commands."""
+    data = {}
     lines = []
     for line in raw[:raw.rfind(b"\n") + 1].splitlines():
         row = json.loads(line)
         kind = row["type"]
         if kind == "header":
+            if row.get("started"):
+                data["startedAt"] = row["started"] * 1000
             names = [p["name"] for p in seats] if seats else [p["name"] for p in row["players"]]
             record = {k: row[k] for k in ("type", "seed", "map", "setup")}
             record["players"] = [dict(name=name, command="", turn_ms=60000) for name in names]
         elif kind == "turn":
             record = {k: row[k] for k in ("type", "round", "player", "orders", "rejected", "used_ms") if k in row}
         elif kind == "result":
+            # The referee closes the replay here, before publication and reviews.
+            data["finishedAt"] = written_at
             record = {k: row[k] for k in ("type", "round", "winner", "reason")}
             record["stats"] = [{k: s[k] for k in ("turns", "think_ms", "invalid", "orders", "late", "timeouts") if k in s}
                                for s in row.get("stats", [])]
         else:
             continue
         lines.append(json.dumps(record, separators=(",", ":")))
-    return "\n".join(lines)
+    data["replay"] = "\n".join(lines)
+    return data
 
 
 def snapshot(root, since=None):
@@ -61,8 +67,12 @@ def snapshot(root, since=None):
     stat = path.stat()
     version = f"{game}-{stat.st_size}-{stat.st_mtime_ns}"
     data.update(game=game, version=version, seats=seats)
+    written_at = stat.st_mtime_ns // 1_000_000
+    if not data["running"]:
+        # An interrupted game can stop without a result or another replay update.
+        data["finishedAt"] = written_at
     if since != version:
-        data["replay"] = replay_text(path.read_bytes(), seats)
+        data.update(replay_data(path.read_bytes(), seats, written_at))
     return data
 
 
