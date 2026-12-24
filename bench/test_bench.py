@@ -1076,6 +1076,7 @@ class Run(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory, \
                 mock.patch.object(runs, "ENTRIES", Path(directory)), \
+                mock.patch.object(cli, "load_keys", return_value=([], [])), \
                 mock.patch.object(runs, "credentials_for", side_effect=lambda harness, *rest: (harness, ({}, None, ()))), \
                 mock.patch.object(runs, "sit", side_effect=lambda entry, record, *rest, **more: records.append(record)), \
                 mock.patch.object(sandbox.shutil, "which", return_value="docker"), \
