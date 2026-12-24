@@ -1,1 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36"><path fill="#ff8057" fill-rule="evenodd" d="M18 1 32.7 9.5v17L18 35 3.3 26.5v-17ZM8.8 11.4l9.2 5.4 9.2-5.4L18 6Zm-.4 5.1v7.2l7.5 4.4v-7.2Zm19.2 0-7.5 4.4v7.2l7.5-4.4Z"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" shape-rendering="crispEdges">
+  <title>Bitbath</title>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      .edge { fill: #253755 }
+      .grip { fill: #7383a7 }
+    }
+  </style>
+  <path fill="#f35131" fill-rule="evenodd" d="M8 2H15V3H17V4H18V7H17V8H16V9H17V10H18V14H17V15H16V16H15V17H8Z M9 6H13V7H12V8H9Z M9 11H14V13H13V14H9Z"/>
+  <path fill="#b73830" d="M9 5h3v1H9z M9 10h3v1H9z M2 16h13v1H2z"/>
+  <path class="edge" fill="#142742" d="M5 0h1v1h1v1h1v13H3V2h1V1h1Z M4 17h3v1H4z"/>
+  <path fill="#faffff" d="M5 1h1v14H4V2h1Z"/>
+  <path fill="#7dc6f7" d="M6 2h1v13H6z"/>
+  <path class="grip" fill="#485570" d="M5 17h1v1H5z"/>
+  <path fill="#ffb121" d="M1 14H3V15H8V14H10V16H1Z M4 18h3v2H4z"/>
+  <path fill="#f99b54" d="M8 2h7v1H8z M2 14h1v1H2z M9 14h1v1H9z M2 16h1v1H2z M8 16h1v1H8z M4 19h1v1H4z M6 19h1v1H6z"/>
+</svg>
