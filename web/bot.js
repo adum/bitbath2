@@ -215,7 +215,9 @@
     const opponents = [...new Set(list.map(g => g.opponent))]
       .sort((a, b) => (bots.get(b)?.rating ?? -Infinity) - (bots.get(a)?.rating ?? -Infinity) || a.localeCompare(b));
     const order = new Map(opponents.map((other, i) => [other, i]));
-    list = [...list].sort((a, b) => order.get(a.opponent) - order.get(b.opponent) || a.seed - b.seed || a.side - b.side);
+    // Keep the tournament order for tied starts and older replays without a timestamp.
+    list = [...list].sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0) ||
+      order.get(a.opponent) - order.get(b.opponent) || a.seed - b.seed || a.side - b.side);
     for (const other of opponents) {
       const option = el("option", bots.get(other)?.name ?? BitbathBots.name(other));
       option.value = other;
