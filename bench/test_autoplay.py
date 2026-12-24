@@ -76,6 +76,25 @@ class Watching(unittest.TestCase):
     def write(self, *rows):
         self.replay.write_bytes(b"".join(json.dumps(r).encode() + b"\n" for r in rows))
 
+    def test_thinking_time_follows_init_and_each_completed_turn(self):
+        write_json(self.root / "status.json", self.status)
+        self.write(self.header)
+        self.assertIsNone(watch.snapshot(self.root)["turn"])
+        rows = [self.header]
+        for row, player in [
+            (dict(type="init", notes=["", ""], stderr=["private"]), 1),
+            (self.turn, 2),
+            (dict(self.turn, player=2), 1),
+        ]:
+            rows.append(row)
+            self.write(*rows)
+            data = watch.snapshot(self.root)
+            self.assertEqual(data["turn"], dict(player=player, startedAt=self.replay.stat().st_mtime_ns // 1_000_000))
+            self.assertNotIn("private", json.dumps(data))
+            self.assertNotIn("turn", watch.snapshot(self.root, data["version"]))
+        write_json(self.root / "status.json", dict(self.status, message="Reviewing blue"))
+        self.assertIsNone(watch.snapshot(self.root, data["version"])["turn"])
+
     def test_incomplete_lines_never_disclose_diagnostics_or_disturb_the_board(self):
         write_json(self.root / "status.json", self.status)
         self.write(self.header, {"type": "init", "notes": ["private"]}, self.turn)
@@ -85,6 +104,7 @@ class Watching(unittest.TestCase):
         self.assertNotIn("private", json.dumps(data))
         self.assertEqual(data["startedAt"], self.header["started"] * 1000)
         self.assertNotIn("finishedAt", data)
+        self.assertIsNone(data["turn"])
         head, turn = map(json.loads, data["replay"].splitlines())
         self.assertEqual([p["name"] for p in head["players"]], ["Blue", "Red"])
         self.assertEqual(turn["orders"], self.turn["orders"])
@@ -95,6 +115,7 @@ class Watching(unittest.TestCase):
         self.assertNotIn("private", json.dumps(finished))
         self.assertEqual(finished["startedAt"], data["startedAt"])
         self.assertEqual(finished["finishedAt"], self.replay.stat().st_mtime_ns // 1_000_000)
+        self.assertIsNone(finished["turn"])
         self.assertEqual(json.loads(finished["replay"].splitlines()[-1])["winner"], 1)
         write_json(self.root / "status.json", dict(self.status, games=1, message="Reviewing blue"))
         self.assertTrue(watch.snapshot(self.root, finished["version"])["reviewing"])
@@ -106,6 +127,7 @@ class Watching(unittest.TestCase):
         write_json(self.root / "status.json", dict(self.status, running=False))
         stopped = watch.snapshot(self.root, live["version"])
         self.assertNotIn("replay", stopped)
+        self.assertIsNone(stopped["turn"])
         self.assertEqual(stopped["finishedAt"], self.replay.stat().st_mtime_ns // 1_000_000)
 
     def test_attaches_to_existing_run_and_switches_games(self):

@@ -18,7 +18,8 @@ GAME = re.compile(r"\d{4}-\d\d-\d\dT\d{6}-auto-\d+-[a-z0-9_-]+")
 
 def replay_data(raw, seats, written_at):
     """Only completed lines and public game fields. Never send model logs or commands."""
-    data = {}
+    data = {"turn": None}
+    next_player = None
     lines = []
     for line in raw[:raw.rfind(b"\n") + 1].splitlines():
         row = json.loads(line)
@@ -29,10 +30,16 @@ def replay_data(raw, seats, written_at):
             names = [p["name"] for p in seats] if seats else [p["name"] for p in row["players"]]
             record = {k: row[k] for k in ("type", "seed", "map", "setup")}
             record["players"] = [dict(name=name, command="", turn_ms=60000) for name in names]
+        elif kind == "init":
+            if not any(row.get("notes", [])):
+                next_player = 1
+            continue
         elif kind == "turn":
+            next_player = 3 - row["player"]
             record = {k: row[k] for k in ("type", "round", "player", "orders", "rejected", "used_ms") if k in row}
         elif kind == "result":
             # The referee closes the replay here, before publication and reviews.
+            next_player = None
             data["finishedAt"] = written_at
             record = {k: row[k] for k in ("type", "round", "winner", "reason")}
             record["stats"] = [{k: s[k] for k in ("turns", "think_ms", "invalid", "orders", "late", "timeouts") if k in s}
@@ -40,6 +47,10 @@ def replay_data(raw, seats, written_at):
         else:
             continue
         lines.append(json.dumps(record, separators=(",", ":")))
+    # The referee flushes init and each completed turn just before the next
+    # bot starts. A partial write has already changed the file timestamp.
+    if next_player and raw.endswith(b"\n"):
+        data["turn"] = dict(player=next_player, startedAt=written_at)
     data["replay"] = "\n".join(lines)
     return data
 
@@ -73,6 +84,8 @@ def snapshot(root, since=None):
         data["finishedAt"] = written_at
     if since != version:
         data.update(replay_data(path.read_bytes(), seats, written_at))
+    if not data["running"] or data["reviewing"]:
+        data["turn"] = None
     return data
 
 

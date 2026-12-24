@@ -8,30 +8,48 @@
   const status = document.createElement("span");
   status.id = "watch-status";
   status.setAttribute("role", "status");
-  const clock = document.createElement("span");
-  clock.id = "watch-clock";
-  clock.setAttribute("role", "timer");
-  clock.setAttribute("aria-label", "Elapsed game time");
-  clock.title = "Elapsed game time";
+  function timer(id, label) {
+    const el = document.createElement("span");
+    el.id = id;
+    el.setAttribute("role", "timer");
+    el.setAttribute("aria-label", label);
+    el.title = label;
+    return el;
+  }
+  const clocks = document.createElement("span");
+  clocks.id = "watch-clocks";
+  const thinking = document.createElement("span");
+  thinking.id = "watch-thinking";
+  thinking.hidden = true;
+  const thinker = document.createElement("b");
+  const turnClock = timer("watch-turn-clock", "Time on the current turn");
+  thinking.append(thinker, " thinking ", turnClock);
+  const clock = timer("watch-clock", "Elapsed game time");
   clock.hidden = true;
+  clocks.append(thinking, clock);
   const follow = document.createElement("button");
   follow.id = "watch-follow";
   follow.type = "button";
   follow.hidden = true;
-  $("game-menu").after(status, title, clock, follow, $("rules-button"));
+  $("game-menu").after(status, title, clocks, follow, $("rules-button"));
   arena.querySelector(".brand").removeAttribute("href");
   $("empty").firstElementChild.textContent = "Waiting for an autoplay game…";
   document.title = "Watch autoplay · Bitbath";
   let game = "", version = "", pending, paused = false, online = false;
-  let startedAt, finishedAt;
+  let startedAt, finishedAt, turnStartedAt;
+
+  function showTime(el, ms, showHours = false) {
+    const seconds = Math.max(0, Math.floor(ms / 1000));
+    const parts = [Math.floor(seconds / 60) % 60, seconds % 60];
+    if (showHours || seconds >= 3600) parts.unshift(Math.floor(seconds / 3600));
+    const time = parts.map(n => String(n).padStart(2, "0")).join(":");
+    if (el.textContent !== time) el.textContent = time;
+  }
 
   function tick() {
-    clock.hidden = !startedAt;
-    if (clock.hidden) return;
-    const seconds = Math.max(0, Math.floor(((finishedAt ?? Date.now()) - startedAt) / 1000));
-    const time = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
-      .map(n => String(n).padStart(2, "0")).join(":");
-    if (clock.textContent !== time) clock.textContent = time;
+    const now = Date.now();
+    if (startedAt) showTime(clock, (finishedAt ?? now) - startedAt, true);
+    if (turnStartedAt) showTime(turnClock, now - turnStartedAt);
   }
 
   // Viewers already running before timestamps were added still have the last
@@ -40,15 +58,16 @@
     const written = Math.floor(Number(data.version.split("-").at(-1)) / 1e6);
     if (!written) return;
     const rows = data.replay.split("\n").map(line => JSON.parse(line));
-    data.startedAt = written - rows.reduce((ms, row) => ms + (row.used_ms || 0), 0);
-    if (!data.running || rows.at(-1).type === "result") data.finishedAt = written;
+    const last = rows.at(-1);
+    data.startedAt ??= written - rows.reduce((ms, row) => ms + (row.used_ms || 0), 0);
+    if (!data.running || last.type === "result") data.finishedAt ??= written;
+    else if (!("turn" in data)) data.turn = { player: last.type === "turn" ? 3 - last.player : 1, startedAt: written };
   }
 
   function display() {
     const data = pending || {};
     const latest = v.replay?.turns.at(-1);
     const players = v.replay?.header.players;
-    const next = players?.[latest ? 2 - latest.player : 0];
     const between = !data.game || data.game !== game;
     // Pausing the board doesn't pause the referee. Keep the old game's
     // duration if another game starts while the spectator is rewound.
@@ -57,8 +76,17 @@
       finishedAt = data.finishedAt;
     }
     if (between) finishedAt ??= Date.now();
+    clock.hidden = !startedAt;
+    const live = online && data.running && !between && !data.reviewing && !finishedAt && !v.replay?.result;
+    // Follow the referee's active player even when the displayed board is rewound.
+    const turn = live ? data.turn : null;
+    turnStartedAt = turn?.startedAt;
+    thinking.hidden = !turn;
+    if (turn) {
+      thinker.textContent = players[turn.player - 1].name;
+      thinker.style.color = "var(--p" + turn.player + ")";
+    }
     tick();
-    const live = online && data.running && !between && !v.replay?.result;
     status.classList.toggle("on", live && !paused);
     const label = paused ? "Paused" : data.running === false ? "Stopped" : !online ? "Reconnecting…"
       : data.reviewing ? "Reviewing" : between ? "Waiting" : v.replay.result ? "Finished" : "Live";
@@ -68,7 +96,7 @@
     if (follow.textContent !== action) follow.textContent = action;
     if (!players) return;
     const round = latest ? latest.round + Number(latest.player === 2) : 1;
-    const detail = paused ? "Replay" : live ? "Round " + round + " · " + next.name + " to move"
+    const detail = paused ? "Replay" : live ? "Round " + round
       : data.games + " rated this run";
     title.textContent = detail + " · Seed " + v.replay.header.seed;
     $("summary-title").textContent = live ? "Last turn" : "This turn";
@@ -129,7 +157,7 @@
         { cache: "no-store", signal: AbortSignal.timeout(6000) });
       if (!response.ok) throw new Error("Spectator feed unavailable");
       const data = await response.json();
-      if (data.replay && !data.startedAt) legacyTiming(data);
+      if (data.replay && (!data.startedAt || !("turn" in data))) legacyTiming(data);
       pending = data.version && data.version === since ? { ...pending, ...data } : data;
       if (!pending.running) pending.finishedAt ??= Date.now();
       online = true;

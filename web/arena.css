@@ -331,9 +331,11 @@ body { margin: 0; }
   :scope.watching :is(#map-button, #game-menu, #play-button, #debug, #settings label:has(#debug)) { display: none; }
   :scope.watching .brand { pointer-events: none; }
   :scope.watching #matchup { font-size: 13px; }
-  #watch-clock { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 600; }
+  #watch-clocks { display: inline-flex; margin-left: auto; gap: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #watch-thinking { color: var(--muted); font-size: 13px; }
+  #watch-thinking b { display: inline-block; vertical-align: bottom; max-width: 16em; overflow: hidden; text-overflow: ellipsis; }
+  #watch-clock, #watch-turn-clock { color: var(--text); font-size: 14px; font-weight: 600; }
   #watch-clock::before { content: "Elapsed "; color: var(--muted); font-weight: 400; font-size: 13px; }
-  #watch-clock[hidden] + #watch-follow { margin-left: auto; }
   #watch-status {
     display: inline-flex; gap: 6px; align-items: center; border-radius: 5px; padding: 4px 8px;
     color: var(--muted); background: var(--bg); font-size: 12px; font-weight: 650;
@@ -344,6 +346,8 @@ body { margin: 0; }
   @media (max-width: 800px) {
     :scope.watching .brand, :scope.watching #matchup, #watch-clock::before { display: none; }
     :scope.watching #watch-pair { font-size: 12px; }
+    #watch-clocks { gap: 10px; }
+    #watch-thinking b { max-width: 24vw; }
   }
   #recording-status { color: var(--muted); }
   .notify-turns { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
