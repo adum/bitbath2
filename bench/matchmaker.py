@@ -1,0 +1,156 @@
+"""Select both seats of a new, playable Islets 1 Minute fixture."""
+
+import itertools
+import math
+import random
+import re
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import agent, claude, minute, play, rated, signin
+from .sandbox import BenchmarkError
+
+
+@dataclass
+class Player:
+    id: str
+    name: str
+    kind: str
+    elo: int
+    deviation: int
+    profile: dict | None = None
+
+
+@dataclass
+class Match:
+    seats: tuple
+    seed: int
+    meetings: int
+    score: float
+
+    @property
+    def ids(self):
+        return tuple(p.id for p in self.seats)
+
+    @property
+    def name(self):
+        a, b = self.ids
+        return f"auto-{self.seed}-{a}-vs-{b}"
+
+    def describe(self):
+        a, b = self.seats
+        return (f"P1 {a.name} ({a.elo}) vs P2 {b.name} ({b.elo}) on {self.seed} | "
+                f"gap {abs(a.elo-b.elo)} Elo, uncertainty {a.deviation}/{b.deviation}, "
+                f"{self.meetings} prior meeting{'s' if self.meetings != 1 else ''}")
+
+
+def standings(site):
+    board = site.call("/api/arena/standings?league=minute")
+    if board.get("map") != "islets" or board.get("league") != minute.LEAGUE:
+        raise BenchmarkError("Expected the Islets 1 Minute leaderboard")
+    return {p["id"]: p for p in board["players"] if not p.get("account")}
+
+
+def history(site):
+    """Newest first. Get seats from the feed, never by splitting names on dashes."""
+    result = {}
+    for offset in itertools.count(0, 50):
+        page = site.call(f"/api/arena/games?map=islets&league=minute&filter=all&limit=50&offset={offset}")
+        for game in page["games"]:
+            if game["replay"].startswith(f"/api/arena/replays/{minute.BOARD}/"):
+                a, b = game["seats"]
+                result[game["replay"].split("/")[-1]] = a["id"], b["id"], game["seed"]
+        if not page["games"] or offset + len(page["games"]) >= page["total"]:
+            return result
+
+
+def profiles(records):
+    """Only local, account-backed identities. Never ask for a login or use a metered key."""
+    available = {"codex": (Path.home() / ".codex" / "auth.json").is_file(),
+                 "claude-code": bool(play.provider_key(claude.TOKEN)), "agy": signin.saved().is_file()}
+    found = {}
+    for path in (play.PLAYS / "agents").glob("*/profile.json"):
+        name = path.parent.name
+        p = play.read_json(path) or {}
+        if (re.fullmatch(r"[a-z][a-z0-9-]{0,23}", name) and p.get("account") is True
+                and available.get(p.get("provider")) and p.get("model") and p["model"] != "scripted"
+                and p.get("effort") and (path.parent / "workspace.json").is_file()):
+            found[agent.player_id(name)] = dict(agent=name, model=p["model"], effort=p["effort"],
+                                                provider=p["provider"])
+    # The latest rated record supplies the actual effort, including shared Luna profiles.
+    for record in records:
+        if record["rated"]["season"] == minute.HAND_GROUP and available.get(record["provider"]):
+            found[rated.rating_player(record)] = dict(agent=None, model=record["model"], effort=record["effort"],
+                                                       provider=record["provider"])
+    return found
+
+
+def players(board, models, builds):
+    for key, row in board.items():
+        kind = row["type"]
+        if kind == "reference":
+            if key not in minute.ORDER or key in minute.BUILDS or key == "supply":
+                continue
+        elif kind == "code":
+            if key not in builds:
+                continue
+        elif key not in models or kind != ("agent" if models[key]["agent"] else "reasoning-eval"):
+            continue
+        value = row.get("rating")
+        if isinstance(value, (int, float)) and math.isfinite(value):
+            yield Player(key, row["name"], kind, math.floor(value + .5),
+                         0 if kind == "reference" else row.get("deviation") or 150, models.get(key))
+
+
+def fixtures(online, records):
+    # Skip even an unpublished rated seat. This run must never upload another run's backlog.
+    seen = set(online.values())
+    for r in records:
+        a, b = rated.rating_player(r), r["opponent"]
+        if r["side"] == 2:
+            a, b = b, a
+        seen.add((a, b, r["seed"]))
+    return seen
+
+
+def choices(pool, online, seen):
+    """Rank close, uncertain games above mismatches, with a break between repeats."""
+    pool = list(pool)
+    lead = max((p.elo for p in pool), default=0)
+    balance = Counter()
+    pairs = Counter()
+    for a, b, seed in seen:
+        balance[a] += 1
+        balance[b] -= 1
+        pairs[a, b] += 1
+    recent = list(online.values())[:8]
+    activity = Counter(p for a, b, _ in recent for p in (a, b))
+    matches = []
+    for a, b in itertools.combinations(pool, 2):
+        if a.kind == b.kind == "reference":
+            continue
+        x, y = a.id, b.id
+        # Prefer the return game of a pair, then the less-used first seat overall.
+        def direction(first, second):
+            seed = minute.FIRST_SEED
+            while (first, second, seed) in seen:
+                seed += 1
+            return seed, pairs[first, second], balance[first] - balance[second]
+
+        forward, reverse = direction(x, y), direction(y, x)
+        if reverse < forward or (reverse == forward and random.choice((False, True))):
+            a, b = b, a
+        count = pairs[x, y] + pairs[y, x]
+        # p(1-p) measures how informative a result is. Cap provisional uncertainty
+        # so that a single newcomer cannot monopolize the whole schedule.
+        q = 10 ** (-abs(a.elo - b.elo) / 400)
+        uncertainty = sum(min(180, p.deviation) for p in (a, b))
+        # Give close contests at the top of the table extra weight.
+        stakes = 1 + 3 * max(0, 1 - (lead - min(a.elo, b.elo)) / 600)
+        score = q / (1 + q) ** 2 * uncertainty * stakes / math.sqrt(1 + count)
+        score /= 1 + .25 * (activity[x] + activity[y])
+        if any({x, y} == {l, r} for l, r, _ in recent[:3]):
+            score *= .15
+        matches.append(Match((a, b), min(forward, reverse)[0], count, score))
+    return sorted(matches, key=lambda m: m.score, reverse=True)

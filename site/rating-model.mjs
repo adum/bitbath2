@@ -19,7 +19,7 @@ function normalize(weights) {
   return weights.map(w => w / sum);
 }
 
-function normal(center, deviation) {
+export function normal(center, deviation) {
   return normalize(grid.map(r => Math.exp(-0.5 * ((r - center) / deviation) ** 2)));
 }
 
@@ -40,11 +40,11 @@ export function estimate(weights) {
   return { elo: Math.round(mean), deviation: Math.round(deviation), interval: [quantile(0.05), quantile(0.95)] };
 }
 
-function updated(weights) {
+function updated(weights, adaptive = true) {
   const posterior = normalize(weights);
   const { mean, deviation } = moments(posterior);
   // Keep established ratings responsive as people learn.
-  return deviation < minimumDeviation ? normal(mean, minimumDeviation) : posterior;
+  return adaptive && deviation < minimumDeviation ? normal(mean, minimumDeviation) : posterior;
 }
 
 function likelihood(difference, score) {
@@ -52,13 +52,13 @@ function likelihood(difference, score) {
   return (score === 1 ? odds : score === 0 ? 1 : Math.sqrt(odds)) / (1 + odds);
 }
 
-export function againstBot(weights, opponent, score) {
-  return updated(weights.map((w, i) => w * likelihood(grid[i] - opponent, score)));
+export function againstBot(weights, opponent, score, adaptive = true) {
+  return updated(weights.map((w, i) => w * likelihood(grid[i] - opponent, score)), adaptive);
 }
 
 // Marginalize the same joint result for both humans. Precompute the likelihood
 // for each possible difference, and skip negligible tails of the distributions.
-export function againstHuman(a, b, score) {
+export function againstHuman(a, b, score, adaptiveA = true, adaptiveB = true) {
   const offset = grid.length - 1;
   const chances = Array.from({ length: 2 * offset + 1 }, (_, i) => likelihood((i - offset) * step, score));
   const left = grid.map(() => 0), right = grid.map(() => 0);
@@ -71,5 +71,5 @@ export function againstHuman(a, b, score) {
       right[j] += mass;
     }
   }
-  return [updated(left), updated(right)];
+  return [updated(left, adaptiveA), updated(right, adaptiveB)];
 }

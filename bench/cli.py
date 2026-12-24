@@ -302,6 +302,9 @@ def main():
     from . import combo
     combo.commands(commands.add_parser("combo", help="create, play and rate an offline Islets agent (COMBO.md)"))
 
+    from . import autoplay
+    autoplay.commands(commands.add_parser("autoplay", help="pick both seats and publish rated 1 Minute games until stopped"))
+
     args = parser.parse_args()
     try:
         if args.command in ("run", "resume"):

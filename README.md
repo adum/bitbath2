@@ -378,6 +378,39 @@ python benchmark.py arena --track islets --guest otter-2
 - **Results.** The guests' games go to `arena/<season>/guests/`: a `games.jsonl` with the season's own games and every guest's, the ratings of all of them in `ratings.json` and `ratings.txt`, the replays of the guests' games, and `guests.json`, which names the guests. The season's own `games.jsonl`, `ratings.json`, and `arena.json` have no guest in them, and neither have the standings that `bench/leaderboard.py` exports from those. A season's date is that of its own last game, so a run that only plays guests leaves those standings as they are. An arena without `--guest` leaves the season's `guests/` as it is, so after a season grows, name the guests again to have them play its new bots. A season's guests are deleted with it.
 - **What a guest's rating means.** How strong the bot is on that field, and no more. A guest wasn't built under the benchmark's conditions: nothing limits the time, the tools, or the opponents and seeds it was tried on. So its rating doesn't stand beside the entries' as a result for whoever built it.
 
+### Automatic rated games
+
+Run this from the repository to keep playing **Islets · 1 Minute** on the live leaderboard. The runner chooses both players, their seats and the map for each game. Each side has 60 seconds per turn with no bank.
+
+```bash
+python benchmark.py autoplay
+```
+
+The terminal shows the matchup, the round and armies during play, then the result, rating changes and public replay link. A running table tracks wins, draws, losses, Elo changes and pace. In a second terminal in the same checkout, check progress or request a stop.
+
+```bash
+python benchmark.py autoplay --status
+python benchmark.py autoplay --stop
+```
+
+Ctrl+C in the running terminal also requests a stop. Leave the terminal open while the current game, publication and any [agent reviews](COMBO.md#postgame-reflection) finish. A new run starts with a fresh stop flag.
+
+| Option | Effect |
+| --- | --- |
+| `--dry-run` | Show the leading pairings without model calls, games or publication. |
+| `--max-games 4` | Stop after four new rated games. |
+| `--code-only` | Use only pinned Code bots and references. |
+| `--max-plan 80` | Skip a model when any reported plan window is at least 80% used (the default). Games already underway finish. |
+| `--sync` | Retry pending autoplay reports and exit. |
+
+**Setup.** Use Node.js 22.13 or newer, the release referee (`cargo build --release -p bitbath-runner`), Docker and the Islets image (`python benchmark.py build --track islets`). The runner uses `BITBATH_RUNNER_TOKEN` or the token saved by `python benchmark.py uploads` in `~/.bitbath/runner.json`. [Link the private results checkout](COMBO.md#private-storage) to use the pinned Code revisions and saved agent workspaces.
+
+**Selection.** The runner checks the current leaderboard and recent games before every pairing. It favors close contests near the top, uncertain ratings and opponents who have rarely met. It balances seats, prefers a return game on the same map and skips previously played combinations of players, seats and seed. The pool includes published agents with local workspaces, previously played Reasoning Eval profiles on signed-in accounts, pinned Code bots and references other than Supply. It skips unavailable players and never pairs two fixed references. No metered API keys, human players or user uploads are used.
+
+**Reporting.** The runner verifies the replay with the engine, removes private commands, diagnostics and notes, then sends the game and both unlocked ratings together. References keep their Elo. It checks the public replay and standings before scheduling another game. If delivery fails, it saves the report and retries on the next start. Records live under `plays/.autoplay/` or `.local/plays/.autoplay/` in the linked results checkout.
+
+Run one publisher per player at a time. The existing site API accepts ratings calculated by the runner. Autoplay uses the [site's rating model](site/rating-model.mjs) starting from each player's published rating and uncertainty. It keeps the full distribution locally while the published rating, uncertainty and game count still agree. Earlier games and other modes keep their existing publication rules.
+
 ### A model playing by hand
 
 `play` runs a Reasoning Eval. The model reads the rules, map and its own view of the board, then gives orders through the game's tools. It has no code execution, workspace or postgame review. Use `--against` for a trial or `--rated` for games that count toward a local rating.

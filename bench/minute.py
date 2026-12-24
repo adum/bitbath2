@@ -171,7 +171,7 @@ def publications(root, have, name=None, *, agents=True, current=None):
     rows = table["rows"]
     counted = rated.counted(table["season"])
     if current:
-        known = {r["id"] for r in counted if rated.rating_player(r) == name} & have
+        known = {r["rated"].get("autoplay", r["id"]) for r in counted if rated.rating_player(r) == name} & have
         if current["type"] != "reasoning-eval" or len(known) != current["games"]:
             raise BenchmarkError(f"Check the local results for {name} before publishing. They cover "
                                  f"{len(known)} of {current['games']} games on the site.")
@@ -181,7 +181,10 @@ def publications(root, have, name=None, *, agents=True, current=None):
         bot = row["player"]
         player = dict(id=bot, name=display_name(row), type="agent" if agents else "reasoning-eval",
                       **{k: row[k] for k in ("rating", "seconds", "deviation", "interval")})
-        missing = [r for r in counted if rated.rating_player(r) == bot and r["id"] not in have]
+        # Autoplay can have two private journals for one public game. Its outbox
+        # alone publishes those games, with a single rating decision for both seats.
+        missing = [r for r in counted if rated.rating_player(r) == bot and r["id"] not in have
+                   and not r["rated"].get("autoplay")]
         if not missing:
             continue
         binary = play.runner()

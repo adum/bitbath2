@@ -195,9 +195,11 @@ def uncounted(record):
     if is_agent and record["rated"]["player"] != agent.player_id(record["agent"]):
         return "the game belongs to another agent"
     timed = record["rated"]["season"] in (minute.GROUP, minute.HAND_GROUP)
+    peer = (record["rated"].get("autoplay") and
+            record["rated"].get("opponent_type") in ("agent", "reasoning-eval"))
     if timed and (record["rated"].get("league") != minute.LEAGUE or record.get("track") != "islets"
                   or not record.get("turn_clock") or record.get("bank")
-                  or record.get("opponent_turn_seconds") != 60 or record.get("opponent") not in minute.ORDER
+                  or record.get("opponent_turn_seconds") != 60 or (not peer and record.get("opponent") not in minute.ORDER)
                   or not isinstance(record["rated"].get("opponent_rating"), int)):
         return "invalid 1 Minute opponent or clock"
     timing = record.get("runner") or {}
@@ -379,7 +381,7 @@ def standings(root, track, scripted=False, *, agents=False, timed=False):
     group = season + ("-agent" if agents else "-hand")
     threshold = PROVISIONAL if agents else EVAL_THRESHOLD
     for record in counted(group):
-        if (record["track"] == track and record["opponent"] in elo
+        if (record["track"] == track and (record["opponent"] in elo or (timed and record["rated"].get("autoplay")))
                 and (scripted or record["provider"] != "scripted")):
             by_player[rating_player(record)].append(record)
     rows = []
