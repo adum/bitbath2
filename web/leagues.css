@@ -82,11 +82,15 @@
 .recent-heading button, .league-action, .league-paging button { color: var(--action) !important; font-weight: 550; font-size: .84rem; }
 .league-action { display: inline-flex; gap: 6px; }
 .league-action .glyph { width: 12px; height: 12px; fill: currentColor; }
-.league-games .seat { width: 28%; vertical-align: top; }
-.seat .league-name::before { display: inline-block; content: ""; width: 9px; height: 9px; border-radius: 100%; margin-right: 6px; background: #dc5145; }
+.league-games .seat { width: 24%; vertical-align: top; overflow-wrap: anywhere; }
+.league-games td.seat { padding-left: 22px; }
+.seat .league-name::before { display: inline-block; content: ""; width: 9px; height: 9px; border-radius: 100%; margin: 0 6px 0 -15px; background: #dc5145; }
 .seat + .seat .league-name::before { background: #3971cc; }
-.seat small { margin-left: 15px; }
-.league-games td.winner { color: var(--green); overflow-wrap: anywhere; width: 20%; font-weight: 550; }
+.game-elo { color: var(--muted); font-size: .9em; font-weight: 400; white-space: nowrap; }
+.league-games td.winner { color: var(--green); overflow-wrap: anywhere; width: 17%; font-weight: 550; }
+.league-games .started { white-space: nowrap; }
+.league-games td.started { font-size: .8rem; }
+.started time span { display: block; color: var(--muted); }
 .league-paging, .league-footer { gap: 20px; color: var(--muted); margin-top: 16px; font-size: .82rem; }
 .league-paging span { margin-right: auto; }
 .league-footer { justify-content: flex-end; padding-block: 12px; border-top: 1px solid var(--border); }
@@ -146,9 +150,17 @@
   .league-table :is(td,th) { padding-inline: 3px; }
   .league-table .league-elo .lock { margin-right: 2px; }
   .player-identity { gap: 6px; }
-  .league-games .seat { width: 31%; }
-  .league-action, .league-games td { font-size: .78rem; }
-  .league-games .seat small { margin-left: 0; }
+  .league-action, .league-games td, .league-games td.started { font-size: .78rem; }
+  .league-games, .league-games :is(thead,tbody) { display: block; }
+  .league-games tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; border-bottom: 1px solid var(--border); }
+  .league-games :is(td,th) { width: auto; height: auto; border: none; }
+  .league-games .seat, .league-games td.winner { width: auto; align-self: start; }
+  .league-games td.seat { padding-left: 16px; }
+  .league-games th:is(.started,.watch) { display: none; }
+  .league-games td.started { grid-column: 1 / 3; text-align: left; color: var(--muted); white-space: normal; }
+  .league-games td.started::before { content: "Started "; }
+  .started time span { display: inline; white-space: nowrap; }
+  .league-games :is(.started,.watch) { padding-block: 0 4px; }
   .filter-size { display: none; }
 }
 @media (max-width: 420px) {
@@ -160,7 +172,6 @@
   #player-filters button { font-size: .75rem; gap: 5px; padding-inline: 4px; }
   #leagues button { padding-inline: 6px; }
   .league-table :is(th,small) { font-size: .7rem; }
-  .league-games .seat { width: 28%; }
 }
 @media (max-width: 360px) {
   #player-filters .filter-option .glyph { display: none; }

@@ -4,6 +4,7 @@ import minuteNames from "../bench/minute-names.json" with { type: "json" };
 import agyModels from "../bench/agy-models.json" with { type: "json" };
 import { backfillRatings, ratedAccounts } from "./ratings.mjs";
 import { ratingThreshold } from "./rating-model.mjs";
+import { fillStartTimes } from "./arena-replay.mjs";
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
@@ -141,7 +142,7 @@ async function games(env, map, league, params) {
   const preview = params.get("preview") === "1";
   const keys = sources(map, league);
   const arena = `
-    SELECT season, name, p1, p2, seed, round, winner, published_at AS played, NULL AS person,
+    SELECT season, name, p1, p2, seed, round, winner, published_at AS played, started_at AS startedAt, NULL AS person,
       NULL AS personName, NULL AS other, NULL AS opponent, NULL AS hosted, NULL AS seat, NULL AS api
     FROM arena_games WHERE season=?
       ${filtered ? "AND (p1 IN (SELECT value FROM json_each(?)) OR p2 IN (SELECT value FROM json_each(?)))" : ""}`;
@@ -150,7 +151,7 @@ async function games(env, map, league, params) {
     UNION ALL
     SELECT NULL, g.id, NULL, NULL, json_extract(g.header,'$.seed'), g.round,
       CASE g.outcome WHEN 'draw' THEN 0 WHEN 'win' THEN g.human_seat ELSE 3-g.human_seat END,
-      g.updated_at, g.account_id, COALESCE(a.name, g.player_name), g.second_account_id, g.opponent, g.hosted_bot,
+      g.updated_at, g.started_at, g.account_id, COALESCE(a.name, g.player_name), g.second_account_id, g.opponent, g.hosted_bot,
       g.human_seat, g.api_revision IS NOT NULL AND g.second_account_id IS NULL AND g.hosted_bot IS NULL AS api
     FROM games g LEFT JOIN accounts a ON a.id=g.account_id
     WHERE g.map_name=? AND g.league=? AND g.outcome IS NOT NULL AND g.round >= 2
@@ -160,19 +161,34 @@ async function games(env, map, league, params) {
     .bind(...keys.flatMap(key => filtered ? [key, JSON.stringify(selected), JSON.stringify(selected)] : [key]),
       ranked.names[map], league, ...(filtered ? [Number(code), Number(human), JSON.stringify(selected), JSON.stringify(labels)] : []),
       limit, offset).all();
+  await fillStartTimes(db, results);
+  // Show current standings for both seats. Only look up the accounts on
+  // this page, including the second player in a human challenge.
+  const accounts = new Set(results.flatMap(g => [g.person, g.other]).filter(Boolean));
+  const ratings = new Map();
+  if (accounts.size) {
+    const { results: rows } = await db.prepare(`SELECT ids.value AS account,
+        (SELECT elo_after FROM rating_changes WHERE account_id=ids.value AND map_name=? AND league=?
+         ORDER BY id DESC LIMIT 1) AS rating
+      FROM json_each(?) AS ids`).bind(ranked.names[map], league, JSON.stringify([...accounts])).all();
+    for (const r of rows) ratings.set(r.account, r.rating);
+  }
+  function account(id, name, type) {
+    return { account: true, id, name: name || "Guest", type, rating: ratings.get(id) ?? null };
+  }
   function bot(id, label) {
     const p = byId.get(id);
-    return { id: p?.id, name: p?.name ?? label ?? id, type: p?.type ?? "code" };
+    return { id: p?.id, name: p?.name ?? label ?? id, type: p?.type ?? "code", rating: p?.rating ?? null };
   }
   const list = results.map(g => {
     const seats = g.season ? [bot(g.p1), bot(g.p2)] : [
-      { account: true, id: g.person, name: g.personName || "Guest", type: g.api ? "code" : "human" },
-      g.other ? { account: true, id: g.other, name: g.opponent, type: "human" }
+      account(g.person, g.personName, g.api ? "code" : "human"),
+      g.other ? account(g.other, g.opponent, "human")
         : bot(g.hosted ?? aliases.get(g.opponent), g.opponent),
     ];
     if (g.seat === 2) seats.reverse();
     const replay = g.season ? "/api/arena/replays/" + g.season + "/" + g.name : "/api/games/" + g.name + "/replay";
-    return { seats, round: g.round, seed: g.seed, winner: g.winner, replay, played: g.played };
+    return { seats, round: g.round, seed: g.seed, winner: g.winner, replay, startedAt: g.startedAt, played: g.played };
   });
   return json(preview ? { games: list } : { games: list, total: results[0]?.total ?? 0 });
 }

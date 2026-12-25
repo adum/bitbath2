@@ -7,6 +7,7 @@ import ranked from "../web/ranked-maps.js";
 import leagues from "../web/leagues.js";
 import builds from "../bench/minute-builds.json" with { type: "json" };
 import { leaguePage, playerWrites, publication, sources } from "./leagues.mjs";
+import { fillStartTimes, replayStart, replayStream } from "./arena-replay.mjs";
 import { againstBot, estimate, prior } from "./rating-model.mjs";
 
 const json = (body, status = 200, cache = "no-store") => Response.json(body, { status, headers: { "Cache-Control": cache } });
@@ -20,34 +21,6 @@ const GAME = /^[a-z0-9][a-z0-9_.-]{0,159}$/i;
 // The most games the runner sends at once, and the most a replay may take.
 const BATCH = 50;
 const MAX_REPLAY = 1500 * 1024;
-
-function replayStream(encoded) {
-  const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
-  return new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
-}
-
-// Read the runner's Unix seconds once, at publication. An upload may be
-// delayed or retried, and the game ID is assigned before the match starts.
-async function replayStart(encoded, minuteGame) {
-  try {
-    let header = "";
-    for await (const chunk of replayStream(encoded).pipeThrough(new TextDecoderStream())) {
-      header += chunk;
-      const end = header.indexOf("\n");
-      if (end >= 0) {
-        const { started, players, seed } = JSON.parse(header.slice(0, end));
-        if (minuteGame && (seed !== minuteGame.seed || players?.length !== 2 ||
-            !players.every(p => p.turn_ms === 60000))) return null;
-        const ms = started * 1000;
-        return Number.isSafeInteger(started) && started > 0 && Number.isFinite(new Date(ms).getTime()) ? ms : null;
-      }
-      if (header.length > 65536) break;
-    }
-  } catch {
-    // Replays without a readable header still have a result to display.
-  }
-  return null;
-}
 
 /** The runner: the names of the games the site has of a season, so it sends only the rest. */
 export async function publishedGames(env, url) {
@@ -148,8 +121,7 @@ async function botGames(env, bot, url) {
   const name = (url.searchParams.get("name") || "").slice(0, 128);
   const db = env.DB;
   const [games, people, changes] = await db.batch([
-    db.prepare(`SELECT season, name, p1, p2, seed, winner, round, reason, started_at AS startedAt,
-        CASE WHEN started_at IS NULL AND season = 'islets-minute' THEN replay END AS missingStart
+    db.prepare(`SELECT season, name, p1, p2, seed, winner, round, reason, started_at AS startedAt
       FROM arena_games
       WHERE season IN (SELECT value FROM json_each(?)) AND (p1 = ? OR p2 = ?) ORDER BY seed, name`).bind(JSON.stringify(keys), bot, bot),
     // A game against a bot has no second account. Its outcome is the person's.
@@ -165,12 +137,7 @@ async function botGames(env, bot, url) {
       rating_low AS low, rating_high AS high FROM bot_rating_changes
       WHERE league=? AND bot=? ORDER BY id`).bind(league, bot)] : []),
   ]);
-  // A 1 Minute game can also be published directly in a SQL migration.
-  // Read the header only for missing starts. Never send replays in the list.
-  for (const g of games.results) {
-    if (g.missingStart) g.startedAt = await replayStart(g.missingStart);
-    delete g.missingStart;
-  }
+  await fillStartTimes(db, games.results);
   // The original seat in each game name retains the effort used for that replay.
   if (season === publication("minute") && (bot === leagues.luna || bot.endsWith("-agy-hand"))) {
     for (const g of games.results) {

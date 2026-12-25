@@ -850,6 +850,7 @@ test("personal API keys, private games, revisions and full server matches", asyn
   assert.equal(slowGame.winner, 2);
   assert.equal(slowGame.seats[0].id, "naval");
   assert.equal(slowGame.seats[1].id, account.id);
+  assert.deepEqual(slowGame.seats.map(p => p.rating), [1000, me.minute.elo]);
   assert.deepEqual(await minuteGames("human"), [slowGame]);
   assert.deepEqual(await minuteGames("coding-eval"), []);
   const minuteBoard = (await (await api("arena/standings?league=minute")).json()).players;

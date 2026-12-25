@@ -55,6 +55,7 @@ async function publicTurns(request, game, names = game.seats.map(p => p.name)) {
   const head = rows[0], end = rows.at(-1);
   assert.deepEqual(head.players, names.map(name => ({ name, command: "", turn_ms: 60000 })));
   assert.deepEqual([head.seed, head.started * 1000, end.winner, end.round], [game.seed, game.played, game.winner, game.round]);
+  assert.equal(game.startedAt, head.started * 1000);
   assert.ok(!rows[1].notes.some(Boolean) && !end.stderr.some(Boolean));
   const turns = rows.slice(2, -1);
   for (const turn of turns)
@@ -202,6 +203,9 @@ test("Astra's 1 Minute rating history follows both seats against every opponent"
   env.DB.prepare("UPDATE arena_games SET started_at=NULL, published_at=1 WHERE name=?")
     .bind(profile.games[0].name).run();
   assert.deepEqual((await get("bots/agent-astra?league=minute")).games, profile.games);
+  const legacy = (await get("games?league=minute&filter=agent&limit=50")).games.find(g => g.played === 1);
+  assert.equal(legacy.startedAt, profile.games[0].startedAt);
+  assert.ok(!("missingStart" in legacy));
   assert.deepEqual(profile.ratingHistory, history);
   assert.equal((await get("bots/agent-astra?league=fast")).games.length, 0);
 });
@@ -497,6 +501,8 @@ test("league publications have independent ratings, records, replays, and paged 
   assert.equal(page.total, 2);
   assert.equal(page.games.length, 1);
   assert.equal(page.games[0].seats[0].name, "AGENT");
+  assert.deepEqual(page.games[0].seats.map(p => p.rating), [1810, 1330]);
+  assert.equal(page.games[0].startedAt, null);
   assert.deepEqual(await get(feed + "agent&preview=1&limit=1"), { games: (await get(feed + "agent")).games.slice(0, 1) });
   assert.equal(await (await request(page.games[0].replay.slice(5))).text(), "replay b");
   assert.equal((await get(feed + "benchmarks")).total, 2);
@@ -600,6 +606,11 @@ test("arena games: the runner publishes them, and the bot pages read them and th
     [["g1", "Ana", id, "win", 30, "human"]]);
   const feed = await (await call("arena/games?league=fast")).json();
   assert.equal(feed.total, 5);
+  const tournament = feed.games.find(g => g.replay.endsWith("/" + games[0].name));
+  assert.equal(tournament.startedAt, started * 1000);
+  const personal = feed.games.find(g => g.replay === "/api/games/g1/replay");
+  assert.equal(personal.startedAt, 1);
+  assert.deepEqual(personal.seats.map(p => p.rating), [null, ranked.opponentElo("islets", "naval")]);
   assert.deepEqual(await (await call("arena/games?league=fast&preview=1&limit=1")).json(), { games: feed.games.slice(0, 1) });
   assert.equal((await (await call("arena/bots/naval?season=islets-minute&name=Naval")).json()).people.length, 0);
   // A hosted bot also uses the API, but its opponent is the person on the Play page.

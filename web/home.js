@@ -18,6 +18,8 @@
   const panel = $("league-panel"), filters = $("player-filters");
   const number = new Intl.NumberFormat("en-US");
   const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 });
+  const startDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
+  const startTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
   const local = location.protocol === "file:";
   const groupNames = { competitors: "Competitors", benchmarks: "Benchmarks" };
   const icon = BitbathBots.icon;
@@ -189,22 +191,42 @@
       (state.league === "minute" ? "Reference ratings start from Fast calibration. Only 1 Minute games count here." :
         "Accounts appear after their first rated game."), "league-note"));
   }
+  function gamePlayer(p, linked) {
+    const player = linked ? playerLink(p) : el("span", p.name);
+    const score = p.rating == null ? "Unrated" : number.format(Math.round(p.rating));
+    const rating = el("span", "(" + score + ")", "game-elo");
+    rating.title = p.rating == null ? "No league rating yet" : "Current " + (micro ? "Micro" : L.names[state.league]) + " Elo";
+    player.append(" ", rating);
+    return player;
+  }
+  function gameStart(ms) {
+    if (ms == null) return "—";
+    const start = new Date(ms);
+    if (!Number.isFinite(start.getTime())) return "—";
+    const time = el("time", startDate.format(start));
+    time.dateTime = start.toISOString();
+    time.title = start.toLocaleString(undefined, { timeZoneName: "short" });
+    time.append(" ", el("span", startTime.format(start)));
+    return time;
+  }
   function gameTable(games) {
-    const body = table([["Player 1", "seat"], ["Player 2", "seat"], ["Seed", "seed"], ["Rounds", "rounds"], ["Winner", "winner"], [""]]);
+    const body = table([["Player 1", "seat"], ["Player 2", "seat"], ["Seed", "seed"], ["Rounds", "rounds"],
+      ["Winner", "winner"], ["Started", "started"], ["", "watch"]]);
     body.parentElement.classList.add("league-games");
     for (const game of games) {
       const row = body.insertRow();
       for (const p of game.seats) {
-        const seat = cell(row, playerLink(p), "seat");
+        const seat = cell(row, gamePlayer(p, true), "seat");
         seat.append(smallType(p.type));
       }
       cell(row, String(game.seed ?? "—"), "seed");
       cell(row, String(game.round), "rounds");
-      cell(row, game.winner ? game.seats[game.winner - 1].name : "Draw", "winner");
+      cell(row, game.winner ? gamePlayer(game.seats[game.winner - 1], false) : "Draw", "winner");
+      cell(row, gameStart(game.startedAt), "started");
       const watch = link("Replay", "play.html?" + new URLSearchParams({ map, league: state.league, replay: game.replay }), "league-action");
       watch.setAttribute("aria-label", "Replay " + game.seats.map(p => p.name).join(" vs ") + ", seed " + game.seed);
       watch.prepend(icon("play"));
-      cell(row, watch);
+      cell(row, watch, "watch");
     }
   }
   function games() {
