@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import manual, play
+from . import manual, matchmaker, play
 from .sandbox import BenchmarkError
 
 PORT = 8791
@@ -55,12 +55,28 @@ def replay_data(raw, seats, written_at):
     return data
 
 
+def public_seats(info):
+    """Keep only the matchup details needed by spectators."""
+    seats = []
+    # Runs started before we recorded types have IDs in the fixture name.
+    keys = info["game"].partition("-auto-")[2].partition("-")[2].split("-vs-")
+    for i, p in enumerate(info["seats"]):
+        seat = dict(name=p["name"], elo=p["elo"])
+        kind = p.get("type")
+        if not kind and len(keys) == len(info["seats"]):
+            kind = matchmaker.legacy_kind(keys[i])
+        if kind:
+            seat["type"] = kind
+        seats.append(seat)
+    return seats
+
+
 def snapshot(root, since=None):
     state = play.read_json(root / "status.json") or {}
     info = state.get("watch")
     if info:
         game = info["game"]
-        seats = [dict(name=p["name"], elo=p["elo"]) for p in info["seats"]]
+        seats = public_seats(info)
     else:
         # A standalone viewer can also attach to a run started before watch support.
         game = max((p.name for p in root.glob("*-auto-*") if GAME.fullmatch(p.name)), default="")
@@ -90,6 +106,12 @@ def snapshot(root, since=None):
 
 
 class Handler(manual.ViewerHandler):
+    def end_headers(self):
+        # Revalidate the viewer and watch scripts together on page reload.
+        if not self.path.startswith("/api/"):
+            self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
     def do_GET(self):
         if not self.local():
             return self.respond(403)

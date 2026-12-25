@@ -26,6 +26,14 @@ def player(key, elo=1800, sd=100, kind="code"):
 
 
 class Selection(unittest.TestCase):
+    def test_descriptions_label_types_without_renaming_the_bots(self):
+        a = Player("agent-blue", "Blue", "agent", 1800, 100)
+        b = Player("red-high-cc-hand", "Red", "reasoning-eval", 1775, 110)
+        match = Match((a, b), 8411, 0, 1)
+        self.assertIn("P1 Blue (Agent) 1800 vs P2 Red (Reasoning Eval) 1775 on 8411", match.describe())
+        self.assertEqual(match.name, "auto-8411-agent-blue-vs-red-high-cc-hand")
+        self.assertEqual([p.name for p in match.seats], ["Blue", "Red"])
+
     def test_avoids_mismatches_repeats_and_locked_pairs(self):
         a, b, c, d = (player(x) for x in "abcd")
         d.elo = 400
@@ -75,6 +83,29 @@ class Watching(unittest.TestCase):
 
     def write(self, *rows):
         self.replay.write_bytes(b"".join(json.dumps(r).encode() + b"\n" for r in rows))
+
+    def test_watch_types_are_public_but_do_not_change_replay_names(self):
+        for seat, kind in zip(self.seats, ["agent", "reasoning-eval"]):
+            seat.update(type=kind, profile="private")
+        write_json(self.root / "status.json", self.status)
+        self.write(self.header)
+        data = watch.snapshot(self.root)
+        self.assertEqual([s["type"] for s in data["seats"]], ["agent", "reasoning-eval"])
+        self.assertEqual([p["name"] for p in json.loads(data["replay"])["players"]], ["Blue", "Red"])
+        self.assertNotIn("private", json.dumps(data))
+
+    def test_running_legacy_match_labels_both_seats_in_status_and_viewer(self):
+        game = "2026-12-24T123456-auto-8411-agent-blue-vs-red-high-cc-hand"
+        self.status["watch"]["game"] = game
+        self.assertEqual([s["type"] for s in watch.public_seats(self.status["watch"])], ["agent", "reasoning-eval"])
+        match = "P1 Blue (1710) vs P2 Red (1750) on 8411 | gap"
+        state = dict(self.status, run="x", updated="now", match=match, message="Playing " + match, last=None,
+                     elapsed=10, recovered=0, draws=0, void=0, rounds=0, players={})
+        write_json(self.root / "status.json", state)
+        with mock.patch.object(rated, "hold", side_effect=BenchmarkError("running")), redirect_stdout(io.StringIO()) as out:
+            autoplay.control(self.root, False)
+        self.assertIn("Playing P1 Blue (Agent) 1710 vs P2 Red (Reasoning Eval) 1750", out.getvalue())
+        self.assertEqual(play.read_json(self.root / "status.json"), state)
 
     def test_thinking_time_follows_init_and_each_completed_turn(self):
         write_json(self.root / "status.json", self.status)
@@ -159,6 +190,8 @@ class Watching(unittest.TestCase):
                 with closing(HTTPConnection(url.split("/")[2], timeout=3)) as client:
                     client.request(method, path, headers=headers)
                     response = client.getresponse()
+                    if path == "/play.html":
+                        self.assertEqual(response.getheader("Cache-Control"), "no-cache")
                     return response.status, response.read()
 
             self.assertEqual(call("/")[0], 302)
@@ -259,6 +292,7 @@ class Runner(unittest.TestCase):
         game_file(self.folder, self.game)
         game, receipt = autoplay.publish(site, self.folder, self.cache)
         self.assertEqual(list(receipt["after"]), [self.a.id])
+        self.assertEqual(receipt["types"], {self.a.id: "code", self.b.id: "reference"})
         write_json(self.folder / "pending.json", dict(game, replay=base64.b64encode(gzip.compress(b"other")).decode()))
         with self.assertRaisesRegex(BenchmarkError, "Conflicting"):
             autoplay.publish(site, self.folder, self.cache)
@@ -287,6 +321,7 @@ class Runner(unittest.TestCase):
                 mock.patch.object(automatch, "run", side_effect=run):
             autoplay.command(args)
             self.assertFalse(played or self.site.sent or list(self.run.iterdir()))
+            self.assertIn("Undertow (Code) 1800", self.output.getvalue())
             args.dry_run = False
             autoplay.command(args)
         first, second = played
@@ -298,6 +333,10 @@ class Runner(unittest.TestCase):
         self.assertFalse(state["running"])
         self.assertEqual((state["games"], state["draws"], state["rounds"]), (2, 1, 8))
         self.assertEqual(state["players"][first.ids[0]]["wins"], 1)
+        self.assertEqual([s["type"] for s in state["watch"]["seats"]], ["code", "code"])
+        self.assertIn("Undertow (Code)", autoplay.summary(state))
+        self.assertIn("Riptide (Code)", state["result"])
+        self.assertEqual(self.site.rows["undertow"]["name"], "Undertow")
         self.assertEqual(len(self.site.sent), 2)
         self.assertIn("->", self.output.getvalue())
         autoplay.control(self.run, False)

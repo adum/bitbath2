@@ -4,6 +4,7 @@
   const V = window.bitbathViewer, v = V.state, $ = V.$;
   const arena = $("arena");
   arena.classList.add("watching");
+  const watch = v.watch = { player: 0, round: 1, paused: false, types: [] };
   const title = $("matchup");
   const status = document.createElement("span");
   status.id = "watch-status";
@@ -64,6 +65,20 @@
     else if (!("turn" in data)) data.turn = { player: last.type === "turn" ? 3 - last.player : 1, startedAt: written };
   }
 
+  function botTypes(data) {
+    // Already-running viewers only have the fixture IDs, not the seat types.
+    const ids = data.game.replace(/^.*?-auto-\d+-/, "").split("-vs-");
+    return [0, 1].map(i => {
+      let type = data.seats[i]?.type;
+      if (!type && ids.length === 2) {
+        const id = ids[i];
+        type = id.startsWith("agent-") ? "agent" : id.endsWith("-hand") ? "reasoning-eval"
+          : RankedMaps.board("islets", "minute").rows.some(row => row.bot === id) ? "reference" : "code";
+      }
+      return BitbathLeagues.types[type]?.[0] || "";
+    });
+  }
+
   function display() {
     const data = pending || {};
     const latest = v.replay?.turns.at(-1);
@@ -96,16 +111,21 @@
     if (follow.textContent !== action) follow.textContent = action;
     if (!players) return;
     const round = latest ? latest.round + Number(latest.player === 2) : 1;
+    const player = turn?.player || 0;
+    if (watch.player !== player || watch.round !== round || watch.paused !== paused) {
+      Object.assign(watch, { player, round, paused });
+      V.updateSide();
+    }
     const detail = paused ? "Replay" : live ? "Round " + round
       : data.games + " rated this run";
     title.textContent = detail + " · Seed " + v.replay.header.seed;
-    $("summary-title").textContent = live ? "Last turn" : "This turn";
   }
 
   async function apply() {
     if (!pending?.replay || paused || version === pending.version) return;
     const data = pending;
     const refresh = data.game === game;
+    if (!refresh) watch.types = botTypes(data);
     if (!await V.open(data.replay, true, refresh)) return;
     game = data.game;
     version = data.version;
@@ -119,6 +139,7 @@
       player.style.color = "var(--p" + (i + 1) + ")";
       if (i) pair.append(" vs ");
       pair.append(player);
+      if (watch.types[i]) pair.append(" (" + watch.types[i] + ")");
       if (data.seats[i]) pair.append(" " + data.seats[i].elo);
     });
     if ($("watch-pair")) $("watch-pair").replaceWith(pair);

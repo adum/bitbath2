@@ -24,6 +24,7 @@
     /** @type {BitbathEngine | null} */ engine: null,
     /** @type {any} */ replay: null,
     /** The game being played in the page and its controls (play.js), or null for a replay. @type {any} */ play: null,
+    /** Live autoplay metadata, independent of the replay position. @type {{player:number, round:number, paused:boolean, types:string[]} | null} */ watch: null,
     /** Where each unit was last drawn, as [x, y, radius] by unit id. @type {Map<number, number[]>} */ unitPos: new Map(),
     /** @type {any} */ info: null,
     steps: 0,
@@ -1620,8 +1621,17 @@
     // fog of war lets them: the units in sight, and none of the orders.
     const fog = fogged();
     const secretTurn = !!(fog && turn && turn.player !== fog);
+    // In autoplay, the replay ends at the last completed move. The bot
+    // thinking now owns the highlight, while the summary belongs to that move.
+    const active = v.watch ? v.watch.player : turn ? st.player : 0;
     let title = v.play?.position ? "Round " + st.round + " · " + playerName(st.player) : "Start";
-    if (turn) title = "Round " + st.round + " · " + playerName(st.player) + " (P" + st.player + ")";
+    if (v.watch) {
+      const browsing = v.watch.paused || v.pos < v.steps;
+      title = browsing ? "Replay · " + (turn ? "Round " + turn.round : "Start") : "Round " + v.watch.round;
+      if (!browsing && active) title += " · " + playerName(active) + " (P" + active + ")";
+      $("turn-review").hidden = !turn;
+      if (turn) $("summary-title").textContent = (browsing ? "This turn" : "Last turn") + " · " + who(turn.player);
+    } else if (turn) title = "Round " + st.round + " · " + playerName(st.player) + " (P" + st.player + ")";
     if (v.pos === v.steps && v.replay.result) {
       const res = v.replay.result;
       title = res.winner ? playerName(res.winner) + " wins by " + res.reason : "Draw (" + res.reason + ")";
@@ -1658,7 +1668,12 @@
       const sw = el("span", "", "swatch");
       sw.style.background = playerColor(p);
       name.prepend(sw);
-      if (st.player === p && turn) name.style.fontWeight = "600";
+      const type = v.watch?.types[p - 1];
+      if (type) {
+        name.append(el("small", "(" + type + ")"));
+        name.title = playerName(p) + " (" + type + ")";
+      }
+      if (active === p) name.style.fontWeight = "600";
       row.append(
         name,
         el("td", String(cities[p - 1]), "num"),
@@ -1679,7 +1694,7 @@
       const mixRow = document.createElement("tr");
       mixRow.append(mix);
       // The player whose turn it is has both rows shaded, as one block.
-      if (st.player === p && turn) row.className = mixRow.className = "turn";
+      if (active === p) row.className = mixRow.className = "turn";
       table.append(row, mixRow);
     }
     const lead = fog ? cityStanding(cities) : standing(army, cities);

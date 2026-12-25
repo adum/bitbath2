@@ -16,7 +16,7 @@ class Unavailable(BenchmarkError):
     """A seat couldn't be prepared. No game has started."""
 
     def __init__(self, player, why):
-        super().__init__(f"{player.name} unavailable: {why}")
+        super().__init__(f"{player.label} unavailable: {why}")
         self.player = player
 
 
@@ -82,7 +82,7 @@ def prepare(stack, match, limit, builds, report):
                 used = rated.plan_at(room)
                 if reason := rated.reached(used, limit):
                     raise BenchmarkError(reason)
-                report(f"{p.name} | {used[1]} at {used[0]:g}% of plan, cap {limit:g}%")
+                report(f"{p.label} | {used[1]} at {used[0]:g}% of plan, cap {limit:g}%")
                 models[i] = args, setup, room
             elif p.kind == "code":
                 bot = stack.enter_context(closing(builds[p.id].open()))
@@ -94,12 +94,13 @@ def prepare(stack, match, limit, builds, report):
     return commands, hashes, models
 
 
-def review(seats, report):
-    for args, setup, game in seats.values():
+def review(match, seats, report):
+    for i, (args, setup, game) in seats.items():
         if setup.agent:
-            report(f"Reviewing {setup.agent}")
+            label = match.seats[i].label
+            report(f"Reviewing {label}")
             result = reflection.reflect(args, setup, game.record, last=play.last_told(game.record.get("through")))
-            report(f"{setup.agent} review {result.get('status', 'skipped')}")
+            report(f"{label} review {result.get('status', 'skipped')}")
 
 
 def run(match, directory, builds, limit, stopping, report, publish):
@@ -165,4 +166,4 @@ def run(match, directory, builds, limit, stopping, report, publish):
         try:
             return publish(directory)
         finally:
-            review(seats, report)
+            review(match, seats, report)

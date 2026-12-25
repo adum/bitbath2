@@ -12,6 +12,22 @@ from . import agent, claude, minute, play, rated, signin
 from .sandbox import BenchmarkError
 
 
+def label(name, kind):
+    return f"{name} ({kind.replace('-', ' ').title()})" if kind else name
+
+
+def legacy_kind(key):
+    """Older local autoplay records kept player IDs but no leaderboard types."""
+    if key.startswith("agent-"):
+        return "agent"
+    if key.endswith("-hand"):
+        return "reasoning-eval"
+    if key in minute.BUILDS:
+        return "code"
+    if key in minute.ORDER:
+        return "reference"
+
+
 @dataclass
 class Player:
     id: str
@@ -20,6 +36,10 @@ class Player:
     elo: int
     deviation: int
     profile: dict | None = None
+
+    @property
+    def label(self):
+        return label(self.name, self.kind)
 
 
 @dataclass
@@ -40,7 +60,7 @@ class Match:
 
     def describe(self):
         a, b = self.seats
-        return (f"P1 {a.name} ({a.elo}) vs P2 {b.name} ({b.elo}) on {self.seed} | "
+        return (f"P1 {a.label} {a.elo} vs P2 {b.label} {b.elo} on {self.seed} | "
                 f"gap {abs(a.elo-b.elo)} Elo, uncertainty {a.deviation}/{b.deviation}, "
                 f"{self.meetings} prior meeting{'s' if self.meetings != 1 else ''}")
 

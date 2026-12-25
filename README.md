@@ -386,7 +386,9 @@ Run this from the repository to keep playing **Islets · 1 Minute** on the live 
 python benchmark.py autoplay
 ```
 
-**Watch in a browser.** Open the viewer link printed at startup, normally [http://127.0.0.1:8791/](http://127.0.0.1:8791/). The tab checks for completed turns every two seconds, keeps your zoom and follows the next game automatically. The header shows which bot is thinking and how long it has spent on this turn. The **Elapsed** clock tracks the whole game and stops at the result. Rewind or choose **Pause live** to inspect the board while both clocks follow the live game. Choose **Go live** to catch up. Closing the viewer has no effect on the game.
+**Watch in a browser.** Open the viewer link printed at startup, normally [http://127.0.0.1:8791/](http://127.0.0.1:8791/). The tab checks for completed turns every two seconds, keeps your zoom and follows the next game automatically. The viewer and terminal show each bot’s type in parentheses. The highlighted player is the bot currently thinking. **Last turn** names the bot whose moves the summary describes.
+
+The header shows how long the current bot has spent on its turn. The **Elapsed** clock tracks the whole game and stops at the result. Rewind or choose **Pause live** to inspect the board while both clocks and the highlight follow the live game. Choose **Go live** to catch up. Closing the viewer has no effect on the game.
 
 The viewer runs only on this computer. It shows the board and orders without exposing commands, agent notes or logs. Build it once with `python scripts/build_web.py`. If the port is busy, use the address shown by `--status`. To watch a run started without a viewer, run `python benchmark.py autoplay --watch` in a second terminal. Ctrl+C in that terminal stops just the viewer.
 

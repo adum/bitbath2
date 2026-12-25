@@ -81,6 +81,7 @@ def publish(site, directory, cache_path):
     cache.update(result["cache"])
     write_json(cache_path, cache)
     receipt = dict(id=name, site=site.url, at=now(), before=result["before"], names=result["names"],
+                   types={key: board[key]["type"] for key in ids if key in board},
                    after={p["id"]: p["rating"] for p in result["players"]},
                    url=site.url + "/play.html?" + urlencode(dict(map="islets", league=minute.LEAGUE, replay=replay)))
     write_json(directory / "receipt.json", receipt)
@@ -97,10 +98,13 @@ def summary(state):
     lines = [f"{count} rated ({state['recovered']} recovered) | {state['void']} void | "
              f"{draws} draw{'s' if draws != 1 else ''} | {state['rounds']} rounds | {elapsed} elapsed{pace}"]
     if state["players"]:
-        lines.append("Player                       W   D   L    Elo   Change")
-        for p in sorted(state["players"].values(), key=lambda p: -p["elo"]):
+        players = [(matchmaker.label(p["name"], p.get("type") or matchmaker.legacy_kind(key)), p)
+                   for key, p in state["players"].items()]
+        width = max(26, max(len(name) for name, _ in players))
+        lines.append(f"{'Player':<{width}}   W   D   L    Elo   Change")
+        for name, p in sorted(players, key=lambda row: -row[1]["elo"]):
             change = "locked" if p["locked"] else f"{p['elo']-p['start']:+}"
-            lines.append(f"{p['name']:<26} {p['wins']:3} {p['draws']:3} {p['losses']:3} "
+            lines.append(f"{name:<{width}} {p['wins']:3} {p['draws']:3} {p['losses']:3} "
                          f"{p['elo']:6} {change:>7}")
     return "\n".join(lines)
 
@@ -145,12 +149,13 @@ class Session:
         for i, key in enumerate((game["p1"], game["p2"]), 1):
             before = receipt["before"][key]
             entry = self.state["players"].setdefault(key, dict(name=receipt["names"][key], start=before,
+                                                               type=receipt["types"].get(key),
                                                                wins=0, draws=0, losses=0,
                                                                locked=key not in receipt["after"]))
             entry["elo"] = receipt["after"].get(key, before)
             entry["draws" if not winner else "wins" if winner == i else "losses"] += 1
             change = "locked" if entry["locked"] else f"-> {entry['elo']} ({entry['elo'] - before:+})"
-            changes.append(f"{entry['name']} {before} {change}")
+            changes.append(f"{matchmaker.label(entry['name'], entry['type'])} {before} {change}")
         outcome = f"{receipt['names'][game[f'p{winner}']]} won by {game['reason']}" if winner else "Draw"
         self.state["result"] = f"Rated | {outcome} in round {game['round']} | " + " | ".join(changes)
         self.report(self.state["result"])
@@ -181,7 +186,8 @@ class Session:
             match = matches[0]
             self.state["match"] = match.describe()
             folder = self.root / (now().replace(":", "").split("+")[0] + "-" + match.name)
-            self.state["watch"] = dict(game=folder.name, seats=[dict(name=p.name, elo=p.elo) for p in match.seats])
+            self.state["watch"] = dict(game=folder.name, seats=[dict(name=p.name, type=p.kind, elo=p.elo)
+                                                               for p in match.seats])
             self.report(f"Preparing game {new + 1} | " + match.describe())
             try:
                 receipt = automatch.run(match, folder, builds, args.max_plan, self.stop.exists,
@@ -211,7 +217,7 @@ def available(site, code_only):
                 uploads.say(str(e))
     models = {} if code_only else matchmaker.profiles(local_records())
     pool = list(matchmaker.players(matchmaker.standings(site), models, builds))
-    print("Eligible players: " + ", ".join(p.name for p in pool), flush=True)
+    print("Eligible players: " + ", ".join(p.label for p in pool), flush=True)
     return {p.id: p.profile for p in pool}, builds
 
 
@@ -241,6 +247,14 @@ def control(root, stop):
         running = state["running"]
     if running and stop:
         flag.touch()
+    # A running older supervisor still prints "Name (Elo)" in its saved status.
+    if state["match"] and state.get("watch"):
+        for i, p in enumerate(watch.public_seats(state["watch"]), 1):
+            if p.get("type"):
+                old = f"P{i} {p['name']} ({p['elo']})"
+                new = f"P{i} {matchmaker.label(p['name'], p['type'])} {p['elo']}"
+                state["match"] = state["match"].replace(old, new)
+                state["message"] = state["message"].replace(old, new)
     status = "Stopped" if not running else "Stopping after this game" if flag.exists() else "Running"
     print(f"{status} | {state['updated']} | {state['message']}")
     if running and state.get("viewer"):
