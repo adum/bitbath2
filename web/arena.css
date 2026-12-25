@@ -430,13 +430,19 @@ body { margin: 0; }
   #orders-box summary { margin-bottom: 4px; }
   .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
   .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12.5px; }
-  #orders { height: 240px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; }
-  #orders div { padding: 1px 8px; cursor: pointer; white-space: nowrap; }
-  #orders div:hover { background: var(--bg); }
-  #orders div.current { background: var(--highlight); }
-  #orders div.err { color: var(--p1); }
-  #orders div.auto { color: var(--muted); font-style: italic; }
-  #reply { margin-top: 6px; height: 4.2em; overflow-y: auto; }
+  #orders { max-height: 300px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; }
+  #orders:empty { display: none; }
+  #orders button {
+    display: block; width: 100%; padding: 7px 9px; text-align: left; font-size: 13px; font-weight: 500;
+    background: none; border: 0; border-radius: 0; overflow-wrap: anywhere;
+  }
+  #orders button + button { border-top: 1px solid var(--border); }
+  #orders button:hover { background: var(--bg); }
+  #orders button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  #orders button.current, #orders div.current { background: var(--highlight); }
+  #orders .err small, #orders div.err { color: var(--p1); }
+  #orders .auto { font-style: italic; }
+  #reply-box { margin-top: 6px; font-size: 12px; }
   pre { white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 200px; overflow-y: auto; }
   details summary { cursor: pointer; color: var(--muted); }
   button, select, input[type=file]::file-selector-button {
@@ -693,9 +699,9 @@ body { margin: 0; }
     display: block; width: 100%; padding: 9px 0; text-align: left; font-size: 13px; font-weight: 500;
     border: 0; border-top: 1px solid var(--border); border-radius: 0;
   }
-  #turn-orders small { display: block; margin-top: 2px; font-size: 12px; font-weight: 400; color: var(--muted); }
-  #turn-dialog #orders, #turn-dialog #reply { height: auto; max-height: 230px; }
-  #turn-dialog #orders div { cursor: auto; }
+  #turn-orders small, #orders small { display: block; margin-top: 2px; font-size: 12px; font-weight: 400; color: var(--muted); }
+  #turn-dialog #orders { max-height: 230px; font: 12.5px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; }
+  #turn-dialog #orders div { padding: 1px 8px; overflow-wrap: anywhere; }
   #play-tally { display: flex; gap: 4px 12px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
   #play-tally .bad b { color: var(--p1); }
   #play-tally .good b { color: #2f9e44; }

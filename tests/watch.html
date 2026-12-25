@@ -56,6 +56,11 @@ async function test() {
   check(warning()?.textContent === "Timed out" && warning().title.includes("thinking time"),
     "Missing bot-clock timeout on a turn with orders");
   check($("orders-count").textContent === "Blue’s 1 order (round 1)", "Wrong single-order label");
+  const firstOrder = $("orders").firstElementChild;
+  check(firstOrder.textContent.startsWith("Move infantry 1: east.") && firstOrder.querySelector("small")?.textContent.startsWith("Reached"),
+    "Show the move and its outcome without hovering");
+  check(firstOrder.title.startsWith("M 1 0") && firstOrder.title.includes("→ OK") && !$("reply-box").open,
+    "Keep the order code and engine reply available on demand");
   records.push({type:"turn", player:2, round:1, orders:["M 4 3", "M 5 3"], used_ms:59500});
   await expectTurn(2, "Blue", "Red");
   check(!warning() && !playerWarning(2), "A long turn alone isn't a timeout");
@@ -80,13 +85,37 @@ async function test() {
   running = false;
   await waitFor(() => $("watch-status").textContent === "Stopped", "Expected a stopped match");
   check($("watch-thinking").hidden && !$("players").querySelector("tr.turn"), "Stopped with a bot still thinking");
+
+  // A move onto a neutral city, a rejected second build and a scout revealing enemies.
+  const setup = engine.setup("map_width = 12\nmap_height = 8\nneutral_cities = 2\nround_limit = 80\nseed = 8");
+  const replay = [{...records[0], setup, seed:8, map:"seed:8"},
+    {type:"turn", player:1, round:1, orders:["M 1 444", "B 0 I", "B 0 I", "M 3 34"]},
+    {type:"turn", player:2, round:1, orders:[]}];
+  await page.bitbathViewer.open(replay.map(r => JSON.stringify(r)).join("\n"));
+  $("next-turn").click();
+  $("orders-box").open = true;
+  const orders = $("orders"), [move, build, rejected, scout, capture] = orders.children;
+  check(move.textContent.includes("southwest ×3") && build.textContent.includes("Build infantry"), "Missing move or build text");
+  check(rejected.classList.contains("err") && rejected.textContent.includes("Rejected") && rejected.title.includes("ERR city_used"),
+    "A rejected build should show the reason and keep the error code in its tooltip");
+  check(capture.classList.contains("auto") && capture.textContent.includes("city 3") && capture.textContent.includes("100 of 200"),
+    "Turn-end capture progress should be readable");
+  check(!/→|\bOK\b|\bERR\b/.test(orders.textContent) && orders.scrollWidth <= orders.clientWidth,
+    "Order descriptions should wrap without exposing raw replies");
+  move.click();
+  check(move.classList.contains("current") && page.bitbathViewer.state.pos === 2, "Selecting an order should seek to it");
+  scout.click();
+  $("reply-box").open = true;
+  check(!$("reply-box").hidden && $("reply").textContent.includes("M 3 34\n→ SEE"), "Missing the scout’s full reply");
+  $("next-turn").click();
+  check(!$("orders").childElementCount && $("reply-box").hidden && !$("reply").textContent, "Empty turns must clear the list and reply");
 }
 
 window.addEventListener("load", async () => {
   const result = document.getElementById("result");
   try {
     await test();
-    result.textContent = "PASS — Live turn, bot types, player highlight, timeouts and replay summary";
+    result.textContent = "PASS — Live turn, bot types, timeouts, replay summary and readable orders";
   } catch (error) {
     result.textContent = "FAIL — " + error.message;
     throw error;

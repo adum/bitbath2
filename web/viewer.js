@@ -1536,11 +1536,10 @@
   }
 
   /**
-   * Says each order of a turn in plain words, with what came of it on a
-   * second line: the tooltips of the orders list. Follows the units from
-   * where they were when the turn started, as turnMarks does, so it reads
-   * the same wherever in the turn the viewer stands.
-   * @param {any} turn @param {number} ti @returns {string[]}
+   * Follow units from the start of the turn, as turnMarks does, so the
+   * descriptions stay the same wherever in the turn the viewer stands.
+   * @param {any} turn @param {number} ti
+   * @returns {{action: string, outcome: string, raw: string, rejected: boolean}[]}
    */
   function orderWords(turn, ti) {
     const start = v.replay.turnStart[ti] + 1;
@@ -1552,8 +1551,7 @@
       const u = units.get(id);
       return (u && v.info.units[u.type] ? v.info.units[u.type].name : "unit") + " " + id;
     };
-    const hex = (/** @type {number[]} */ h) => "(" + h[0] + "," + h[1] + ")";
-    const capital = (/** @type {string} */ s) => s.charAt(0).toUpperCase() + s.slice(1);
+    const hex = (/** @type {number[]} */ h) => "(" + h[0] + ", " + h[1] + ")";
     /** The city or site a unit stands on, as "city 3", and which of the two it is. */
     const place = (/** @type {number} */ id) => {
       const u = units.get(id);
@@ -1572,7 +1570,9 @@
       const id = Number(t[1]);
       let order = "";
       let outcome = "";
-      if (t[0] === "M") {
+      if (res[0] === "ERR" && res[1] === "syntax") {
+        order = "Invalid order.";
+      } else if (t[0] === "M") {
         order = "Move " + unit(id) + ": " + pathWords(t[2] || "") + ".";
         const u = units.get(id);
         if (ok || res[0] === "PART") {
@@ -1584,7 +1584,7 @@
           if (!ok) outcome = "Stopped at " + hex(end) + " by " + (res[3] === "ambush" ? "an ambush" : "an enemy's zone of control") + ".";
           else if (boarded) outcome = "Boarded a transport at " + hex(end) + ".";
           else if (u && u.aboard) outcome = "Landed at " + hex(end) + ".";
-          else outcome = "Reached " + hex(end) + ", with " + count(Number(res[3]), "movement point") + " left.";
+          else outcome = "Reached " + hex(end) + " with " + (res[3] === "0" ? "no movement" : count(Number(res[3]), "movement point")) + " left.";
           if (u && ok) u.aboard = boarded;
         }
       } else if (t[0] === "A") {
@@ -1592,7 +1592,7 @@
         const foe = units.get(target);
         order = "Attack " + unit(target) + (foe ? " at " + hex(foe.at) : "") + " with " + unit(id) + ".";
         const left = (/** @type {number} */ who, /** @type {string} */ hp) => unit(who) + (hp === "0" ? " is destroyed" : " has " + hp + " HP left");
-        if (ok) outcome = capital(left(target, res[1])) + "; " + left(id, res[2]) + ".";
+        if (ok) outcome = capitalize(left(target, res[1])) + ". " + capitalize(left(id, res[2])) + ".";
       } else if (t[0] === "C") {
         const p = place(id);
         order = "Capture " + (p ? p.name : "the city it stands on") + " with " + unit(id) + ".";
@@ -1602,8 +1602,8 @@
         const city = v.info.cities[id];
         order = "Build " + (type ? type.name : "'" + (t[2] || "") + "'") + " at city " + t[1] + (city ? " " + hex(city) : "") + ".";
         if (ok) {
-          outcome = "It is unit " + res[1] + ".";
           if (city) units.set(Number(res[1]), { type: t[2], at: [city[0], city[1]], aboard: false });
+          outcome = "Created " + unit(Number(res[1])) + ".";
         }
       } else if (t[0] === "L" || t[0] === "U") {
         const p = place(id);
@@ -1611,11 +1611,23 @@
         if (t[0] === "U") order = "Unload " + (t[2] || "everything") + " from " + unit(id) + (p ? " into " + p.name : "") + ".";
         else if (t[2]) order = "Load " + t[2] + " " + goods + (p ? " from " + p.name : "") + " onto " + unit(id) + ".";
         else order = "Load " + unit(id) + " with " + goods + (p ? " from " + p.name : "") + ", as much as fits.";
-        if (ok) outcome = "It now carries " + res[1] + " wheat and " + res[2] + " bread; " + (p ? p.name : "the place") + " has " + res[3] + (p && p.kind === "site" && t[0] === "L" ? " wheat left." : " bread.");
+        if (ok) {
+          const cargo = res[1] === "0" && res[2] === "0" ? "is empty" : "carries " + res[1] + " wheat and " + res[2] + " bread";
+          outcome = capitalize(unit(id)) + " " + cargo + ". " + capitalize(p?.name ?? "the place") + " has " + res[3] + " " + goods + " left.";
+        }
       }
-      if (res[0] === "ERR") outcome = "Rejected: " + (res.slice(2).join(" ") || res[1] || "no reason given");
-      return [order, outcome].filter(Boolean).join("\n") || result;
+      const rejected = res[0] === "ERR";
+      if (rejected) outcome = "Rejected: " + (res.slice(2).join(" ") || res[1] || "no reason given");
+      return { action: order || "Unrecognized order.", outcome, raw: o + " → " + result, rejected };
     });
+  }
+
+  /** @param {{action: string, outcome: string, raw: string}} detail */
+  function orderButton({ action, outcome, raw }) {
+    const row = el("button", action);
+    if (outcome) row.append(el("small", outcome));
+    row.title = raw;
+    return row;
   }
 
   function updateSide() {
@@ -1742,15 +1754,14 @@
       const auto = turnEndCaptures(ti);
       if (v.listTurn !== ti || v.listAuto !== auto) {
         const list = turn.orders || [];
-        let rejected = 0;
         orders.replaceChildren();
         const words = orderWords(turn, ti);
+        const rejected = words.filter(w => w.rejected).length;
+        // Live play puts the readable list above a separate, optional Order codes section.
         if (fog) v.play.renderOrders(list, words);
-        list.forEach((/** @type {string} */ o, /** @type {number} */ j) => {
-          const result = v.info.results[first + j] || "";
-          if (result.startsWith("ERR")) rejected++;
-          const row = el("div", o + "  → " + result, result.startsWith("ERR") ? "err" : "");
-          row.title = words[j];
+        words.forEach((detail, j) => {
+          const row = fog ? el("div", detail.raw) : orderButton(detail);
+          if (detail.rejected) row.className = "err";
           if (!fog) row.onclick = () => setPos(first + j + 1);
           orders.append(row);
         });
@@ -1759,8 +1770,11 @@
         for (const [id, city, progress, taken] of auto) {
           const u = (v.pos === end ? v.state : v.base.state)?.units.find((/** @type {any[]} */ w) => w[0] === id);
           const who = (u && v.info.units[u[2]] ? v.info.units[u[2]].name : "unit") + " " + id;
-          const row = el("div", "turn ends: " + id + " captures at city " + city + "  → " + (taken ? "OK captured" : "OK " + progress + " " + v.info.capture_points), "auto");
-          row.title = "As the turn ended, " + who + " captured at city " + city + " with no order.\n" + (taken ? "The city changed hands." : "Capture at " + progress + " of " + v.info.capture_points + ".");
+          const action = "Automatic capture at city " + city + " by " + who + ".";
+          const outcome = taken ? "The city changed hands." : "Capture at " + progress + " of " + v.info.capture_points + ".";
+          const raw = "turn ends: " + id + " captures at city " + city + "  → " + (taken ? "OK captured" : "OK " + progress + " " + v.info.capture_points);
+          const row = fog ? el("div", raw) : orderButton({ action, outcome, raw });
+          row.className = "auto";
           if (!fog) row.onclick = () => setPos(end);
           orders.append(row);
         }
@@ -1794,6 +1808,7 @@
     }
     const line = v.pos > 0 ? v.replay.script[v.pos - 1] : "";
     $("reply").textContent = line.startsWith("O ") && !secretTurn ? line.slice(2) + "\n→ " + st.reply.join("\n→ ") : "";
+    $("reply-box").hidden = !$("reply").textContent;
 
     const notes = $("notes");
     notes.replaceChildren();
@@ -2643,6 +2658,7 @@
     // Share one fog-aware comparison table. Live games open it from the
     // score in the header; a replay keeps it beside the board.
     if (fog) {
+      $("orders-box").open = false;
       $("turn-dialog").append($("turn-review"));
       $("score-dialog").append($("standings"));
       $("score-info").textContent = $("matchup").textContent;
@@ -3165,6 +3181,6 @@
   /** @type {any} */ (window).bitbathViewer = {
     refreshHover: updateHover, redrawAll, compact, focusHex,
     open: openText, syncMode, syncGameMenu, state: v, setPos, $, el, engine, openLive, append, undoOrders, finishLive, animateTo, draw, drawPreview, updateSide, STEP_MS,
-    center, hexPath, healthRect, polyline, arrow, centers, playerColor, cssVar, visibleTo, shown, capitalize,
+    center, hexPath, healthRect, polyline, arrow, centers, playerColor, cssVar, visibleTo, shown, capitalize, orderButton,
   };
 })();

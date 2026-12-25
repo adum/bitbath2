@@ -33,7 +33,7 @@ Then open `web/play.html` in a browser and choose a replay file, or drop one on 
 
 - **Space** plays or pauses.
 - **← / →** step through orders, also when the turn slider or a menu has the focus.
-- **All orders**, in the side panel, lists the turn's orders as the bot sent them. Hover over one to read it in plain words, with what came of it.
+- **All orders** in the side panel shows each action and its outcome in plain language. Hover over an order to see its code, or select it and expand **Raw order and reply** to read the full engine response.
 - **↑ / ↓** jump between turns.
 - **Scroll** to zoom, and **drag** to pan.
 - When there is space beside the map, each player's name appears next to their original home city.

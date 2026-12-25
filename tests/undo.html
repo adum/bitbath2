@@ -40,6 +40,9 @@ async function test() {
   game.order("B 0 I");
   const built = state();
   check(unit(7)?.fresh && !undo.disabled && undo.title.includes("build"), "Build should be undoable");
+  const buildOrder = doc.querySelector("#turn-orders button");
+  check(buildOrder.textContent.includes("Build infantry") && buildOrder.title.startsWith("B 0 I") &&
+    !doc.getElementById("orders-box").open, "Live orders should show descriptions and keep codes optional");
   const input = doc.createElement("input");
   doc.getElementById("arena").append(input);
   check(press({ctrlKey: true}, input) && state() === built, "Typing should keep native text undo");
