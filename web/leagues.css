@@ -4,12 +4,6 @@
 .league-page main a { text-decoration: none; }
 .league-page main a:hover, .league-page .recent-heading button:hover { text-decoration: underline; text-underline-offset: 3px; }
 .league-page main svg { display: block; flex-shrink: 0; }
-.glyph, #leagues svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
-.glyph.human { color: var(--green); }
-.glyph.code { color: var(--action); }
-.glyph.agent, .glyph.reasoning-eval { color: var(--violet); }
-.glyph.coding-eval { color: var(--amber); }
-.glyph.reference, .glyph.lock { color: var(--muted); }
 .glyph.lock { width: 14px; height: 14px; }
 .league-banner {
   position: relative; isolation: isolate; margin-top: 18px; border-radius: 10px; overflow: hidden;

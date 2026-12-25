@@ -155,6 +155,7 @@ async function botGames(env, bot, url) {
     // A game against a bot has no second account. Its outcome is the person's.
     // A game against it where the arena's PC hosts it has its name.
     db.prepare(`SELECT g.id, g.account_id AS playerId, COALESCE(a.name, g.player_name) AS player, g.map_name AS map,
+        CASE WHEN g.api_revision IS NOT NULL AND g.hosted_bot IS NULL THEN 'code' ELSE 'human' END AS playerType,
         g.human_seat AS seat, g.round, g.outcome, g.updated_at AS updatedAt, g.opponent_elo IS NOT NULL AS rated
       FROM games g LEFT JOIN accounts a ON a.id = g.account_id
       WHERE (g.opponent = ? OR g.hosted_bot = ?) AND g.second_account_id IS NULL AND g.outcome IS NOT NULL AND g.round >= 2

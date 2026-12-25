@@ -20,18 +20,7 @@
   const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 });
   const local = location.protocol === "file:";
   const groupNames = { competitors: "Competitors", benchmarks: "Benchmarks" };
-  const paths = {
-    all: "M2 2h6v6H2zM12 2h6v6h-6zM2 12h6v6H2zM12 12h6v6h-6z",
-    human: "M14 6a4 4 0 1 1-8 0 4 4 0 1 1 8 0Zm-11 12v-2q7-8 14 0v2",
-    code: "M7 5 2 10l5 5m6-10 5 5-5 5M12 2 8 18",
-    agent: "M8 3Q8 10 1 11q7 1 7 8 1-7 8-8-7-1-8-8Zm8-2v6m-3-3h6",
-    "coding-eval": "M5 2h8l4 4v11q0 1-1 1H4q-1 0-1-1V3q0-1 2-1Zm7 0v5h5M8 10l-2 2 2 2m4-4 2 2-2 2",
-    "reasoning-eval": "M8 15c0-4-4-3-4-8a6 6 0 0 1 12 0c0 5-4 4-4 8Zm0 3h4M10 14V9m-2-2 2 2 2-2",
-    reference: "M10 5Q6 2 2 3v13q4-1 8 2 4-3 8-2V3q-4-1-8 2v13",
-    lock: "M5 8h10q1.5 0 1.5 1.5V16q0 1.5-1.5 1.5H5q-1.5 0-1.5-1.5V9.5Q3.5 8 5 8Zm1 0V6a4 4 0 0 1 8 0v2m-4 4v1.5",
-    play: "M5 3v14l11-7Z",
-    arrow: "m7 4 6 6-6 6",
-  };
+  const icon = BitbathBots.icon;
   const pageSize = 20;
   let state, players, feed, request, standingsError, gamesError, ready;
   const el = (tag, text, css) => {
@@ -40,16 +29,6 @@
     if (css) node.className = css;
     return node;
   };
-  function icon(key) {
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    const path = document.createElementNS(svg.namespaceURI, "path");
-    svg.setAttribute("viewBox", "0 0 20 20");
-    svg.setAttribute("class", "glyph " + key);
-    svg.setAttribute("aria-hidden", "true");
-    path.setAttribute("d", paths[key]);
-    svg.append(path);
-    return svg;
-  }
   function link(name, href, css) {
     const a = el("a", name, css);
     a.href = href;

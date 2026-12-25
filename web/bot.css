@@ -8,13 +8,27 @@
 .bot-page .note { margin: 0 0 8px; color: var(--muted); font-size: .9rem; }
 .bot-page #matchups-note { margin-top: 6px; }
 .game-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin: 0 0 8px; color: var(--muted); font-size: .88rem; }
-.game-filters select { margin-inline-start: 4px; color: inherit; background: var(--bg); border: 1px solid var(--control-border); border-radius: 4px; font: inherit; padding: 3px 6px; }
+.game-filters label { max-width: 100%; }
+.game-filters select { max-width: calc(100% - 4px); margin-inline-start: 4px; color: inherit; background: var(--bg); border: 1px solid var(--control-border); border-radius: 4px; font: inherit; padding: 3px 6px; }
 .game-filters select:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
 .bot-page .human-table .loss { color: var(--danger); }
 .bot-page .human-table .draw { color: var(--muted); }
 .bot-page .human-table td small { display: block; color: var(--muted); }
 .bot-page .matchups { min-width: 420px; }
-.bot-page .matchups :is(th, td):nth-child(2) { text-align: right; }
-.bot-page .arena-games :is(th, td):is(:nth-child(3), :nth-child(4), :nth-child(6)) { text-align: left; }
+.bot-page .arena-games :is(th, td):is(:nth-child(3), :nth-child(4), :nth-child(5), :nth-child(7)),
+.bot-page .people-games :is(th, td):nth-child(3) { text-align: left; }
+.bot-page .opponent-type { color: var(--muted); font-size: .83rem; }
+.opponent-type .type-label { display: inline-flex; align-items: center; gap: 6px; vertical-align: middle; }
+.opponent-type .glyph { width: 15px; height: 15px; }
 .bot-page button.link { padding: 0; color: inherit; background: none; border: 0; font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .bot-page button.link:hover { color: var(--action); }
+@media (max-width: 540px) {
+  /* Stack the two opponent cells in a single column, leaving room for the record. */
+  .bot-page .matchups { min-width: 0; font-size: .83rem; }
+  .bot-page .human-table :is(th, td) { padding-inline: 4px; }
+  .bot-page :is(.matchups, .people-games) th:nth-child(2), .bot-page .arena-games th:nth-child(3) { display: none; }
+  .bot-page td.opponent { display: block; white-space: normal; overflow-wrap: anywhere; border-bottom: 0; padding-bottom: 0; }
+  .bot-page .arena-games td.opponent { min-width: min(9rem, 38vw); text-wrap: balance; }
+  .bot-page td.opponent-type { display: block; padding-top: 0; font-size: .78rem; }
+  .opponent-type .type-label { gap: 4px; min-height: 24px; }
+}

@@ -56,6 +56,24 @@
     link.href = BitbathBots.page(other, map, league);
     return link;
   }
+  const indexedBot = other => index?.bots.find(b => b.id === other && (b.maps === "any" || b.maps.includes(map)));
+  function opponentType(other, bots) {
+    const bot = bots.get(other);
+    return bot?.type ?? L.botType(bot?.kind ?? indexedBot(other)?.kind ?? models.find(p => p.id === other)?.kind);
+  }
+  function opponentCells(row, link, type) {
+    const name = row.insertCell();
+    name.className = "opponent";
+    name.append(link);
+    const cell = row.insertCell();
+    cell.className = "opponent-type";
+    if (type) {
+      const label = TypeTips.button(type);
+      label.prepend(BitbathBots.icon(type));
+      cell.append(label);
+    } else cell.textContent = "—";
+    return name;
+  }
   const winRate = b => {
     const games = b.wins + b.draws + b.losses;
     return games ? pct.format(b.wins / games) + " of " + number.format(games) + " games won" : "No games";
@@ -187,13 +205,12 @@
     const rating = other => bots.get(other)?.rating ?? -Infinity;
     const rows = [...by.values()].sort((a, b) => rating(b.id) - rating(a.id) || a.id.localeCompare(b.id));
     const record = L.recordFormat(rows);
-    const { wrap, body } = table(["Opponent", "Elo", record.label, "Won", "Games"], "matchups");
+    const { wrap, body } = table(["Opponent", "Type", "Elo", record.label, "Won", "Games"], "matchups");
     for (const m of rows) {
       const row = body.insertRow();
-      const name = row.insertCell();
-      name.append(botLink(m.id, bots));
-      if (bots.get(m.id)?.kind === "guest") name.append(el("small", "uploaded"));
       const other = bots.get(m.id);
+      const name = opponentCells(row, botLink(m.id, bots), opponentType(m.id, bots));
+      if (other?.kind === "guest") name.append(el("small", "uploaded"));
       row.insertCell().textContent = other ? number.format(Math.round(other.rating)) : "—";
       row.insertCell().textContent = record.format(m);
       const games = m.wins + m.draws + m.losses;
@@ -223,6 +240,8 @@
       order.get(a.opponent) - order.get(b.opponent) || a.seed - b.seed || a.side - b.side);
     for (const other of opponents) {
       const option = el("option", bots.get(other)?.name ?? BitbathBots.name(other));
+      const type = opponentType(other, bots);
+      if (type) option.append(" · " + L.types[type][0]);
       option.value = other;
       $("opponent-filter").append(option);
     }
@@ -231,7 +250,7 @@
       const opponent = $("opponent-filter").value, result = $("result-filter").value;
       const chosen = list.filter(g => (!opponent || g.opponent === opponent) && (!result || g.result === result));
       $("games-count").textContent = number.format(chosen.length) + " game" + (chosen.length === 1 ? "" : "s");
-      const headings = ["Map", "Opponent", "Side", "Result", "Rounds", "How it ended"];
+      const headings = ["Map", "Opponent", "Type", "Side", "Result", "Rounds", "How it ended"];
       if (hasEffort) headings.push("Effort");
       if (hasStarts) headings.push("Started");
       const { wrap, body } = table([...headings, ""], "arena-games");
@@ -240,7 +259,7 @@
         const seed = row.insertCell();
         seed.textContent = String(g.seed);
         seed.title = mapName + " map for seed " + g.seed;
-        row.insertCell().append(botLink(g.opponent, bots));
+        opponentCells(row, botLink(g.opponent, bots), opponentType(g.opponent, bots));
         const side = row.insertCell();
         side.textContent = "P" + g.side;
         side.title = g.side === 1 ? "Moved first" : "Moved second";
@@ -293,14 +312,14 @@
       $("people-note").textContent = "No one has finished a game against it on the Play page yet.";
       return;
     }
-    $("people-note").textContent = "The latest games people finished against it on the Play page.";
-    const { wrap, body } = table(["Player", "Map", "Rounds", "Finished", "Result"], "people-games");
+    $("people-note").textContent = "The latest games finished against it on the Play page or through the API.";
+    const { wrap, body } = table(["Player", "Type", "Map", "Rounds", "Finished", "Result"], "people-games");
     const flip = { win: "loss", loss: "win", draw: "draw" };
     for (const g of list) {
       const row = body.insertRow();
       const player = el("a", g.player);
       player.href = L.link({id: g.playerId, account: true}, map, league);
-      row.insertCell().append(player);
+      opponentCells(row, player, g.playerType);
       const where = row.insertCell();
       where.append(g.map, el("small", g.rated ? "Rated" : "Unrated"));
       row.insertCell().textContent = String(Math.max(1, g.round));
@@ -335,7 +354,7 @@
       $("status").textContent = "No bot is named in the address.";
       return;
     }
-    const indexed = index?.bots.find(b => b.id === id && (b.maps === "any" || b.maps.includes(map)));
+    const indexed = indexedBot(id);
     const request = games(indexed);
     request.catch(() => {});
     const hosting = hosted();

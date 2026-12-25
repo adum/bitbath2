@@ -554,10 +554,16 @@ test("arena games: the runner publishes them, and the bot pages read them and th
   add("g2", "Naval", null, 12);
   add("g3", "Naval", "loss", 1);
   add("g4", "Trident", "loss", 50);
-  const people = (await (await call("arena/bots/naval?season=islets-3&name=Naval")).json()).people;
-  assert.deepEqual(people.map(g => [g.id, g.player, g.playerId, g.outcome, g.round]), [["g1", "Ana", id, "win", 30]]);
+  const people = async () => (await (await call("arena/bots/naval?season=islets-3&name=Naval")).json()).people;
+  assert.deepEqual((await people()).map(g => [g.id, g.player, g.playerId, g.outcome, g.round, g.playerType]),
+    [["g1", "Ana", id, "win", 30, "human"]]);
   const feed = await (await call("arena/games?league=fast")).json();
   assert.equal(feed.total, 5);
   assert.deepEqual(await (await call("arena/games?league=fast&preview=1&limit=1")).json(), { games: feed.games.slice(0, 1) });
   assert.equal((await (await call("arena/bots/naval?season=islets-minute&name=Naval")).json()).people.length, 0);
+  // A hosted bot also uses the API, but its opponent is the person on the Play page.
+  env.DB.prepare("UPDATE games SET api_revision = 1 WHERE id = 'g1'").run();
+  assert.equal((await people())[0].playerType, "code");
+  env.DB.prepare("UPDATE games SET hosted_bot = 'naval' WHERE id = 'g1'").run();
+  assert.equal((await people())[0].playerType, "human");
 });
