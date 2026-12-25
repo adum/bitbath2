@@ -128,7 +128,22 @@ def public_game(record, path, binary):
     return game
 
 
-def verified_game(path, binary, game_id, seed, sides, names, *, expected=None, upload_side=None):
+def bot_timeouts(journals):
+    """The model clock can send END before the referee times out. Only expose the affected turns."""
+    from .play import Tail
+    expired = set()
+    for player, path in journals.items():
+        for line in Tail(path).lines():
+            try:
+                turn = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(turn, dict) and turn.get("ended") == "time" and isinstance(turn.get("round"), int):
+                expired.add((player, turn["round"]))
+    return expired
+
+
+def verified_game(path, binary, game_id, seed, sides, names, *, expected=None, upload_side=None, expired=()):
     """Validate and replay exactly the bytes that will go on the site."""
     from . import rated
     original = path.read_bytes()
@@ -143,6 +158,8 @@ def verified_game(path, binary, game_id, seed, sides, names, *, expected=None, u
         row.pop("note", None)
         if row["type"] == "init":
             row["notes"] = ["", ""]
+        elif row["type"] == "turn" and (row["player"], row["round"]) in expired:
+            row["bot_timeout"] = True
     result = {k: (expected or rows[-1]).get(k) for k in ("winner", "round", "reason")}
     if rows[-1]["type"] != "result" or any(rows[-1].get(k) != v for k, v in result.items()):
         raise BenchmarkError(f"{path} does not match the recorded result")

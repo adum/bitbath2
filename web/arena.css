@@ -347,7 +347,11 @@ body { margin: 0; }
   :scope.watching .players th:nth-child(4) { width: 44px; }
   :scope.watching .players th:nth-child(5) { width: 48px; }
   :scope.watching .players td:not(.mix) { vertical-align: top; font-size: 13px; }
-  :scope.watching .players small { display: block; margin-left: 16px; font-size: 12px; font-weight: 400; color: var(--muted); }
+  :scope.watching .players small { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; font-size: 12px; }
+  .clock-warning {
+    color: light-dark(#824409, #ffda8f); background: var(--warn-bg); border-radius: 4px;
+    padding: 0 5px; font-weight: 600; white-space: nowrap;
+  }
   @media (max-width: 800px) {
     :scope.watching .brand, :scope.watching #matchup, #watch-clock::before { display: none; }
     :scope.watching #watch-pair { font-size: 12px; }

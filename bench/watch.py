@@ -9,14 +9,14 @@ from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import autoruns, manual, matchmaker, play
+from . import autoruns, manual, matchmaker, minute, play
 from .sandbox import BenchmarkError
 
 PORT = 8791
 GAME = re.compile(r"\d{4}-\d\d-\d\dT\d{6}-auto-\d+-[a-z0-9_-]+")
 
 
-def replay_data(raw, seats, written_at):
+def replay_data(raw, seats, written_at, expired=()):
     """Only completed lines and public game fields. Never send model logs or commands."""
     data = {"turn": None}
     next_player = None
@@ -36,7 +36,10 @@ def replay_data(raw, seats, written_at):
             continue
         elif kind == "turn":
             next_player = 3 - row["player"]
-            record = {k: row[k] for k in ("type", "round", "player", "orders", "rejected", "used_ms") if k in row}
+            fields = ("type", "round", "player", "orders", "rejected", "used_ms", "timeout", "skipped")
+            record = {k: row[k] for k in fields if k in row}
+            if (row["player"], row["round"]) in expired:
+                record["bot_timeout"] = True
         elif kind == "result":
             # The referee closes the replay here, before publication and reviews.
             next_player = None
@@ -94,14 +97,20 @@ def snapshot(root, since=None, *, slot=1):
     if not path.is_file() or not path.resolve().is_relative_to(root.resolve()):
         return data
     stat = path.stat()
-    version = f"{game}-{stat.st_size}-{stat.st_mtime_ns}"
+    # A model writes its journal just after sending END. Refresh on a late
+    # journal write too, but keep the thinking clock tied to the replay.
+    journals = {p: root.parent / f"{game}-p{p}" / "turns.jsonl" for p in (1, 2)}
+    journals = {p: log for p, log in journals.items()
+                if log.is_file() and log.resolve().is_relative_to(root.parent.resolve())}
+    journal_version = "-".join(str(log.stat().st_mtime_ns) for log in journals.values())
+    version = f"{game}-{stat.st_size}-{journal_version}-{stat.st_mtime_ns}"
     data.update(game=game, version=version, seats=seats)
     written_at = stat.st_mtime_ns // 1_000_000
     if not data["running"]:
         # An interrupted game can stop without a result or another replay update.
         data["finishedAt"] = written_at
     if since != version:
-        data.update(replay_data(path.read_bytes(), seats, written_at))
+        data.update(replay_data(path.read_bytes(), seats, written_at, minute.bot_timeouts(journals)))
     if not data["running"] or data["reviewing"]:
         data["turn"] = None
     return data

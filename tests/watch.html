@@ -49,19 +49,34 @@ async function test() {
   }
   await expectTurn(1, "Blue", null);
   check($("watch-pair").textContent === "Blue (Agent) 1800 vs Red (Reasoning Eval) 1810", "Missing bot types");
-  records.push({type:"turn", player:1, round:1, orders:["M 1 0"], used_ms:4000});
+  const warning = () => $("summary").querySelector(".clock-warning");
+  const playerWarning = p => $("players").rows[p * 2].querySelector(".clock-warning")?.textContent;
+  records.push({type:"turn", player:1, round:1, orders:["M 1 0"], used_ms:59500, bot_timeout:true});
   await expectTurn(1, "Red", "Blue");
+  check(warning()?.textContent === "Timed out" && warning().title.includes("thinking time"),
+    "Missing bot-clock timeout on a turn with orders");
   check($("orders-count").textContent === "Blue’s 1 order (round 1)", "Wrong single-order label");
-  records.push({type:"turn", player:2, round:1, orders:["M 4 3", "M 5 3"], used_ms:7000});
+  records.push({type:"turn", player:2, round:1, orders:["M 4 3", "M 5 3"], used_ms:59500});
   await expectTurn(2, "Blue", "Red");
+  check(!warning() && !playerWarning(2), "A long turn alone isn't a timeout");
+  check(playerWarning(1) === "Timed out · Round 1", "A quick reply hid Blue’s timeout");
   check($("orders-count").textContent === "Red’s 2 orders (round 1)", "Orders must show the completed round");
   $("prev-turn").click();
   check($("turn-title").textContent.startsWith("Replay") && $("summary-title").textContent === "This turn · Blue",
     "Rewinding must identify the selected turn");
   check($("orders-count").textContent === "Blue’s 1 order (round 1)", "Rewinding left the wrong orders label");
+  check(warning()?.textContent === "Timed out", "Rewinding lost the timeout");
   $("watch-follow").click();
   await expectTurn(2, "Blue", "Red");
   check($("orders-count").textContent === "Red’s 2 orders (round 1)", "Go live left the wrong orders label");
+  check(!warning(), "Go live left the wrong timeout");
+  records.push({type:"turn", player:1, round:2, orders:[], used_ms:7000});
+  await expectTurn(2, "Red", "Blue");
+  check(!warning() && !playerWarning(1), "A normal turn must clear the prior warning");
+  records.push({type:"turn", player:2, round:2, orders:[], used_ms:60000, timeout:true});
+  await expectTurn(3, "Blue", "Red");
+  check(warning()?.title.includes("referee") && playerWarning(2) === "Timed out · Round 2",
+    "Missing referee timeout on a turn without orders");
   running = false;
   await waitFor(() => $("watch-status").textContent === "Stopped", "Expected a stopped match");
   check($("watch-thinking").hidden && !$("players").querySelector("tr.turn"), "Stopped with a bot still thinking");
@@ -71,7 +86,7 @@ window.addEventListener("load", async () => {
   const result = document.getElementById("result");
   try {
     await test();
-    result.textContent = "PASS — Live turn, bot types, player highlight and replay summary";
+    result.textContent = "PASS — Live turn, bot types, player highlight, timeouts and replay summary";
   } catch (error) {
     result.textContent = "FAIL — " + error.message;
     throw error;

@@ -396,6 +396,8 @@ python benchmark.py autoplay
 
 The header shows how long the current bot has spent on its turn. The **Elapsed** clock tracks the whole game and stops at the result. Rewind or choose **Pause live** to inspect the board while both clocks and the highlight follow the live game. Choose **Go live** to catch up. Closing the viewer has no effect on the game.
 
+A **Timed out** badge marks the round beside the bot’s type until that bot finishes its next turn. The turn summary also shows the warning under **Issues**. Hover over the badge to see which clock expired. A model’s own clock can stop it about half a second before the referee’s deadline.
+
 The viewer runs only on this computer. It shows the board and orders without exposing commands, agent notes or logs. Build it once with `python scripts/build_web.py`. If the port is busy, the viewer picks a free port. Use `--status` to find each link. To watch run 2 if it started without a viewer, run `python benchmark.py autoplay --watch --run 2` in another terminal. Ctrl+C in that terminal stops just the viewer.
 
 The terminal shows the matchup, the round and armies during play, then the result, rating changes and public replay link. A running table tracks wins, draws, losses, Elo changes and pace. In a second terminal in the same checkout, check progress or request a stop.

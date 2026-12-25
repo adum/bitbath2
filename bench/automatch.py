@@ -145,8 +145,9 @@ def run(match, directory, builds, limit, stopping, report, publish):
             summary = play.read_json(game.directory / "summary.json") or {}
             void = void or play.void(summary, end, i + 1, match.ids[1-i])
         if not void:
+            journals = {i + 1: game.directory / "turns.jsonl" for i, (_, _, game) in seats.items()}
             public = minute.verified_game(replay, binary, match.name, match.seed, list(match.ids),
-                                          [p.name for p in match.seats])
+                                          [p.name for p in match.seats], expired=minute.bot_timeouts(journals))
         for _, setup, game in seats.values():
             play.finish(setup, game, void)
         write_json(directory / "match.json", dict(id=match.name, seed=match.seed, seats=match.ids,

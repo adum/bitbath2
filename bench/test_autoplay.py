@@ -98,7 +98,8 @@ with autoruns.slot_lock() as number, ExitStack() as seats:
 
 class Watching(unittest.TestCase):
     def setUp(self):
-        self.root = Path(entered(self, tempfile.TemporaryDirectory()))
+        self.root = Path(entered(self, tempfile.TemporaryDirectory())) / ".autoplay"
+        self.root.mkdir()
         self.game = "2026-12-24T123456-auto-8411-agent-blue-vs-red"
         self.folder = self.root / self.game
         self.folder.mkdir()
@@ -154,6 +155,34 @@ class Watching(unittest.TestCase):
             self.assertNotIn("turn", watch.snapshot(self.root, data["version"]))
         write_json(self.root / "status.json", dict(self.status, message="Reviewing blue"))
         self.assertIsNone(watch.snapshot(self.root, data["version"])["turn"])
+
+    def test_timeout_flags_come_from_the_referee_and_completed_bot_journals(self):
+        write_json(self.root / "status.json", self.status)
+        self.write(self.header, dict(self.turn, used_ms=59500), dict(self.turn, player=2, used_ms=59500),
+                   dict(self.turn, round=2, timeout=True, late=["private"]),
+                   dict(self.turn, round=2, player=2, skipped=True))
+        journal = self.root.parent / (self.game + "-p2") / "turns.jsonl"
+        journal.parent.mkdir()
+        journal.write_bytes(b'{"round":1,"ended":"time","notes":"private"}')
+        first = watch.snapshot(self.root)
+        self.assertNotIn("bot_timeout", first["replay"])
+        self.assertNotIn("private", json.dumps(first))
+
+        # The clock can send END before the journal flushes. The referee's
+        # replay and the next turn's starting time have not changed.
+        with journal.open("ab") as stream:
+            stream.write(b'\n{"round":2,"ended":"player","report":"private"}\n')
+        updated = watch.snapshot(self.root, first["version"])
+        self.assertEqual(updated["turn"], first["turn"])
+        self.assertNotIn("private", json.dumps(updated))
+        _, blue, red, late, missed = map(json.loads, updated["replay"].splitlines())
+        self.assertNotIn("bot_timeout", blue)
+        self.assertTrue(red["bot_timeout"])
+        self.assertNotIn("timeout", red)
+        self.assertTrue(late["timeout"])
+        self.assertTrue(missed["skipped"])
+        self.assertNotIn("bot_timeout", missed)
+        self.assertNotIn("replay", watch.snapshot(self.root, updated["version"]))
 
     def test_incomplete_lines_never_disclose_diagnostics_or_disturb_the_board(self):
         write_json(self.root / "status.json", self.status)
@@ -552,6 +581,7 @@ class Runner(unittest.TestCase):
         room = Room.fresh()
         with mock.patch.object(play, "player_command", scripted), mock.patch.object(sandbox, "Docker") as box, \
                 mock.patch.object(play, "room_for", side_effect=lambda *_: room("islets", "x", "high").open()), \
+                mock.patch.object(minute, "bot_timeouts", return_value={(1, 1)}), \
                 mock.patch.object(automatch.reflection, "reflect", side_effect=review) as reviews:
             box.return_value.preflight.return_value = {"id": "test"}
             box.return_value.offline.return_value = "offline"
@@ -564,3 +594,6 @@ class Runner(unittest.TestCase):
         raw = site.call("/api/arena/replays/" + match.name, raw=True)
         self.assertNotIn(b"settings.json", raw)
         self.assertTrue(minute.clocks(json.loads(raw.splitlines()[0])))
+        turns = [r for r in map(json.loads, raw.splitlines()) if r.get("bot_timeout")]
+        self.assertEqual([(r["player"], r["round"]) for r in turns], [(1, 1)])
+        self.assertNotIn("timeout", turns[0])

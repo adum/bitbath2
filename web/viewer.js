@@ -1402,6 +1402,17 @@
   /** Replays reserve every row to keep the panel still while stepping through orders. */
   const SUMMARY_ROWS = ["Moved", "Attacked", "Damage", "Destroyed", "Lost", "Cities", "Built", "Issues", "Time"];
 
+  /** The bot's safety timer can expire before the referee's clock. @param {any} turn */
+  function clockWarning(turn, showRound = false) {
+    if (!turn || !(turn.timeout || turn.bot_timeout || turn.skipped)) return null;
+    const label = turn.skipped ? "Missed turn" : "Timed out";
+    const badge = el("span", label + (showRound ? " · Round " + turn.round : ""), "clock-warning");
+    badge.title = turn.skipped ? "The bot was still finishing its previous turn when this turn ran out."
+      : turn.timeout ? "The referee ended the turn at the time limit."
+      : "The bot ran out of thinking time. Its clock stops just before the referee’s deadline.";
+    return badge;
+  }
+
   /**
    * Sums up the current turn so far from the marks of its orders and their replies.
    * @param {any} turn @param {number} ti @returns {Record<string, string>}
@@ -1479,10 +1490,8 @@
     if (cityNews.length) out.Cities = cityNews.join("; ");
     if (built.length) out.Built = tally(built, ", ") + " · " + spent + (v.info.supply ? " bread" : " gold");
     const issues = [];
-    if (turn.skipped) issues.push("missed the turn");
     if (rejected) issues.push(rejected + " rejected");
     if (turn.late && turn.late.length) issues.push(turn.late.length + " late");
-    if (turn.timeout) issues.push("ran out of time");
     if (issues.length) out.Issues = issues.join(" · ");
     // Games played in the page have no clock, so they show only the time taken.
     if (turn.time_ms) out.Time = turn.used_ms.toLocaleString() + " of " + turn.time_ms.toLocaleString() + " ms";
@@ -1617,6 +1626,7 @@
     }
     const ti = v.pos > 0 ? v.replay.stepTurn[v.pos - 1] : -1;
     const turn = ti >= 0 ? v.replay.turns[ti] : null;
+    const lastCompleted = turn && v.pos < turnEnd(ti) ? ti - 1 : ti;
     // In a game being played, the human sees of the opponent only what the
     // fog of war lets them: the units in sight, and none of the orders.
     const fog = fogged();
@@ -1669,10 +1679,7 @@
       sw.style.background = playerColor(p);
       name.prepend(sw);
       const type = v.watch?.types[p - 1];
-      if (type) {
-        name.append(el("small", "(" + type + ")"));
-        name.title = playerName(p) + " (" + type + ")";
-      }
+      if (type) name.title = playerName(p) + " (" + type + ")";
       if (active === p) name.style.fontWeight = "600";
       row.append(
         name,
@@ -1690,6 +1697,16 @@
       box.title = text;
       const mix = el("td", "", "mix");
       mix.colSpan = 5;
+      if (v.watch) {
+        // A fast reply can arrive in the same poll. Keep each bot's warning
+        // until its next completed turn, relative to the displayed position.
+        const latest = v.replay.turns[lastCompleted];
+        const previous = latest?.player === p ? latest : v.replay.turns[lastCompleted - 1];
+        const warning = clockWarning(previous, true);
+        const detail = el("small", type ? "(" + type + ")" : "");
+        if (warning) detail.append(warning);
+        if (type || warning) mix.append(detail);
+      }
       mix.append(box);
       const mixRow = document.createElement("tr");
       mixRow.append(mix);
@@ -1706,8 +1723,10 @@
     summary.replaceChildren();
     const stats = turnSummary(secretTurn ? null : turn, ti);
     for (const label of SUMMARY_ROWS) {
-      if (fog && !stats[label]) continue;
+      const warning = label === "Issues" && !secretTurn && lastCompleted === ti && clockWarning(turn);
+      if (fog && !stats[label] && !warning) continue;
       const cell = el("div", stats[label] || "–", "value");
+      if (warning) cell.replaceChildren(warning, stats[label] ? " · " + stats[label] : "");
       cell.title = cell.textContent;
       summary.append(el("div", label, "label"), cell);
     }
