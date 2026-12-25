@@ -49,15 +49,19 @@ async function test() {
   }
   await expectTurn(1, "Blue", null);
   check($("watch-pair").textContent === "Blue (Agent) 1800 vs Red (Reasoning Eval) 1810", "Missing bot types");
-  records.push({type:"turn", player:1, round:1, orders:[], used_ms:4000});
+  records.push({type:"turn", player:1, round:1, orders:["M 1 0"], used_ms:4000});
   await expectTurn(1, "Red", "Blue");
-  records.push({type:"turn", player:2, round:1, orders:[], used_ms:7000});
+  check($("orders-count").textContent === "Blue’s 1 order (round 1)", "Wrong single-order label");
+  records.push({type:"turn", player:2, round:1, orders:["M 4 3", "M 5 3"], used_ms:7000});
   await expectTurn(2, "Blue", "Red");
+  check($("orders-count").textContent === "Red’s 2 orders (round 1)", "Orders must show the completed round");
   $("prev-turn").click();
   check($("turn-title").textContent.startsWith("Replay") && $("summary-title").textContent === "This turn · Blue",
     "Rewinding must identify the selected turn");
+  check($("orders-count").textContent === "Blue’s 1 order (round 1)", "Rewinding left the wrong orders label");
   $("watch-follow").click();
   await expectTurn(2, "Blue", "Red");
+  check($("orders-count").textContent === "Red’s 2 orders (round 1)", "Go live left the wrong orders label");
   running = false;
   await waitFor(() => $("watch-status").textContent === "Stopped", "Expected a stopped match");
   check($("watch-thinking").hidden && !$("players").querySelector("tr.turn"), "Stopped with a bot still thinking");

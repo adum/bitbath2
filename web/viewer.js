@@ -1745,10 +1745,17 @@
           if (!fog) row.onclick = () => setPos(end);
           orders.append(row);
         }
-        const then = auto.length ? count(auto.length, "capture") + " as the turn ended" : "";
-        $("orders-count").textContent = list.length
-          ? (fog ? "Order codes" : (list.length === 1 ? "" : "All ") + count(list.length, "order")) + (rejected ? ", " + rejected + " rejected" : "") + (then ? ", then " + then : "")
-          : then ? "No orders, and " + then : "No orders";
+        let label = "No orders";
+        if (v.watch) {
+          const name = who(turn.player);
+          label = list.length ? name + "’s " + count(list.length, "order") : "No orders from " + name;
+          label += " (round " + turn.round + ")";
+        } else if (list.length) {
+          label = fog ? "Order codes" : (list.length === 1 ? "" : "All ") + count(list.length, "order");
+        }
+        if (rejected) label += ", " + rejected + " rejected";
+        if (auto.length) label += (list.length ? ", then " : ", and ") + count(auto.length, "capture") + " as the turn ended";
+        $("orders-count").textContent = label;
         v.listTurn = ti;
         v.listAuto = auto;
       }
