@@ -1,4 +1,5 @@
 import { digest, hex, matches, overLimit, random, utf8 } from "./auth.mjs";
+import { host } from "./hosted.mjs";
 
 const json = (data, status = 200, headers = {}) => Response.json(data, {
   status, headers: { "Cache-Control": "no-store", ...headers },
@@ -21,6 +22,29 @@ async function sessionExpiry(request, secret) {
   if (!match || Number(match[1]) <= Date.now()) return null;
   const expected = await signature(secret, match[1] + "." + match[2]);
   return matches(expected, match[3]) ? Number(match[1]) : null;
+}
+
+// Match the runner's botTurn test even when the PC is offline. A turn stays
+// here until the site accepts its orders or the game ends.
+const waiting = `hosted_bot IS NOT NULL AND outcome IS NULL AND second_account_id IS NULL
+  AND active_seat = 3 - human_seat`;
+
+async function botQueue(db, expires) {
+  const [pending, minute, fast] = await Promise.all([
+    db.prepare(`SELECT id, player_name AS player, opponent, hosted_bot AS bot, league, map_name AS map,
+        round, opponent_elo IS NOT NULL AS rated, updated_at AS updatedAt
+      FROM games WHERE ${waiting} ORDER BY updated_at, id`).all(),
+    host(db, "minute"), host(db, "fast"),
+  ]);
+  const hosts = { minute, fast };
+  const games = pending.results.map(game => {
+    const pc = hosts[game.league];
+    const status = !pc?.online ? "offline" : pc.bots.some(b => b.id === game.bot) ? "online" : "unavailable";
+    return { ...game, status };
+  });
+  const now = Date.now();
+  return json({ games, now, sessionMs: Math.max(0, expires - now),
+    hosts: Object.entries(hosts).map(([league, { online, seenAt }]) => ({ league, online, seenAt })) });
 }
 
 async function listGames(db, params, expires) {
@@ -47,7 +71,8 @@ async function listGames(db, params, expires) {
       UNION ALL SELECT second_account_id FROM games WHERE outcome IS NULL AND second_account_id IS NOT NULL
     ) SELECT a.id, a.name, COUNT(*) AS games FROM seats JOIN accounts a ON a.id = seats.id
       GROUP BY a.id ORDER BY a.name COLLATE NOCASE, a.id`),
-    db.prepare(`SELECT COUNT(*) AS total FROM games g WHERE ${where}`).bind(...args),
+    db.prepare(`SELECT COUNT(*) AS total, (SELECT COUNT(*) FROM games WHERE ${waiting}) AS waiting
+      FROM games g WHERE ${where}`).bind(...args),
     db.prepare(`SELECT g.id, g.player_name AS player, g.opponent, g.map_name AS map,
         g.human_seat AS seat, g.active_seat AS activeSeat, g.round, g.updated_at AS updatedAt,
         g.started_at AS startedAt, g.opponent_elo IS NOT NULL AS rated,
@@ -56,7 +81,7 @@ async function listGames(db, params, expires) {
       FROM games g WHERE ${where} ORDER BY g.updated_at ${order === "oldest" ? "ASC" : "DESC"}, g.id
       LIMIT ? OFFSET ?`).bind(...args, limit, offset),
   ]);
-  return json({ players: people.results, games: page.results, total: count.results[0].total,
+  return json({ players: people.results, games: page.results, total: count.results[0].total, waiting: count.results[0].waiting,
     offset, limit, sessionMs: Math.max(0, expires - Date.now()) });
 }
 
@@ -80,6 +105,7 @@ export async function adminApi(env, request, url, replay) {
   const expires = await sessionExpiry(request, secret);
   if (!expires) return error("Sign in to view games.", 401);
   if (request.method !== "GET") return error("Read-only access.", 405);
+  if (path === "queue") return botQueue(env.DB, expires);
   if (path === "games") return listGames(env.DB, url.searchParams, expires);
   const match = /^games\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/replay$/i.exec(path);
   if (match) return replay(env.DB, match[1], true);

@@ -30,7 +30,7 @@ const MAX_ORDERS = 2000, MAX_LINE = 1024;
 // What a hosted bot that stops playing loses by, as the arena says it.
 const FORFEITS = new Set(["crash", "hang", "init", "resignation"]);
 
-async function host(db, league) {
+export async function host(db, league) {
   const [row, evals] = await Promise.all([
     db.prepare("SELECT bots, seen_at FROM hosts WHERE id = ?").bind(hosts[league]).first(),
     league === "fast" ? fastEvalRatings(db) : null,

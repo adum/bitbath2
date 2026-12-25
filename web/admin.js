@@ -4,9 +4,17 @@
   const number = new Intl.NumberFormat();
   const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
   const modes = document.querySelectorAll("[data-rating]");
+  const queue = new URLSearchParams(location.search).get("view") === "queue";
   const expired = "Session expired. Unlock again to see the latest games.";
   let rating = "all", offset = 0, limit = 25, version = 0, timer, worker;
   const positions = new Map();
+  $(queue ? "queue-link" : "games-link").setAttribute("aria-current", "page");
+  if (queue) {
+    document.title = "Bot queue | Bitbath admin";
+    $("heading").textContent = $("login").querySelector("h1").textContent = "Bot queue";
+    $("login").querySelector("p").textContent = "See human games waiting for a desktop bot. Access is read-only and lasts one hour.";
+    $("unlock").textContent = "Unlock queue";
+  }
 
   function locked(message = "") {
     version++;
@@ -15,9 +23,16 @@
     worker = null;
     positions.clear();
     $("rows").replaceChildren();
+    $("pending").replaceChildren();
+    $("waiting").textContent = "";
+    $("queue").hidden = $("empty").hidden = $("queue-note").hidden = true;
+    for (const node of document.querySelectorAll(".hosts .status, .hosts p")) {
+      node.textContent = "";
+      delete node.dataset.state;
+    }
     $("player").replaceChildren(new Option("All players", ""));
     $("count").textContent = $("notice").textContent = $("updated").textContent = $("page").textContent = "";
-    $("lock").hidden = $("dashboard").hidden = true;
+    $("admin-nav").hidden = $("lock").hidden = $("dashboard").hidden = true;
     $("login").hidden = false;
     $("login-error").textContent = message;
     $("token").value = "";
@@ -106,16 +121,27 @@
     worker.postMessage({ id: game.id, seat: game.seat, updatedAt: game.updatedAt, admin: true });
   }
 
+  function viewLink(game) {
+    const view = document.createElement("a");
+    view.href = "play.html?" + new URLSearchParams({ position: "latest", replay: "/api/admin/games/" + game.id + "/replay" });
+    view.target = "_blank";
+    view.rel = "noopener noreferrer";
+    view.textContent = "View ↗";
+    view.setAttribute("aria-label", "View " + game.player + " vs " + game.opponent + ", round " + game.round + " in a new tab");
+    return view;
+  }
+
+  function cell(row, text, css = "") {
+    const td = row.insertCell();
+    td.textContent = text;
+    td.className = css;
+    return td;
+  }
+
   function gameRow(game) {
     const row = document.createElement("tr");
-    const cell = (text, css = "") => {
-      const td = row.insertCell();
-      td.textContent = text;
-      td.className = css;
-      return td;
-    };
     function name(text, seat) {
-      const td = cell(text);
+      const td = cell(row, text);
       td.title = text;
       if (game.activeSeat === seat) {
         const dot = document.createElement("span");
@@ -127,33 +153,89 @@
     }
     name(game.player, game.seat);
     name(game.opponent, 3 - game.seat);
-    cell(game.source);
-    cell(game.map);
-    cell(game.rated ? "Rated" : "Unrated", game.rated ? "" : "muted");
-    cell(game.round || "Setup");
-    summarize(game, cell("…"), cell("…"));
+    cell(row, game.source);
+    cell(row, game.map);
+    cell(row, game.rated ? "Rated" : "Unrated", game.rated ? "" : "muted");
+    cell(row, game.round || "Setup");
+    summarize(game, cell(row, "…"), cell(row, "…"));
     const time = document.createElement("time");
     time.textContent = age(game.updatedAt);
     time.dateTime = new Date(game.updatedAt).toISOString();
     time.title = "Last saved " + new Date(game.updatedAt).toLocaleString() + "\nStarted " + new Date(game.startedAt).toLocaleString();
-    cell("").append(time);
-    const view = document.createElement("a");
-    view.href = "play.html?" + new URLSearchParams({ position: "latest", replay: "/api/admin/games/" + game.id + "/replay" });
-    view.target = "_blank";
-    view.rel = "noopener noreferrer";
-    view.textContent = "View ↗";
-    view.setAttribute("aria-label", "View " + game.player + " vs " + game.opponent + ", round " + game.round + " in a new tab");
-    cell("").append(view);
+    row.insertCell().append(time);
+    row.insertCell().append(viewLink(game));
     return row;
   }
 
+  function duration(ms) {
+    const seconds = Math.max(0, Math.floor(ms / 1000));
+    const minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
+    if (seconds < 60) return seconds + "s";
+    if (minutes < 60) return minutes + "m " + seconds % 60 + "s";
+    if (hours < 24) return hours + "h " + minutes % 60 + "m";
+    return Math.floor(hours / 24) + "d " + hours % 24 + "h";
+  }
+
+  function displayQueue({ games, hosts, now }) {
+    const labels = { online: "Online", offline: "Offline", unavailable: "Bot not hosted" };
+    $("pending").replaceChildren(...games.map(game => {
+      const row = document.createElement("tr");
+      cell(row, game.player).title = game.player;
+      const bot = cell(row, game.opponent);
+      bot.title = game.opponent + " (" + game.bot + ")";
+      if (game.bot !== game.opponent.toLowerCase()) {
+        const id = document.createElement("small");
+        id.textContent = game.bot;
+        bot.append(id);
+      }
+      cell(row, game.league === "minute" ? "1 Minute" : "Fast");
+      const status = cell(row, labels[game.status], "status");
+      status.dataset.state = game.status;
+      if (game.status === "unavailable") status.title = "The host is online but isn’t offering this bot.";
+      cell(row, game.map);
+      cell(row, game.rated ? "Rated" : "Unrated");
+      cell(row, game.round);
+      cell(row, duration(now - game.updatedAt), "elapsed").title = "Waiting since " + new Date(game.updatedAt).toLocaleString();
+      row.insertCell().append(viewLink(game));
+      return row;
+    }));
+    $("empty").hidden = !!games.length;
+    $("queue-note").hidden = !games.length;
+    for (const { league, online, seenAt } of hosts) {
+      const panel = $(league);
+      const state = panel.querySelector(".status");
+      state.dataset.state = online ? "online" : "offline";
+      state.textContent = labels[state.dataset.state];
+      const count = games.filter(g => g.league === league).length;
+      panel.querySelector("p").textContent = count + " waiting · " +
+        (seenAt ? "Last check-in " + duration(now - seenAt) + " ago" : "No check-in yet");
+    }
+  }
+
+  for (const button of document.querySelectorAll(".command button")) button.onclick = async () => {
+    const code = button.previousElementSibling;
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      button.textContent = "Copied";
+    } catch {
+      window.getSelection().selectAllChildren(code);
+      button.textContent = "Selected";
+    }
+    setTimeout(() => { button.textContent = "Copy"; }, 2000);
+  };
+
   function display(data, player) {
     $("login").hidden = true;
-    $("dashboard").hidden = $("lock").hidden = false;
+    $("admin-nav").hidden = $("dashboard").hidden = $("lock").hidden = false;
+    $("games").hidden = queue;
+    $("queue").hidden = !queue;
     clearTimeout(timer);
     timer = setTimeout(() => locked(expired), data.sessionMs);
-    $("count").textContent = number.format(data.total);
+    $("waiting").textContent = data.waiting ? number.format(data.waiting) : "";
+    $("count").textContent = number.format(queue ? data.games.length : data.total);
     $("updated").textContent = "Updated " + clock.format(new Date());
+    $("notice").textContent = "";
+    if (queue) return displayQueue(data);
     const choices = data.players.map(p => new Option(p.name + " (" + p.games + ")", p.id));
     if (player && !data.players.some(p => p.id === player)) choices.push(new Option("No remaining games", player));
     $("player").replaceChildren(new Option("All players", ""), ...choices);
@@ -173,7 +255,7 @@
     const params = new URLSearchParams({ player, rating, offset, order: $("order").value });
     $("refresh").disabled = true;
     try {
-      const data = await request("games?" + params);
+      const data = await request(queue ? "queue" : "games?" + params);
       if (v !== version) return;
       if (offset && offset >= data.total) return restart();
       display(data, player);
@@ -200,7 +282,7 @@
   function poll() {
     if (!document.hidden && !$("dashboard").hidden && !$("refresh").disabled) refresh();
   }
-  setInterval(poll, 30000);
+  setInterval(poll, queue ? 10000 : 30000);
   document.addEventListener("visibilitychange", poll);
   window.addEventListener("pagehide", () => locked());
   window.addEventListener("pageshow", event => { if (event.persisted) refresh(); });

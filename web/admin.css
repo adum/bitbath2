@@ -1,6 +1,7 @@
 main { padding-block: 22px; }
 h1 { margin: 0; font: 650 1.35rem/1.25 var(--display); letter-spacing: -.025em; }
 .section-name { margin-left: 14px; padding-left: 14px; border-left: 1px solid var(--border); color: var(--muted); font-size: .87rem; }
+#waiting:not(:empty) { margin-left: 6px; padding: 0 6px; border-radius: 9px; color: var(--action); background: var(--selected); font-weight: 650; font-size: .78rem; }
 input, select, #refresh, #lock, #paging button {
   border: 1px solid var(--control-border); color: var(--text); background: var(--bg); border-radius: 4px;
   padding: 5px 10px; font-size: .85rem; line-height: 1.4;
@@ -37,7 +38,27 @@ button:disabled { opacity: .55; cursor: default; }
 .dot { display: inline-block; background: var(--green); width: 6px; height: 6px; vertical-align: middle; border-radius: 50%; margin-right: 5px; }
 .table-note { margin: 8px 0 0; font-size: .78rem; }
 .table-note + .table-note { margin-top: 2px; }
+#queue .activity-line { margin: 6px 0 18px; }
+#queue .elapsed { font-weight: 600; }
+#pending small { display: block; color: var(--muted); font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
+#empty { margin: 0; padding: 26px 10px; border-bottom: 1px solid var(--border); color: var(--muted); font-size: .9rem; text-align: center; }
+#queue h2 { margin: 30px 0 10px; font: 650 1.05rem var(--display); }
+.hosts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.hosts section { padding: 14px; border: 1px solid var(--border); border-radius: 6px; }
+.hosts h3 { display: flex; align-items: center; gap: 12px; margin: 0; font-size: .96rem; }
+.hosts p { margin: 4px 0 12px; }
+.status { color: var(--amber); font-size: .82rem; font-weight: 550; }
+.status[data-state="online"] { color: var(--green); }
+.status::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; background: currentColor; vertical-align: 1px; }
+.command { display: flex; gap: 10px; align-items: center; justify-content: space-between; padding: 8px 10px; background: var(--bg); border-radius: 4px; }
+.command code { font: .76rem/1.5 var(--mono); overflow-wrap: anywhere; text-wrap: balance; user-select: all; }
+.command code span { white-space: nowrap; }
+.command button { padding: 4px; border: 0; background: none; color: var(--action); font-size: .8rem; font-weight: 600; }
+.command button:hover { text-decoration: underline; }
 @media (max-width: 720px) {
+  .nav-inner { flex-wrap: wrap; }
+  #admin-nav { order: 1; width: 100%; margin-left: 0; min-height: 38px; }
+  .nav-inner:has(#admin-nav:not([hidden])) { padding-top: 10px; }
   #updated { display: none; }
   #refresh { margin-left: auto; }
   .heading { gap: 6px; }
@@ -45,6 +66,24 @@ button:disabled { opacity: .55; cursor: default; }
   .tools label { width: 100%; }
   #player { flex: 1; max-width: none; min-width: 0; }
   .human-table td:last-child, .human-table th:last-child { position: sticky; right: 0; background: var(--panel); box-shadow: -1px 0 var(--border); }
+}
+@media (max-width: 940px) {
+  .hosts { grid-template-columns: minmax(0, 1fr); }
+  #queue thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  #queue table, #pending { display: block; }
+  #pending tr {
+    display: grid; grid-template-columns: max-content max-content minmax(3rem, 1fr) 4.25rem 3rem; align-items: baseline;
+    gap: 4px 10px; padding: 12px 0; border-top: 1px solid var(--border);
+  }
+  #pending td { padding: 0; border: 0; font-size: .8rem; color: var(--muted); min-width: 0; }
+  #pending td:nth-child(-n+2) { grid-column: 1 / 4; max-width: none; font-size: .91rem; color: var(--text); }
+  #pending td:nth-child(2)::before { content: "vs "; color: var(--muted); font-weight: 400; }
+  #pending .elapsed { grid-area: 1 / 4 / 2 / -1; color: var(--text); }
+  #pending .elapsed::after { content: " waiting"; }
+  #pending .status { grid-area: 2 / 4 / 3 / -1; text-align: right; color: var(--amber); }
+  #pending .status[data-state="online"] { color: var(--green); }
+  #pending td:nth-child(7)::before { content: "Round "; }
+  #pending td:last-child { position: static; box-shadow: none; background: none; }
 }
 @media (max-width: 480px) {
   .readonly, .source { display: none; }

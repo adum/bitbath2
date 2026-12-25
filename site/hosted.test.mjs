@@ -204,6 +204,40 @@ test("games against bots the arena's PC hosts", async () => {
   assert.equal((await call("hosted")).data.online, false);
 });
 
+test("admin queue follows both hosts and only shows outstanding bot turns, oldest first", async () => {
+  const { env, call, runner, ana } = await setup();
+  const base = "https://bitbath.test/api/admin/";
+  const login = await worker.fetch(new Request(base + "session", {
+    method: "POST", headers: { Authorization: "Bearer runner-secret" },
+  }), env);
+  const headers = { Cookie: login.headers.get("Set-Cookie").split(";")[0] };
+  const queue = async () => (await worker.fetch(new Request(base + "queue", { headers }), env)).json();
+  assert.deepEqual((await queue()).games, []);
+  await runner("", { bots: [{ id: "gunwale", label: "Gunwale" }] });
+  await runner("/minute", { bots: [{ id: "riptide", build: builds.riptide, threads: 2 }] });
+  const fast = (await call("hosted/games", ana.token, { bot: "gunwale", seat: 1 })).data.id;
+  const minute = (await call("hosted/games", ana.token, { bot: "riptide", league: "minute", seat: 2, rated: true })).data.id;
+  assert.deepEqual((await queue()).games.map(g => g.id), [minute]);
+  assert.equal((await call("matches/" + fast + "/turns", ana.token, { revision: 0, orders: [] })).status, 200);
+  env.DB.raw.prepare("UPDATE games SET updated_at=updated_at-5000 WHERE id=?").run(minute);
+  const active = await queue();
+  assert.deepEqual(active.games.map(g => [g.id, g.player, g.bot, g.league, g.status, g.rated]), [
+    [minute, "Ana", "riptide", "minute", "online", 1], [fast, "Ana", "gunwale", "fast", "online", 0],
+  ]);
+  assert.ok(active.now - active.games[0].updatedAt >= 5000);
+  // An expired heartbeat and a live host with a different bot both leave the game waiting.
+  env.DB.raw.exec("UPDATE hosts SET seen_at=seen_at-600000 WHERE id='pc-minute'");
+  await runner("", { bots: [{ id: "other" }] });
+  const waiting = await queue();
+  assert.deepEqual(waiting.hosts.map(h => [h.league, h.online]), [["minute", false], ["fast", true]]);
+  assert.deepEqual(waiting.games.map(g => g.status), ["offline", "unavailable"]);
+  await runner("", { bots: [{ id: "gunwale" }] });
+  assert.equal((await runner("/games/" + fast + "/turns", { revision: 1, orders: [] })).status, 200);
+  assert.deepEqual((await queue()).games.map(g => g.id), [minute]);
+  assert.equal((await call("matches/" + minute + "/resign", ana.token, { revision: 0 })).status, 200);
+  assert.deepEqual((await queue()).games, []);
+});
+
 test("rated 1 Minute Riptide uses its league build, clock and Elo independently of Fast", async () => {
   const { env, call, runner, ana } = await setup();
   const minute = (path, body) => runner("/minute" + path, body);

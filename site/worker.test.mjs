@@ -323,6 +323,8 @@ test("admin access is separate from player sessions and can inspect either seat 
   const before = () => db.prepare("SELECT * FROM games ORDER BY id").all().results;
   const original = before();
   assert.equal((await request("admin/games")).status, 401);
+  assert.equal((await request("admin/queue")).status, 401);
+  assert.equal((await request("admin/queue", { Authorization: "Bearer runner-secret" })).status, 401);
   assert.equal((await signIn("wrong")).status, 401);
   assert.equal((await request("admin/games?token=runner-secret")).status, 401);
   assert.equal((await request("admin/session", { Origin: "https://elsewhere.test" }, "POST")).status, 403);
@@ -331,6 +333,7 @@ test("admin access is separate from player sessions and can inspect either seat 
   }), env);
   const user = { Authorization: "Bearer " + (await player.json()).token };
   assert.equal((await request("admin/games", user)).status, 401);
+  assert.equal((await request("admin/queue", user)).status, 401);
   assert.equal((await request("admin/games/" + human + "/replay", user)).status, 401);
   const login = await signIn("runner-secret");
   assert.equal(login.status, 200);
@@ -344,6 +347,16 @@ test("admin access is separate from player sessions and can inspect either seat 
   const data = await response.json();
   assert.ok(data.sessionMs > 0 && data.sessionMs <= 3600000);
   assert.equal(data.total, 4);
+  assert.equal(data.waiting, 1);
+  assert.equal((await (await get("games?player=a")).json()).waiting, 1);
+  const queue = await get("queue");
+  assert.equal(queue.headers.get("Cache-Control"), "no-store");
+  const pending = await queue.json();
+  assert.ok(pending.sessionMs > 0 && pending.sessionMs <= 3600000);
+  assert.deepEqual(pending.games.map(g => [g.id, g.status]), [[hosted, "offline"]]);
+  assert.doesNotMatch(JSON.stringify(pending), /private|writer|@example|runner-secret|header|api_state/);
+  assert.equal((await request("admin/queue", admin, "POST")).status, 405);
+  assert.equal((await request("admin/queue", { ...admin, Origin: "https://elsewhere.test" })).status, 403);
   assert.deepEqual(data.games.map(g => g.source), ["Human", "Hosted", "Browser", "API"]);
   assert.deepEqual(data.players.map(p => [p.name, p.games]), [["Alice", 3], ["Bob", 2]]);
   assert.doesNotMatch(JSON.stringify(data), /private|writer|@example|runner-secret/);
@@ -371,12 +384,14 @@ test("admin access is separate from player sessions and can inspect either seat 
   assert.match(logout.headers.get("Set-Cookie"), /Max-Age=0/);
   env.BITBATH_ADMIN_TOKEN = "separate-secret";
   assert.equal((await get("games")).status, 401);
+  assert.equal((await get("queue")).status, 401);
   assert.equal((await signIn("runner-secret")).status, 401);
   assert.equal((await signIn("separate-secret")).status, 200);
   delete env.BITBATH_ADMIN_TOKEN;
   delete env.BITBATH_RUNNER_TOKEN;
   assert.equal((await signIn("undefined")).status, 503);
   assert.equal((await get("games")).status, 503);
+  assert.equal((await get("queue")).status, 503);
 });
 
 test("upgrade replays settled games once, in ledger order, on independent ladders", async () => {

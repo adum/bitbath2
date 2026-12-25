@@ -16,6 +16,10 @@
   <div class="site-width nav-inner">
     <a class="brand" href="/" aria-label="Bitbath home"><img src="mark.svg" width="26" height="26" alt="">Bitbath</a>
     <span class="section-name">Admin</span>
+    <nav id="admin-nav" aria-label="Admin" hidden>
+      <a id="games-link" href="admin.html">Games in progress</a>
+      <a id="queue-link" href="admin.html?view=queue">Bot queue <span id="waiting"></span></a>
+    </nav>
     <a class="source" href="humans.html">Human scoreboard</a>
     <button type="button" id="lock" hidden>Lock</button>
   </div>
@@ -40,32 +44,65 @@
       <span id="updated"></span>
       <button type="button" id="refresh">Refresh</button>
     </div>
-    <div class="tools">
-      <label>Player <select id="player"><option value="">All players</option></select></label>
-      <div class="filters" role="group" aria-label="Rating filter">
-        <button type="button" data-rating="all" aria-pressed="true">All</button>
-        <button type="button" data-rating="rated" aria-pressed="false">Rated</button>
-        <button type="button" data-rating="unrated" aria-pressed="false">Unrated</button>
-      </div>
-      <select id="order" aria-label="Sort by last update">
-        <option value="newest">Newest first</option>
-        <option value="oldest">Oldest first</option>
-      </select>
-    </div>
     <p id="notice" role="status"></p>
-    <div class="table-scroll">
-      <table class="human-table" aria-label="Games in progress">
-        <thead><tr><th>Player</th><th>Opponent</th><th>Source</th><th>Map</th><th>Mode</th><th>Round</th><th>Cities</th><th>Army</th><th>Last saved</th><th aria-label="Inspect game"></th></tr></thead>
-        <tbody id="rows"></tbody>
-      </table>
+    <div id="queue" hidden>
+      <p class="activity-line">Human games waiting for a desktop bot’s move, oldest first. Refreshes every 10 seconds.</p>
+      <div class="table-scroll">
+        <table class="human-table" aria-label="Games waiting for a desktop bot">
+          <thead><tr><th>Player</th><th>Bot</th><th>League</th><th>Host status</th><th>Map</th><th>Mode</th><th>Round</th><th>Waiting</th><th aria-label="Inspect game"></th></tr></thead>
+          <tbody id="pending"></tbody>
+        </table>
+      </div>
+      <p id="empty" hidden>No human games are waiting for a bot.</p>
+      <p class="table-note" id="queue-note">Online means the host has checked in and offers this bot. A game stays here until the bot submits its move or the game ends.</p>
+      <h2>Desktop hosts</h2>
+      <div class="hosts">
+        <section id="minute">
+          <h3>1 Minute <span class="status"></span></h3>
+          <p class="table-note"></p>
+          <div class="command">
+            <code>python benchmark.py host <span>--league minute</span> <span>--jobs 2</span> <span>--cpus 4</span></code>
+            <button type="button" aria-label="Copy 1 Minute host command">Copy</button>
+          </div>
+        </section>
+        <section id="fast">
+          <h3>Fast <span class="status"></span></h3>
+          <p class="table-note"></p>
+          <div class="command">
+            <code>python benchmark.py host <span>--league fast</span></code>
+            <button type="button" aria-label="Copy Fast host command">Copy</button>
+          </div>
+        </section>
+      </div>
+      <p class="table-note">To bring a host online, run its command from the repository on the arena PC with Docker running.</p>
     </div>
-    <div id="paging" hidden>
-      <button type="button" id="previous">Previous</button>
-      <span id="page"></span>
-      <button type="button" id="next">Next</button>
+    <div id="games">
+      <div class="tools">
+        <label>Player <select id="player"><option value="">All players</option></select></label>
+        <div class="filters" role="group" aria-label="Rating filter">
+          <button type="button" data-rating="all" aria-pressed="true">All</button>
+          <button type="button" data-rating="rated" aria-pressed="false">Rated</button>
+          <button type="button" data-rating="unrated" aria-pressed="false">Unrated</button>
+        </div>
+        <select id="order" aria-label="Sort by last update">
+          <option value="newest">Newest first</option>
+          <option value="oldest">Oldest first</option>
+        </select>
+      </div>
+      <div class="table-scroll">
+        <table class="human-table" aria-label="Games in progress">
+          <thead><tr><th>Player</th><th>Opponent</th><th>Source</th><th>Map</th><th>Mode</th><th>Round</th><th>Cities</th><th>Army</th><th>Last saved</th><th aria-label="Inspect game"></th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div id="paging" hidden>
+        <button type="button" id="previous">Previous</button>
+        <span id="page"></span>
+        <button type="button" id="next">Next</button>
+      </div>
+      <p class="table-note">City and army totals show the player first. <span class="dot"></span> marks the active side in human and hosted games.</p>
+      <p class="table-note">Boards open in a new tab with both sides visible. The list refreshes every 30 seconds.</p>
     </div>
-    <p class="table-note">City and army totals show the player first. <span class="dot"></span> marks the active side in human and hosted games.</p>
-    <p class="table-note">Boards open in a new tab with both sides visible. The list refreshes every 30 seconds.</p>
   </section>
 </main>
 <script src="admin.js"></script>
