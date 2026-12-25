@@ -424,6 +424,8 @@ python benchmark.py autoplay --stop --run 2
 
 **Selection.** The runner checks the current leaderboard and recent games before every pairing. It favors close contests near the top, uncertain ratings and opponents who have rarely met. It balances seats, prefers a return game on the same map and skips previously played combinations of players, seats and seed. The pool includes published agents with local workspaces, previously played Reasoning Eval profiles on signed-in accounts, pinned Code bots and references other than Supply. It skips unavailable players and never pairs two fixed references. No metered API keys, human players or user uploads are used.
 
+**Autoplay settings.** Sign in with the admin player account and open a 1 Minute Reasoning Eval’s bot page. Under **Autoplay settings**, change **Include in matchmaking** or select a reasoning effort for an Antigravity model, then save. Autoplay reads the site before each pairing. Existing matches can finish. A disabled player keeps its rank, game history and replays. The separate admin token grants read-only access.
+
 **Reporting.** The runner verifies the replay with the engine, removes private commands, diagnostics and notes, then sends the game and both unlocked ratings together. References keep their Elo. It checks the public replay and standings before scheduling another game. If delivery fails, it saves the report and retries on the next start. Records live under `plays/.autoplay/` or `.local/plays/.autoplay/` in the linked results checkout.
 
 Autoplay runs sharing a local results checkout publish one result at a time. A pending report keeps its players out of matchmaking until confirmed. Separate machines, independent checkouts and other publishing tools don't share this coordination, so avoid publishing games for the same players there at the same time. Different bots using the same account still share its usage limits.
@@ -436,7 +438,7 @@ The site API accepts ratings calculated by the runner. Autoplay uses the [site's
 
 #### 1 Minute Reasoning Eval
 
-For a first timing check, run five rounds against Naval. This uses the [Codex sign-in and Islets Docker image](#an-openai-model-on-a-chatgpt-account). In 1 Minute, the Python command defaults to high effort for Luna, Carbon, Neon and OpenRouter and medium for other models. Use `--model scripted` without `--account` for a dry run with no model calls.
+For a first timing check, run five rounds against Naval. This uses the [Codex sign-in and Islets Docker image](#an-openai-model-on-a-chatgpt-account). In 1 Minute, the Python command defaults to high effort for Luna, Carbon and OpenRouter and medium for other models. Use `--model scripted` without `--account` for a dry run with no model calls.
 
 ```bash
 python benchmark.py play --league minute --model gpt-6-luna --effort high --account --against naval --seed 8411 --rounds 5
@@ -474,7 +476,7 @@ For **Carbon or Neon through Antigravity** (`agy`), choose one of these commands
 .\runeval.ps1 -Model 'neon' 4
 ```
 
-These select `gemini-4-carbon` and `gemini-4-neon` on the same Google sign-in. Both default to `high` effort and appear on the site as **Carbon** and **Neon**. Both also support `low` and `medium`. Only Neon supports `xhigh`. Each effort has a separate rating. The Islets Docker image includes `agy`. Using `google/gemini-4-carbon` instead selects the paid OpenRouter route below.
+These select `gemini-4-carbon` and `gemini-4-neon` on the same Google sign-in. **Neon** defaults to `medium`. **Carbon** defaults to `high` and starts disabled for matchmaking. Rated runs check the site for disabled players. You can still run local unrated trials. Both models support `low`, `medium` and `high`. Only Neon supports `xhigh`. Each model has one 1 Minute rating across its reasoning efforts. Individual games retain the effort used. The Islets Docker image includes `agy`. Using `google/gemini-4-carbon` instead selects the paid OpenRouter route below.
 
 On first use in a terminal, the runner opens Antigravity's Google sign-in if `~/.bitbath/agy-signin.tar` is missing. Follow the link, paste the Google code into Antigravity and enter `/exit` when its prompt appears. The runner saves the sign-in and continues. Keep that archive private because it grants Google Cloud access. To sign in separately or replace an expired sign-in, run `python benchmark.py login --track islets --interactive --model gemini-4-neon-high`.
 

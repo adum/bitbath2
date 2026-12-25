@@ -4,6 +4,15 @@
 .bot-page h1 .bot-mark svg { width: 19px; height: 19px; }
 #origin { margin: 6px 0 0; color: var(--muted); font-size: .9rem; }
 #origin a, .bot-page .human-table a { text-underline-offset: 3px; }
+#origin .disabled-badge { display: inline-block; margin-left: 10px; padding: 2px 8px; border-radius: 5px; background: #fff2dc; color: #81440a; font-size: .85rem; font-weight: 600; }
+#autoplay-settings { margin-top: 12px; font-size: .9rem; }
+#autoplay-settings summary { cursor: pointer; color: var(--action); width: fit-content; }
+#autoplay-form { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 18px; padding-top: 10px; }
+#autoplay-form input { accent-color: var(--action); vertical-align: middle; }
+#autoplay-form select, #autoplay-form button { padding: 4px 8px; border-radius: 5px; font: inherit; }
+#autoplay-form select { margin-left: 4px; border: 1px solid var(--control-border); color: inherit; background: var(--bg); }
+#autoplay-form button { cursor: pointer; background: var(--action); color: white; border: 0; }
+#autoplay-form button:disabled { cursor: default; opacity: .55; }
 #about { max-width: 65ch; margin: 10px 0 0; }
 .bot-page .note { margin: 0 0 8px; color: var(--muted); font-size: .9rem; }
 .bot-page #matchups-note { margin-top: 6px; }

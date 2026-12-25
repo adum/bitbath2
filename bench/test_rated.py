@@ -2165,12 +2165,14 @@ class ThroughTheRunner(unittest.TestCase):
                 mock.patch.object(minute, "eval_site", return_value=site), contextlib.redirect_stdout(io.StringIO()):
             play.play(arguments(*args))
         game, = rated.counted(minute.HAND_GROUP)
-        self.assertEqual((game["model"], game["provider"], game["effort"]), (model, "agy", "high"))
+        effort = "medium" if name == "Neon" else "high"
+        self.assertEqual((game["model"], game["provider"], game["effort"]), (model, "agy", effort))
+        self.assertIn(f"{model}-{effort}-agy-hand", game["id"])
         self.assertIn("agy", game)
         self.assertNotIn("codex", game)
         player, = site.players.values()
         self.assertEqual((player["id"], player["name"], player["type"], player["games"]),
-                         (f"{model}-high-agy-hand", name, "reasoning-eval", 1))
+                         (f"{model}-agy-hand", name, "reasoning-eval", 1))
         self.assertTrue(player["provisional"])
 
     def test_minute_luna_shares_schedule_and_rating_across_codex_efforts_only(self):

@@ -304,7 +304,40 @@ function localDatabase(withGuests = false, wanted = () => true) {
   };
 }
 
-test("only the designated account's active browser session grants read-only admin access", async () => {
+test("only the designated account's active browser session can change eval matchmaking", async () => {
+  const env = { DB: localDatabase(), BITBATH_ADMIN_TOKEN: "admin-secret", BITBATH_KEY_SECRET: "key-secret" };
+  const call = (path, headers, body) => worker.fetch(new Request("https://game.test/api/" + path, {
+    method: "POST", headers, body: JSON.stringify(body),
+  }), env);
+  const bot = "gemini-4-carbon-agy-hand", change = { bot, effort: "medium", disabled: false };
+  env.DB.exec(`INSERT INTO league_players(league, bot, name, type, rating)
+    VALUES ('minute', '${bot}', 'Carbon', 'reasoning-eval', 574)`);
+  const signup = await call("account/register", {}, { name: "Adum", email: "player@example.test", password: "demo" });
+  const ordinary = { Authorization: "Bearer " + (await signup.json()).token };
+  const login = await call("admin/session", { Authorization: "Bearer admin-secret" }, {});
+  const viewer = { Cookie: login.headers.get("Set-Cookie").split(";")[0] };
+  for (const headers of [{}, ordinary, viewer])
+    assert.equal((await call("admin/autoplay", headers, change)).status, 403);
+  env.DB.exec(`DELETE FROM sessions; UPDATE accounts SET id='${adminAccountId}' WHERE name='Adum';`);
+  const session = await call("account/login", {}, { login: "Adum", password: "demo" });
+  const admin = { Authorization: "Bearer " + (await session.json()).token };
+  assert.equal((await call("admin/autoplay", { ...admin, Origin: "https://elsewhere.test" }, change)).status, 403);
+  for (const invalid of [{ effort: "xhigh" }, { effort: null }, { disabled: 0 }])
+    assert.equal((await call("admin/autoplay", admin, { ...change, ...invalid })).status, 400);
+  assert.equal((await call("admin/autoplay", admin, { bot: "naval", disabled: true })).status, 404);
+  const board = async () => (await (await worker.fetch(new Request(
+    "https://game.test/api/arena/standings?league=minute"), env)).json()).players.find(p => p.id === bot);
+  assert.equal((await board()).disabled, true);
+  for (const disabled of [false, true]) {
+    assert.equal((await call("admin/autoplay", admin, { ...change, disabled })).status, 200);
+    const row = await board();
+    assert.deepEqual([row.rating, row.disabled, row.autoplayEffort], [574, disabled, "medium"]);
+  }
+  env.DB.exec("UPDATE sessions SET expires=1");
+  assert.equal((await call("admin/autoplay", admin, change)).status, 403);
+});
+
+test("only the designated account's active browser session can inspect private games", async () => {
   const env = { DB: localDatabase(), BITBATH_ADMIN_TOKEN: "admin-secret", BITBATH_KEY_SECRET: "key-secret" };
   const call = (path, token, body) => worker.fetch(new Request("https://game.test/api/" + path, {
     method: body ? "POST" : "GET", headers: token ? { Authorization: "Bearer " + token } : {},

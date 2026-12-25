@@ -127,6 +127,13 @@
       "when": 1797973375505,
       "tag": "0017_upload_leagues",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1798224071483,
+      "tag": "0018_autoplay_settings",
+      "breakpoints": true
     }
   ]
 }

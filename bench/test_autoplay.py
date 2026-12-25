@@ -95,6 +95,41 @@ with autoruns.slot_lock() as number, ExitStack() as seats:
         available = matchmaker.players(board, models, {"undertow"})
         self.assertEqual([p.id for p in available], ["undertow", "agent-lake"])
 
+    def test_site_overrides_previous_effort_and_rechecks_disabled_between_matches(self):
+        neon, carbon = "gemini-4-neon-agy-hand", "gemini-4-carbon-agy-hand"
+        site = Site(player(neon, kind="reasoning-eval"), player(carbon, kind="reasoning-eval"),
+                    player("naval", kind="reference"))
+        site.rows[neon].update(autoplayEffort="medium", disabled=False)
+        site.rows[carbon].update(autoplayEffort="high", disabled=True)
+        records = [dict(model="gemini-4-" + model, effort="high", provider="agy", opponent="naval",
+                        side=1, seed=8411, rated=dict(season=minute.HAND_GROUP)) for model in ("neon", "carbon")]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(play, "PLAYS", Path(tmp)), \
+                mock.patch.object(matchmaker.signin, "saved", return_value=Path(__file__)), \
+                mock.patch.object(autoplay, "local_records", return_value=records), \
+                mock.patch.object(autoruns, "busy", return_value=False), mock.patch.object(minute, "BUILDS", {}):
+            pool, _ = autoplay.available(code_only=False)
+            game, = autoplay.schedule(site, pool, Path(tmp))
+            self.assertEqual(game.ids, ("naval", neon))
+            self.assertIn("gemini-4-neon-medium-agy-hand", game.name)
+            self.assertEqual(game.seats[1].profile["effort"], "medium")
+            self.assertEqual(pool[neon]["effort"], "high")
+            with mock.patch.object(rated, "whose", return_value=rated.record_identity(records[0])), \
+                    mock.patch.object(play, "runner", return_value="runner"):
+                _, setup = automatch.model_setup(game.seats[1], 80)
+                self.assertEqual((setup.model, setup.effort), ("gemini-4-neon", "medium"))
+            site.rows[neon]["disabled"] = True
+            site.rows[carbon].update(disabled=False, autoplayEffort="low")
+            game, = autoplay.schedule(site, pool, Path(tmp))
+            self.assertEqual(game.ids, ("naval", carbon))
+            self.assertEqual(game.seats[1].profile["effort"], "low")
+
+    def test_disabled_eval_cannot_start_a_rated_run(self):
+        carbon = "gemini-4-carbon-agy-hand"
+        board = dict(map="islets", league="minute", players=[dict(id=carbon, disabled=True)])
+        with mock.patch.object(minute.urllib.request, "urlopen", return_value=io.StringIO(json.dumps(board))), \
+                self.assertRaisesRegex(BenchmarkError, "disabled"):
+            minute.ratings(["naval"], player=carbon)
+
 
 class Watching(unittest.TestCase):
     def setUp(self):

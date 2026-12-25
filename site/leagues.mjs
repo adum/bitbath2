@@ -1,6 +1,7 @@
 import leagues from "../web/leagues.js";
 import ranked from "../web/ranked-maps.js";
 import minuteNames from "../bench/minute-names.json" with { type: "json" };
+import agyModels from "../bench/agy-models.json" with { type: "json" };
 import { backfillRatings, ratedAccounts } from "./ratings.mjs";
 import { ratingThreshold } from "./rating-model.mjs";
 
@@ -30,6 +31,24 @@ function profileName(league, { id, type, name }) {
     ? minuteNames[id] : name.trim();
 }
 
+function efforts(id) {
+  const model = id.endsWith("-agy-hand") && id.slice(0, -"-agy-hand".length);
+  return Object.hasOwn(agyModels, model) ? agyModels[model] : [];
+}
+
+export async function setAutoplay(db, data) {
+  const { bot, disabled, effort = null } = data ?? {};
+  if (typeof bot !== "string" || typeof disabled !== "boolean" ||
+      (efforts(bot).length ? !efforts(bot).includes(effort) : effort !== null))
+    return json({ error: "Invalid matchmaking settings." }, 400);
+  const saved = await db.prepare(`INSERT INTO autoplay_settings (bot, disabled, effort)
+    SELECT bot, ?, ? FROM league_players WHERE league='minute' AND type='reasoning-eval' AND bot=?
+    ON CONFLICT (bot) DO UPDATE SET disabled=excluded.disabled, effort=excluded.effort RETURNING bot`)
+    .bind(+disabled, effort, bot).first();
+  if (!saved) return json({ error: "Unknown 1 Minute reasoning eval." }, 404);
+  return json({ disabled, autoplayEffort: effort });
+}
+
 // A new game against a Fast entry uses its latest published Elo. The
 // tournament table is the fallback until the runner posts an update.
 export async function fastEvalRatings(db) {
@@ -45,16 +64,22 @@ async function roster(db, map, league) {
     ...u, id: u.bot, name: u.name + " v" + u.version, kind: "guest", type: "code",
     provisional: u.deviation != null && u.deviation > ratingThreshold(league, "code"),
   });
-  const { results } = await db.prepare(`SELECT bot AS id, name, type, rating, seconds, deviation, rating_low, rating_high
-    FROM league_players WHERE league=?`)
+  const { results } = await db.prepare(`SELECT p.bot AS id, name, type, rating, seconds, deviation, rating_low, rating_high,
+      a.disabled, a.effort
+    FROM league_players p LEFT JOIN autoplay_settings a ON a.bot=p.bot AND p.league='minute'
+    WHERE p.league=?`)
     .bind(league).all();
   // Fast's original Coding Evals already have tournament records. Apply a
   // newer estimate to the same row so those games still count exactly once.
   const entries = new Map(field.filter(p => leagues.isEval(p.type)).map(p => [p.id, p]));
-  for (const { deviation, rating_low, rating_high, ...p } of results) {
+  for (const { deviation, rating_low, rating_high, disabled, effort, ...p } of results) {
     const entry = entries.get(p.id);
     const player = entry ?? { kind: p.type, games: 0, wins: 0, draws: 0, losses: 0 };
     Object.assign(player, p, { name: profileName(league, p) });
+    if (league === "minute" && p.type === "reasoning-eval") {
+      player.disabled = !!disabled;
+      if (effort) Object.assign(player, { autoplayEffort: effort, efforts: efforts(p.id) });
+    }
     if (deviation != null) {
       Object.assign(player, { deviation, interval: [rating_low, rating_high],
         provisional: !leagues.locked(p) && deviation > ratingThreshold(league, p.type) });

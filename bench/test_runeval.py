@@ -68,10 +68,10 @@ class RunEval(unittest.TestCase):
                 self.assertEqual(play.provider_of(google), "opencode")
                 self.assertEqual((free.model, free.effort, free.max_cost, free.publish_each, free.max_games),
                                  ("openrouter/openai/gpt-oss-120b:free", "low", 1.25, False, 2))
-                self.assertEqual(vars(neon), {**vars(opus), "model": "gemini-4-neon"})
+                self.assertEqual(vars(neon), {**vars(opus), "model": "gemini-4-neon", "effort": "medium"})
                 self.assertEqual(play.provider_of(neon), "agy")
                 self.assertEqual((xhigh.model, xhigh.effort, xhigh.publish_each), ("gemini-4-neon", "xhigh", False))
-                self.assertEqual(vars(carbon), {**vars(neon), "model": "gemini-4-carbon"})
+                self.assertEqual(vars(carbon), {**vars(opus), "model": "gemini-4-carbon"})
                 self.assertEqual(play.provider_of(carbon), "agy")
                 self.assertEqual(vars(medium), {**vars(carbon), "effort": "medium", "max_games": 2, "publish_each": False})
                 self.assertEqual((opus.model, play.provider_of(opus), opus.effort, opus.max_games),

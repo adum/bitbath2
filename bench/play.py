@@ -493,7 +493,7 @@ def play(args):
         if args.new_token and not args.publish_each:
             raise BenchmarkError("--new-token needs --publish-each")
     if args.effort is None and not getattr(args, "agent", None):
-        high = args.league == minute.LEAGUE and (args.model == "gpt-6-luna" or args.model in agy.EFFORTS
+        high = args.league == minute.LEAGUE and (args.model in ("gpt-6-luna", "gemini-4-carbon")
                                                  or (args.model or "").startswith("openrouter/"))
         args.effort = "high" if high else "medium"
     if args.league == minute.LEAGUE and not getattr(args, "agent", None):
@@ -995,7 +995,7 @@ def add_arguments(p):
     p.add_argument("--provider", default="openai", choices=("openai", "openrouter"),
                    help="OpenRouter runs vendor/model through OpenCode. A model ID starting with openrouter/ "
                         "selects it automatically.")
-    p.add_argument("--effort", help="reasoning effort (high for Luna, Carbon, Neon and OpenRouter in 1 Minute, "
+    p.add_argument("--effort", help="reasoning effort (high for Luna, Carbon and OpenRouter in 1 Minute, "
                                     "medium otherwise)")
     p.add_argument("--seed", type=int, default=1, help="the map's seed (default: 1)")
     p.add_argument("--side", type=int, default=1, choices=(1, 2), help="which player the model is; 1 moves first (default: 1)")
@@ -1034,7 +1034,7 @@ def add_arguments(p):
     p.add_argument("--rated", action="store_true",
                    help="play missing games from both seats, starting with the weakest reference bots by default. "
                         "Use --max-cost for API use or --account with --max-plan. In 1 Minute, Luna on Codex "
-                        "shares one rating across reasoning efforts")
+                        "and each Gemini model on Antigravity share their own rating across reasoning efforts")
     add_plan_arguments(p)
     p.add_argument("--max-games", type=int, metavar="N",
                    help="with --rated, the most games that this run plays, the weakest bots' first (default: as many "

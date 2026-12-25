@@ -69,6 +69,10 @@ def publish_locked(site, directory, cache_path):
     overlay = play.read_json(overlay_path) or {}
     cache = play.read_json(cache_path) or {}
     cache.update(overlay)
+    for key in list(cache):
+        profile = minute.profile_id(key)
+        if profile != key:
+            cache.setdefault(profile, cache.pop(key))
     if name not in have:
         if (*ids, game["seed"]) in matchmaker.history(site).values():
             raise BenchmarkError(f"Another match already occupies this fixture: {name}")
@@ -208,7 +212,7 @@ class Session:
         self.recover()
         if args.sync or self.stop.exists():
             return
-        pool, builds = available(self.site, args.code_only)
+        pool, builds = available(args.code_only)
         new = 0
         failed = set()
         while not self.stop.exists() and (args.max_games is None or new < args.max_games):
@@ -245,7 +249,7 @@ class Session:
                 self.state["match"] = None
 
 
-def available(site, code_only):
+def available(code_only):
     builds = {}
     if play_store.LINKED:
         for name in minute.BUILDS:
@@ -254,8 +258,10 @@ def available(site, code_only):
             except BenchmarkError as e:
                 uploads.say(str(e))
     models = {} if code_only else matchmaker.profiles(local_records())
-    pool = matchmaker.players(matchmaker.standings(site), models, builds)
-    return {p.id: p.profile for p in pool}, builds
+    # Keep local capabilities even when a player is currently disabled. Each
+    # scheduling pass applies the latest site settings to these profiles.
+    bots = (key for key in minute.ORDER if key not in minute.BUILDS or key in builds)
+    return {**dict.fromkeys(bots), **models}, builds
 
 
 def local_records():
@@ -344,7 +350,7 @@ def command(args):
     site = rated.site()
     if args.dry_run:
         site.call(minute.RUNNER_GAMES)
-        pool, _ = available(site, args.code_only)
+        pool, _ = available(args.code_only)
         with autoruns.coordinate():
             matches = schedule(site, pool, root, announce=True)
         if not matches:

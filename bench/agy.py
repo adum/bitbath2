@@ -2,6 +2,7 @@
 
 import json
 import sys
+from pathlib import Path
 
 from . import signin, tracks
 from .harnesses import AGY_TOKEN, RESTORE_SIGNIN, Harness, agy_hooks, agy_settings
@@ -10,10 +11,7 @@ from .sandbox import ROOT, BenchmarkError, archive_of
 from .through import SEAT, Through, named
 from .through import Room as AnyRoom
 
-EFFORTS = {
-    "gemini-4-carbon": ("low", "medium", "high"),
-    "gemini-4-neon": ("low", "medium", "high", "xhigh"),
-}
+EFFORTS = json.loads(Path(__file__).with_name("agy-models.json").read_text(encoding="utf-8"))
 
 
 def validate(model, effort):

@@ -172,8 +172,12 @@ async function botGames(env, bot, url) {
     delete g.missingStart;
   }
   // The original seat in each game name retains the effort used for that replay.
-  if (season === publication("minute") && bot === leagues.luna) {
-    for (const g of games.results) g.effort = g.name.match(/-gpt-6-luna-([a-z]+)-codex-hand-vs-/)?.[1];
+  if (season === publication("minute") && (bot === leagues.luna || bot.endsWith("-agy-hand"))) {
+    for (const g of games.results) {
+      for (const [seat, effort] of g.name.matchAll(/(?:gpt-6-luna|gemini-4-(?:carbon|neon))-([a-z]+)-(?:codex|agy)-hand/g)) {
+        if (leagues.profileId(seat, league) === bot) g.effort = effort;
+      }
+    }
   }
   return json({ season, bot, games: games.results, people: people.results, ratingHistory: changes?.results ?? [] });
 }

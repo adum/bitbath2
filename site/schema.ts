@@ -148,6 +148,13 @@ export const leaguePlayers = sqliteTable("league_players", {
   ratingHigh: integer("rating_high"),
 }, (p) => [primaryKey({ columns: [p.league, p.bot] })]);
 
+// 1 Minute matchmaking settings are independent of runner rating updates.
+export const autoplaySettings = sqliteTable("autoplay_settings", {
+  bot: text("bot").primaryKey(),
+  disabled: integer("disabled", { mode: "boolean" }).notNull().default(false),
+  effort: text("effort"),
+});
+
 // Timed players and rated uploads share the Islets leaderboard. Each
 // uploaded version has its own bot ID. Publications can include many games.
 export const botRatingChanges = sqliteTable("bot_rating_changes", {

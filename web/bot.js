@@ -1,4 +1,4 @@
-/* global BitbathLeagues, TypeTips, RankedMaps, ISLETS_STANDINGS, ISLETS_HAND_STANDINGS, ISLETS_AGENT_STANDINGS, MICRO_STANDINGS, BitbathBotIndex, BitbathBots, RatingHistory */
+/* global BitbathLeagues, TypeTips, RankedMaps, ISLETS_STANDINGS, ISLETS_HAND_STANDINGS, ISLETS_AGENT_STANDINGS, MICRO_STANDINGS, BitbathBotIndex, BitbathBots, RatingHistory, PlayerAccount */
 "use strict";
 // A bot's page: where it stands on a map's leaderboard, how it does against
 // each other bot, its tournament games with their replays (site/arena.mjs),
@@ -106,6 +106,54 @@
     return response.json();
   }
 
+  function autoplaySettings(bot, origin) {
+    const status = el("span");
+    origin.append(status);
+    const panel = $("autoplay-settings"), form = $("autoplay-form"), result = $("autoplay-result");
+    const enabled = $("autoplay-enabled"), effort = $("autoplay-effort"), save = form.querySelector("button");
+    const options = bot.efforts ?? [];
+    for (const value of options) effort.add(new Option(value, value));
+    $("effort-label").hidden = !options.length;
+    function show() {
+      status.className = bot.disabled ? "disabled-badge" : "";
+      status.textContent = bot.disabled ? "Matchmaking disabled" :
+        bot.autoplayEffort ? " · " + bot.autoplayEffort + " reasoning effort" : "";
+      enabled.checked = !bot.disabled;
+      effort.value = bot.autoplayEffort ?? "";
+      save.disabled = true;
+      panel.hidden = !PlayerAccount.adminSession;
+    }
+    show();
+    window.addEventListener("bitbath-account", show);
+    form.onchange = () => {
+      result.textContent = "";
+      save.disabled = enabled.checked === !bot.disabled && effort.value === (bot.autoplayEffort ?? "");
+    };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const session = PlayerAccount.adminSession;
+      if (!session || save.disabled) return;
+      enabled.disabled = effort.disabled = save.disabled = true;
+      result.textContent = "Saving…";
+      try {
+        const response = await fetch("/api/admin/autoplay", {
+          method: "POST", headers: { Authorization: "Bearer " + session.token, "Content-Type": "application/json" },
+          body: JSON.stringify({ bot: id, disabled: !enabled.checked, effort: effort.value || null }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Couldn’t save these settings.");
+        Object.assign(bot, data);
+        show();
+        result.textContent = "Saved for future matches.";
+      } catch (error) {
+        result.textContent = error.message;
+        save.disabled = false;
+      } finally {
+        enabled.disabled = effort.disabled = false;
+      }
+    };
+  }
+
   function header(bot, indexed, bots) {
     const title = bot?.name ?? indexed?.name ?? BitbathBots.name(id);
     document.title = title + " | Bitbath";
@@ -129,6 +177,7 @@
     if (program) origin.append(" · through " + program + (versions?.length ? " " + versions.join(", ") : ""));
     const language = indexed?.language;
     if (language) origin.append(" · " + (LANGUAGES[language] ?? language));
+    if (league === "minute" && type === "reasoning-eval" && bot) autoplaySettings(bot, origin);
     if (agent) {
       $("about").textContent = "This agent plans and gives orders, writes and runs programs, and can study completed games. " +
         "It keeps its code and strategy notes between matches. It has up to " + number.format(model.limits.seconds / 60) +

@@ -55,7 +55,10 @@ class Match:
 
     @property
     def name(self):
-        a, b = self.ids
+        # The replay records the effort actually played. Reservations, ratings
+        # and fixture history use the stable IDs in self.ids.
+        a, b = (rated.player_name(p.profile["model"], p.profile["effort"], "agy")
+                if p.profile and p.profile.get("provider") == "agy" else p.id for p in self.seats)
         return f"auto-{self.seed}-{a}-vs-{b}"
 
     def describe(self):
@@ -98,7 +101,7 @@ def profiles(records):
                 and p.get("effort") and (path.parent / "workspace.json").is_file()):
             found[agent.player_id(name)] = dict(agent=name, model=p["model"], effort=p["effort"],
                                                 provider=p["provider"])
-    # The latest rated record supplies the actual effort, including shared Luna profiles.
+    # Use the latest rated effort as a fallback when the site has no preference.
     for record in records:
         if record["rated"]["season"] == minute.HAND_GROUP and available.get(record["provider"]):
             found[rated.rating_player(record)] = dict(agent=None, model=record["model"], effort=record["effort"],
@@ -108,6 +111,8 @@ def profiles(records):
 
 def players(board, models, builds):
     for key, row in board.items():
+        if row.get("disabled"):
+            continue
         kind = row["type"]
         if kind == "reference":
             if key not in minute.ORDER or key in minute.BUILDS or key == "supply":
@@ -119,8 +124,11 @@ def players(board, models, builds):
             continue
         value = row.get("rating")
         if isinstance(value, (int, float)) and math.isfinite(value):
+            profile = models.get(key)
+            if profile and kind == "reasoning-eval" and row.get("autoplayEffort"):
+                profile = dict(profile, effort=row["autoplayEffort"])
             yield Player(key, row["name"], kind, math.floor(value + .5),
-                         0 if kind == "reference" else row.get("deviation") or 150, models.get(key))
+                         0 if kind == "reference" else row.get("deviation") or 150, profile)
 
 
 def fixtures(online, records):

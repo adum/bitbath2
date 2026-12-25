@@ -73,6 +73,9 @@ elseif ($Model -match '^(?:gemini-4-)?(?<name>neon|carbon)(?:-(?<level>low|mediu
         }
         $Effort = $Matches['level']
     }
+    elseif ($Model -eq 'gemini-4-neon' -and -not $PSBoundParameters.ContainsKey('Effort')) {
+        $Effort = 'medium'
+    }
 }
 
 $runnerArgs = @(

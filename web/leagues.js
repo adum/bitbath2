@@ -6,9 +6,13 @@ const BitbathLeagues = (() => {
   function pageLeague(params) {
     return params.get("map") === "micro" || params.get("league") === "fast" ? "fast" : "minute";
   }
-  // Existing effort-specific Luna links open the same 1 Minute profile.
+  // Effort-specific bookmarks still open the shared 1 Minute profile.
   const luna = "gpt-6-luna-codex-hand";
-  const profileId = (id, league) => league === "minute" && /^gpt-6-luna-[a-z]+-codex-hand$/.test(id) ? luna : id;
+  function profileId(id, league) {
+    if (league !== "minute") return id;
+    if (/^gpt-6-luna-[a-z]+-codex-hand$/.test(id)) return luna;
+    return id.replace(/^(gemini-4-(?:carbon|neon))-(?:low|medium|high|xhigh)-agy-hand$/, "$1-agy-hand");
+  }
   const groups = {
     competitors: ["human", "code", "agent"],
     benchmarks: ["coding-eval", "reasoning-eval", "reference"],

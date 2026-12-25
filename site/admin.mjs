@@ -1,5 +1,7 @@
 import { adminAccountId, digest, hex, matches, overLimit, random, tokenHash, utf8 } from "./auth.mjs";
 import { host } from "./hosted.mjs";
+import { setAutoplay } from "./leagues.mjs";
+import { bodyOf } from "./player-api.mjs";
 
 const json = (data, status = 200, headers = {}) => Response.json(data, {
   status, headers: { "Cache-Control": "no-store", ...headers },
@@ -113,7 +115,13 @@ export async function adminApi(env, request, url, replay) {
     const value = expires + "." + random(16);
     return json({ expires }, 200, cookie(value + "." + await signature(secret, value), lifetime));
   }
-  const expires = await accountExpiry(env.DB, request) ?? (secret && await sessionExpiry(request, secret));
+  const account = await accountExpiry(env.DB, request);
+  // Token sign-in grants read-only access. Changes require the admin's player account.
+  if (path === "autoplay" && request.method === "POST") {
+    if (!account) return error("Sign in with the admin account to change matchmaking.", 403);
+    return setAutoplay(env.DB, await bodyOf(request));
+  }
+  const expires = account ?? (secret && await sessionExpiry(request, secret));
   if (!expires && !secret) return error("Sign in with an admin account. Token access is not configured.", 503);
   if (!expires) return error("Sign in to view games.", 401);
   if (request.method !== "GET") return error("Read-only access.", 405);

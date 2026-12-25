@@ -1,0 +1,4 @@
+{
+  "gemini-4-carbon": ["low", "medium", "high"],
+  "gemini-4-neon": ["low", "medium", "high", "xhigh"]
+}

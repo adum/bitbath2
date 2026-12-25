@@ -48,7 +48,12 @@ def opponents(selected, *, matchmake=False):
     return names
 
 
-def ratings(names, url=None):
+def profile_id(key):
+    """Map earlier 1 Minute AGY seat IDs to their shared profiles."""
+    return re.sub(r"^(gemini-4-(?:carbon|neon))-(?:low|medium|high|xhigh)-agy-hand$", r"\1-agy-hand", key)
+
+
+def ratings(names, url=None, *, player=None):
     """Snapshot the league's own opponent ratings at the start of the run."""
     url = (url or os.environ.get("BITBATH_SITE") or uploads.SITE).rstrip("/")
     request = urllib.request.Request(url + "/api/arena/standings?league=minute",
@@ -61,11 +66,13 @@ def ratings(names, url=None):
         raise BenchmarkError(f"Could not read 1 Minute standings from {url}: {e}") from None
     if table.get("league") != LEAGUE or table.get("map") != "islets":
         raise BenchmarkError("Unexpected leaderboard for 1 Minute")
+    if players.get(player, {}).get("disabled"):
+        raise BenchmarkError(f"{player} is disabled for matchmaking on the site")
     result = {}
     for name in names:
-        player = players.get(name, {})
-        value = player.get("rating")
-        if (player.get("type") != ("code" if name in BUILDS else "reference") or
+        opponent = players.get(name, {})
+        value = opponent.get("rating")
+        if (opponent.get("type") != ("code" if name in BUILDS else "reference") or
                 not isinstance(value, (int, float)) or not math.isfinite(value)):
             raise BenchmarkError(f"No 1 Minute rating for {name}")
         result[name] = math.floor(value + 0.5)

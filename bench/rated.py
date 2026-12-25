@@ -2,7 +2,8 @@
 `python benchmark.py play --rated`, `--standings`, and `--publish`.
 
 A player is usually a model at one reasoning effort. In 1 Minute, Luna
-through Codex shares one rating and schedule across efforts. A
+through Codex and each Antigravity model keep one rating and schedule
+per model across efforts. A
 model reached through its provider's program on an account (`--account`,
 through.py) is a player of its own, apart from the same model at the same
 effort behind the API: it needn't play the same, and its name says which it
@@ -64,7 +65,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import agent, minute, play as games, play_store, tracks
+from . import agent, agy, minute, play as games, play_store, tracks
 from .entrant import Entrant
 from .kit import seeds_of
 from .models import cost
@@ -110,7 +111,8 @@ def player_name(model, effort, provider=None):
 
 def rating_identity(season, model, effort, provider):
     """Keep the actual effort on the game, even when efforts share a rating."""
-    if season == minute.HAND_GROUP and (model, provider) == ("gpt-6-luna", "codex"):
+    if season == minute.HAND_GROUP and ((model, provider) == ("gpt-6-luna", "codex")
+                                        or (provider == "agy" and model in agy.EFFORTS)):
         effort = None
     return model, effort, provider
 
@@ -169,7 +171,13 @@ def maps(track, count):
 def records(season):
     """The record of every rated game of a season of them, oldest first."""
     found = (games.read_json(path) for path in play_store.records(games.PLAYS))
-    return [r for r in found if r and (r.get("rated") or {}).get("season") == season]
+    rows = [r for r in found if r and (r.get("rated") or {}).get("season") == season]
+    # Earlier autoplay journals name an opposing Gemini eval by its old seat ID.
+    if season in (minute.HAND_GROUP, minute.GROUP):
+        for r in rows:
+            if r["rated"].get("autoplay"):
+                r["opponent"] = minute.profile_id(r["opponent"])
+    return rows
 
 
 def turn_limits(agents, timed):
@@ -737,7 +745,8 @@ def play_rated(args):
         bots = minute.opponents(selected, matchmake=getattr(args, "matchmake", False))
         if args.publish_each:
             publisher = site() if name else minute.eval_site(args)
-        season, elo = minute.BOARD, minute.ratings(bots, url=publisher.url if publisher else None)
+        profile = None if name else player_name(*rating_identity(minute.HAND_GROUP, args.model, args.effort, provider))
+        season, elo = minute.BOARD, minute.ratings(bots, url=publisher.url if publisher else None, player=profile)
     else:
         season, elo = leaderboard(ROOT, track, agents=bool(name))
         bots = [selected] if selected else [bot for stage in STAGES[track] for bot in stage]

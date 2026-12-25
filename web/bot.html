@@ -19,6 +19,15 @@
   <div class="profile-head"><h1 id="name">Bot</h1><a class="play-map" id="play-bot" hidden>Play against it</a></div>
   <p id="origin"></p>
   <p id="about" hidden></p>
+  <details id="autoplay-settings" hidden>
+    <summary>Autoplay settings</summary>
+    <form id="autoplay-form">
+      <label><input type="checkbox" id="autoplay-enabled"> Include in matchmaking</label>
+      <label id="effort-label" hidden>Reasoning effort <select id="autoplay-effort"></select></label>
+      <button type="submit" disabled>Save</button>
+      <span id="autoplay-result" role="status"></span>
+    </form>
+  </details>
   <p id="status" role="status">Loading…</p>
   <div id="details" hidden>
     <dl class="profile-stats">

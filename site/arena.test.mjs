@@ -320,6 +320,46 @@ test("existing 1 Minute results use GPT 6.3 Astra without renaming the separate 
   assert.equal(players.find(p => p.id === "agent-astra").name, "Astra");
 });
 
+test("AGY autoplay settings preserve the original links, standings, efforts and history", async () => {
+  const migration = "0018_autoplay_settings.sql";
+  const env = { DB: localDatabase(Infinity, migration), BITBATH_RUNNER_TOKEN: "runner-secret" };
+  const oldNeon = "gemini-4-neon-high-agy-hand", oldCarbon = "gemini-4-carbon-high-agy-hand";
+  const neon = "gemini-4-neon-agy-hand", carbon = "gemini-4-carbon-agy-hand";
+  for (const [id, name, rating] of [[oldNeon, "Neon", 749], [oldCarbon, "Carbon", 574]]) {
+    env.DB.prepare(`INSERT INTO league_players (league, bot, name, type, rating)
+      VALUES ('minute', ?, ?, 'reasoning-eval', ?)`).bind(id, name, rating).run();
+  }
+  const add = (game, a, b) => env.DB.prepare(`INSERT INTO arena_games
+    (season, name, p1, p2, seed, winner, round, reason, replay, published_at, started_at)
+    VALUES ('islets-minute', ?, ?, ?, 8411, 1, 7, 'elimination', 'saved', 1, 1)`).bind(game, a, b).run();
+  const original = "auto-8411-" + oldNeon + "-vs-" + oldCarbon;
+  add(original, oldNeon, oldCarbon);
+  env.DB.migrate(migration);
+  const get = async path => (await worker.fetch(new Request("https://test/api/arena/" + path + "?league=minute"), env)).json();
+  const board = async () => (await get("standings")).players.filter(p => p.id.startsWith("gemini-4-"));
+  assert.deepEqual((await board()).map(p => [p.id, p.rating, p.games, p.disabled, p.autoplayEffort]),
+    [[neon, 749, 1, false, "medium"], [carbon, 574, 1, true, "high"]]);
+  for (const [id, old, rating] of [[neon, oldNeon, 749], [carbon, oldCarbon, 574]]) {
+    const profile = await get("bots/" + old);
+    assert.deepEqual(profile, await get("bots/" + id));
+    assert.deepEqual(profile.ratingHistory.map(p => p.elo), [rating]);
+    assert.deepEqual(profile.games.map(g => [g.name, g.p1, g.p2, g.effort]), [[original, neon, carbon, "high"]]);
+    assert.equal(leagues.profileId(old, "fast"), old);
+  }
+  add("auto-8412-naval-vs-gemini-4-neon-medium-agy-hand", "naval", neon);
+  assert.deepEqual((await get("bots/" + neon)).games.map(g => g.effort), ["high", "medium"]);
+  const submit = id => worker.fetch(new Request("https://test/api/runner/games", {
+    method: "POST", headers: { Authorization: "Bearer runner-secret" },
+    body: JSON.stringify({ league: "minute", players: [{ id, name: "Neon", type: "reasoning-eval",
+      disabled: true, autoplayEffort: "low", rating: 800 }], games: [] }),
+  }), env);
+  assert.equal((await submit(oldNeon)).status, 400);
+  assert.equal((await submit("gemini-4-neon-medium-agy-hand")).status, 400);
+  assert.equal((await submit(neon)).status, 200);
+  const updated = (await board()).find(p => p.id === neon);
+  assert.deepEqual([updated.rating, updated.games, updated.disabled, updated.autoplayEffort], [800, 2, false, "medium"]);
+});
+
 test("older runner uploads keep the short Opus 5.6 profile name while updating its rating", async () => {
   const env = { DB: localDatabase(), BITBATH_RUNNER_TOKEN: "runner-secret" };
   const id = "claude-opus-5-6-high-cc-hand";
@@ -468,14 +508,15 @@ test("league publications have independent ratings, records, replays, and paged 
 });
 
 // D1 as worker.test.mjs fakes it: every migration, in order, in memory.
-function localDatabase(through = Infinity) {
+function localDatabase(through = Infinity, skip = "") {
   const db = new DatabaseSync(":memory:");
   const migrations = new URL("./drizzle/", import.meta.url);
   const migrate = file => db.exec(readFileSync(new URL(file, migrations), "utf8"));
   // Historical fixture cutoffs restrict the published games, not the columns
   // that the current bot profile queries.
-  for (const file of readdirSync(migrations).filter(n => n.endsWith(".sql") &&
-    (parseInt(n, 10) <= through || n.endsWith("_arena_start_times.sql") || n.endsWith("_upload_leagues.sql"))).sort())
+  for (const file of readdirSync(migrations).filter(n => n !== skip && n.endsWith(".sql") &&
+    (parseInt(n, 10) <= through || n.endsWith("_arena_start_times.sql") || n.endsWith("_upload_leagues.sql")
+      || n.endsWith("_autoplay_settings.sql"))).sort())
     migrate(file);
   return {
     migrate,
