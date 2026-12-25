@@ -9,6 +9,7 @@
   <title>Games in progress | Bitbath admin</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="home.css">
+  <link rel="stylesheet" href="account.css">
   <link rel="stylesheet" href="admin.css">
 </head>
 <body>
@@ -20,6 +21,7 @@
       <a id="games-link" href="admin.html">Games in progress</a>
       <a id="queue-link" href="admin.html?view=queue">Bot queue <span id="waiting"></span></a>
     </nav>
+    <button type="button" data-account>Log in</button>
     <a class="source" href="humans.html">Human scoreboard</a>
     <button type="button" id="lock" hidden>Lock</button>
   </div>
@@ -28,7 +30,8 @@
   <form id="login" method="post" hidden>
     <svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="4" y="10" width="16" height="12" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></svg>
     <h1>Games in progress</h1>
-    <p>Inspect any player’s latest saved position. Access is read-only and lasts one hour.</p>
+    <p id="account-prompt"><button type="button" data-account>Log in</button> with an admin account or use a token for one hour of read-only access.</p>
+    <p id="account-denied" hidden>You're signed in without admin access. An admin token grants read-only access for one hour.</p>
     <label for="token">Admin token</label>
     <input type="password" id="token" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="token-help">
     <small id="token-help">Use the shared runner token unless a separate admin token is configured.</small>
@@ -105,6 +108,7 @@
     </div>
   </section>
 </main>
+<script src="account.js"></script>
 <script src="admin.js"></script>
 </body>
 </html>

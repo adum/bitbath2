@@ -65,7 +65,9 @@ The leaderboard ranks players by the rounded mean after their first result. A qu
 
 The [Bot queue](https://bitbath-arena.adum.workers.dev/admin?view=queue) lists human games waiting for a desktop bot to move, oldest first. It refreshes every 10 seconds. **Offline** means the league has no active host. **Bot not hosted** means the host is online but isn't offering that opponent. **Online** means the host offers the bot. A turn remains in the queue while it runs. Each league has a copyable [host command](#hosted-bots) for the arena PC.
 
-Sign in with the shared runner token (`BITBATH_RUNNER_TOKEN`). Setting a separate `BITBATH_ADMIN_TOKEN` Worker secret replaces the runner token for admin access. With neither secret set, access is disabled. The site exchanges the token for a one-hour, read-only cookie scoped to the admin API. **Lock** clears it from this browser. Close any private boards you have already opened.
+The designated admin account can open **Bot queue** from its own profile or go straight to either admin page while logged in. The server checks the account ID and active browser session on each read. Logging out ends that access. A player API key does not grant admin access.
+
+For separate token access, use `BITBATH_ADMIN_TOKEN` or, if unset, `BITBATH_RUNNER_TOKEN`. Without either secret, token sign-in is disabled. The site exchanges the token for a one-hour, read-only cookie scoped to the admin API. **Lock** clears it from this browser. Close any private boards you have already opened.
 
 The [player API](web/api-docs.html) shares accounts, game records and replays with the Play page. Its Worker runs the Rust rules engine as WebAssembly. Personal API keys are derived from the account ID and a private HMAC signing secret. Set `BITBATH_KEY_SECRET` to a stable random secret in the deployment environment (or in a local Wrangler `.dev.vars`); changing it invalidates existing keys.
 

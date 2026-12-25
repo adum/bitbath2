@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import worker from "./worker.mjs";
+import { adminAccountId } from "./auth.mjs";
 import { Match } from "./game-runtime.mjs";
 import { againstBot, againstHuman, estimate, prior } from "./rating-model.mjs";
 import Engine from "../web/engine.js";
@@ -303,7 +304,47 @@ function localDatabase(withGuests = false, wanted = () => true) {
   };
 }
 
-test("admin access is separate from player sessions and can inspect either seat without taking over", async () => {
+test("only the designated account's active browser session grants read-only admin access", async () => {
+  const env = { DB: localDatabase(), BITBATH_ADMIN_TOKEN: "admin-secret", BITBATH_KEY_SECRET: "key-secret" };
+  const call = (path, token, body) => worker.fetch(new Request("https://game.test/api/" + path, {
+    method: body ? "POST" : "GET", headers: token ? { Authorization: "Bearer " + token } : {},
+    body: body && JSON.stringify(body),
+  }), env);
+  const credentials = { name: "adum", email: "player@example.test", password: "demo" };
+  const other = await (await call("account/register", null, { ...credentials, admin: true })).json();
+  assert.ok(!other.user.admin);
+  assert.equal((await call("admin/queue", other.token)).status, 401);
+
+  // Keep the name and password, but give the fixture the real admin account ID.
+  const game = crypto.randomUUID();
+  env.DB.exec(`DELETE FROM sessions;
+    UPDATE accounts SET id='${adminAccountId}' WHERE name='adum';
+    INSERT INTO games(id,account_id,player_name,opponent,map_name,human_seat,started_at,updated_at,round,hosted_bot,active_seat,header)
+      VALUES ('${game}','${adminAccountId}','adum','Riptide','Islets',2,1,1,1,'riptide',1,'{"type":"header"}');`);
+  const login = async () => (await call("account/login", null, { login: "Adum", password: credentials.password })).json();
+  const { user, token } = await login();
+  assert.equal(user.admin, true);
+  assert.equal((await (await call("account/me", token)).json()).user.admin, true);
+  const queue = await call("admin/queue", token);
+  assert.equal(queue.status, 200);
+  assert.equal(queue.headers.get("Set-Cookie"), null);
+  assert.deepEqual((await queue.json()).games.map(g => g.id), [game]);
+  assert.equal((await call("admin/games", token)).status, 200);
+  const replay = "admin/games/" + game + "/replay";
+  assert.equal((await call(replay, token)).status, 200);
+  assert.equal((await call("games/" + game + "/replay", token)).status, 404);
+  assert.equal((await call("admin/queue", token, {})).status, 405);
+  const { key } = await (await call("account/key", token)).json();
+  assert.ok(key);
+  assert.equal((await call("admin/queue", key)).status, 401);
+  assert.equal((await call("account/logout", token, {})).status, 200);
+  for (const path of ["admin/queue", "admin/games", replay]) assert.equal((await call(path, token)).status, 401);
+  const second = await login();
+  env.DB.exec("UPDATE sessions SET expires=1");
+  assert.equal((await call("admin/queue", second.token)).status, 401);
+});
+
+test("admin token access is separate from ordinary player sessions and can inspect either seat without taking over", async () => {
   const db = localDatabase(), env = { DB: db, BITBATH_RUNNER_TOKEN: "runner-secret" };
   const [human, hosted, browser, api, done] = Array.from({ length: 5 }, () => crypto.randomUUID());
   db.exec(`INSERT INTO accounts (id,name,email,password_hash)

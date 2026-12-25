@@ -1,4 +1,4 @@
-import { digest, hex, matches, overLimit, random, utf8 } from "./auth.mjs";
+import { adminAccountId, digest, hex, matches, overLimit, random, tokenHash, utf8 } from "./auth.mjs";
 import { host } from "./hosted.mjs";
 
 const json = (data, status = 200, headers = {}) => Response.json(data, {
@@ -22,6 +22,17 @@ async function sessionExpiry(request, secret) {
   if (!match || Number(match[1]) <= Date.now()) return null;
   const expected = await signature(secret, match[1] + "." + match[2]);
   return matches(expected, match[3]) ? Number(match[1]) : null;
+}
+
+// Verify the player's session on every read. Logging out revokes access
+// immediately, without leaving a separate admin cookie behind.
+async function accountExpiry(db, request) {
+  const hash = await tokenHash(request);
+  if (!hash) return null;
+  const now = Date.now();
+  const session = await db.prepare(`SELECT expires FROM sessions
+    WHERE token_hash = ? AND account_id = ? AND expires > ?`).bind(hash, adminAccountId, now).first();
+  return session ? Math.min(session.expires, now + lifetime * 1000) : null;
 }
 
 // Match the runner's botTurn test even when the PC is offline. A turn stays
@@ -93,8 +104,8 @@ export async function adminApi(env, request, url, replay) {
 
   // An explicit admin token replaces the runner token, including on rotation.
   const secret = env.BITBATH_ADMIN_TOKEN ?? env.BITBATH_RUNNER_TOKEN;
-  if (!secret) return error("Admin access is not configured.", 503);
   if (path === "session" && request.method === "POST") {
+    if (!secret) return error("Admin token access is not configured.", 503);
     if (await overLimit(env.DB, request, "admin:", 10)) return error("Too many attempts. Try again in ten minutes.", 429);
     const supplied = request.headers.get("Authorization") || "";
     if (!matches(await digest(supplied), await digest("Bearer " + secret))) return error("Invalid admin token.", 401);
@@ -102,7 +113,8 @@ export async function adminApi(env, request, url, replay) {
     const value = expires + "." + random(16);
     return json({ expires }, 200, cookie(value + "." + await signature(secret, value), lifetime));
   }
-  const expires = await sessionExpiry(request, secret);
+  const expires = await accountExpiry(env.DB, request) ?? (secret && await sessionExpiry(request, secret));
+  if (!expires && !secret) return error("Sign in with an admin account. Token access is not configured.", 503);
   if (!expires) return error("Sign in to view games.", 401);
   if (request.method !== "GET") return error("Read-only access.", 405);
   if (path === "queue") return botQueue(env.DB, expires);

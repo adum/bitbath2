@@ -3,7 +3,7 @@
 // engine compiled to wasm (wasm/src/lib.rs) and draws the game on a canvas.
 // It also shows games as they are played in the page: play.js adds each step
 // to a replay that grows, and takes the human player's orders.
-/* global BitbathEngine, BitbathPieces */
+/* global BitbathEngine, BitbathPieces, PlayerAccount */
 "use strict";
 
 (function () {
@@ -3123,10 +3123,20 @@
     if (v.replay) buildRules();
   });
 
+  /** Only a private board on this site can receive the account session.
+   * The replay URL itself comes from the address bar. @param {string} url */
+  async function fetchReplay(url) {
+    if (!/^\/api\/admin\/games\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/replay$/i.test(url)) return fetch(url);
+    await PlayerAccount.ready;
+    const session = PlayerAccount.adminSession;
+    return fetch(url, { mode: "same-origin", redirect: "error", cache: "no-store",
+      headers: session ? { Authorization: "Bearer " + session.token } : {} });
+  }
+
   const url = new URLSearchParams(location.search).get("replay");
   if (url) {
     $("arena").scrollIntoView();
-    fetch(url)
+    fetchReplay(url)
       .then((r) => (r.ok ? r.text() : Promise.reject(new Error(url + ": HTTP " + r.status))))
       .then(text => openText(text, new URLSearchParams(location.search).get("position") === "latest"))
       .catch((e) => ($("error").textContent = String(e.message || e)));

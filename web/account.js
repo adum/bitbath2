@@ -42,6 +42,11 @@ const PlayerAccount = (() => {
     localStorage.removeItem(key);
     changed(null);
   }
+  async function logout(value) {
+    const response = await fetch("/api/account/logout", { method: "POST", headers: { Authorization: "Bearer " + value } });
+    if (!response.ok) throw new Error("Could not log out. Try again.");
+    invalidate(value);
+  }
   async function refresh() {
     await probe;
     if (local) return localSession;
@@ -187,9 +192,10 @@ const PlayerAccount = (() => {
   window.addEventListener("focus",notices);
   if (links.length || playLinks.length || gameLinks.length) setInterval(notices,30000);
   return {
-    requireUser, invalidate, ready, refresh, profileUrl,
+    requireUser, invalidate, logout, ready, refresh, profileUrl,
     /** Whether the page plays without an account. False until `ready` has found out. */
     get local() { return local; },
     get session() { return local ? localSession : session?.token === token() ? session : null; },
+    get adminSession() { const current = this.session; return current?.user.admin ? current : null; },
   };
 })();

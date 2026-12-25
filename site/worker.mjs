@@ -7,7 +7,7 @@ import { uploadsApi } from "./uploads.mjs";
 import { arenaApi } from "./arena.mjs";
 import { fastEvalRatings } from "./leagues.mjs";
 import { hostedBots, startHosted } from "./hosted.mjs";
-import { utf8, hex, random, digest, matches, overLimit } from "./auth.mjs";
+import { utf8, hex, random, digest, matches, overLimit, tokenHash, adminAccountId } from "./auth.mjs";
 import { adminApi } from "./admin.mjs";
 const finalSeq = 1000000;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -20,11 +20,6 @@ async function hashPassword(password, salt, iterations) {
   return hex(await crypto.subtle.deriveBits({ name: "PBKDF2", salt: utf8.encode(salt), iterations, hash: "SHA-512" }, key, 256));
 }
 
-async function tokenHash(request) {
-  const match = /^Bearer ([a-f0-9]{64})$/.exec(request.headers.get("Authorization") || "");
-  return match && digest(match[1]);
-}
-
 async function currentUser(db, request) {
   const hash = await tokenHash(request);
   return hash && db.prepare("SELECT a.id, a.name, a.email FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires > ?")
@@ -35,11 +30,12 @@ async function currentUser(db, request) {
 // at its ends, and its accented letters each in one piece.
 const named = text => text.normalize("NFC").replace(/\s+/g, " ").trim();
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const accountInfo = user => user.id === adminAccountId ? { ...user, admin: true } : user;
 
 async function account(db, action, request) {
   if (action === "me" && request.method === "GET") {
     const user = await currentUser(db, request);
-    return user ? json({ user, ratings: await personalRatings(db, user.id) }) : unauthorized();
+    return user ? json({ user: accountInfo(user), ratings: await personalRatings(db, user.id) }) : unauthorized();
   }
   if (action === "games" && request.method === "GET") {
     const user = await currentUser(db, request);
@@ -113,7 +109,7 @@ async function account(db, action, request) {
     return json({ error: result[1].results[0].email ? "That email is already registered."
       : "That username is taken. Choose another." }, 409);
   }
-  return json({ token, user }, action === "register" ? 201 : 200);
+  return json({ token, user: accountInfo(user) }, action === "register" ? 201 : 200);
 }
 
 function check(ok) {

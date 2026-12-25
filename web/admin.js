@@ -12,7 +12,6 @@
   if (queue) {
     document.title = "Bot queue | Bitbath admin";
     $("heading").textContent = $("login").querySelector("h1").textContent = "Bot queue";
-    $("login").querySelector("p").textContent = "See human games waiting for a desktop bot. Access is read-only and lasts one hour.";
     $("unlock").textContent = "Unlock queue";
   }
 
@@ -33,6 +32,8 @@
     $("player").replaceChildren(new Option("All players", ""));
     $("count").textContent = $("notice").textContent = $("updated").textContent = $("page").textContent = "";
     $("admin-nav").hidden = $("lock").hidden = $("dashboard").hidden = true;
+    $("account-denied").hidden = !PlayerAccount.session || !!PlayerAccount.adminSession;
+    $("account-prompt").hidden = !$("account-denied").hidden;
     $("login").hidden = false;
     $("login-error").textContent = message;
     $("token").value = "";
@@ -67,12 +68,14 @@
     }
   };
   $("lock").onclick = async () => {
+    const session = PlayerAccount.adminSession;
     locked();
     $("unlock").disabled = true;
     try {
       await request("session", { method: "DELETE" });
+      if (session) await PlayerAccount.logout(session.token);
     } catch {
-      $("login-error").textContent = "Could not end the session. Reconnect and try locking again.";
+      $("login-error").textContent = "Could not end the session. Reconnect and try again.";
     } finally {
       $("unlock").disabled = false;
     }
@@ -118,7 +121,8 @@
       };
     }
     positions.set(game.id, { updatedAt: game.updatedAt, render });
-    worker.postMessage({ id: game.id, seat: game.seat, updatedAt: game.updatedAt, admin: true });
+    worker.postMessage({ id: game.id, seat: game.seat, updatedAt: game.updatedAt, admin: true,
+      token: PlayerAccount.adminSession?.token });
   }
 
   function viewLink(game) {
@@ -227,6 +231,7 @@
   function display(data, player) {
     $("login").hidden = true;
     $("admin-nav").hidden = $("dashboard").hidden = $("lock").hidden = false;
+    $("lock").textContent = PlayerAccount.adminSession ? "Log out" : "Lock";
     $("games").hidden = queue;
     $("queue").hidden = !queue;
     clearTimeout(timer);
@@ -252,16 +257,19 @@
 
   async function refresh(signedIn = false) {
     const v = ++version, player = $("player").value;
+    const session = PlayerAccount.adminSession;
     const params = new URLSearchParams({ player, rating, offset, order: $("order").value });
     $("refresh").disabled = true;
     try {
-      const data = await request(queue ? "queue" : "games?" + params);
+      const data = await request(queue ? "queue" : "games?" + params, session ?
+        { headers: { Authorization: "Bearer " + session.token }, credentials: "omit" } : {});
       if (v !== version) return;
       if (offset && offset >= data.total) return restart();
       display(data, player);
     } catch (error) {
       if (v !== version) return;
-      if (error.status === 401) locked(signedIn || !$("dashboard").hidden ? expired : "");
+      if (error.status === 401 && session) PlayerAccount.invalidate(session.token);
+      else if (error.status === 401) locked(signedIn || !$("dashboard").hidden ? expired : "");
       else if ($("dashboard").hidden || error.status === 503) locked(error.message);
       else $("notice").textContent = "Refresh failed. " + error.message;
     } finally {
@@ -283,8 +291,14 @@
     if (!document.hidden && !$("dashboard").hidden && !$("refresh").disabled) refresh();
   }
   setInterval(poll, queue ? 10000 : 30000);
-  document.addEventListener("visibilitychange", poll);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && PlayerAccount.adminSession && $("dashboard").hidden) refresh();
+    else poll();
+  });
   window.addEventListener("pagehide", () => locked());
   window.addEventListener("pageshow", event => { if (event.persisted) refresh(); });
-  refresh();
+  PlayerAccount.ready.then(() => {
+    window.addEventListener("bitbath-account", () => { locked(); refresh(); });
+    refresh();
+  });
 })();

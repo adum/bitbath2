@@ -135,6 +135,7 @@
       }
       if (session?.user.id === id) {
         $("edit-settings").hidden = !session.token;
+        $("bot-queue").hidden = !session.user.admin;
         $("new-match").hidden = $("account-settings").hidden = false;
         $("email").textContent = session.user.email || "";
       }
@@ -167,9 +168,7 @@
     if (!session) return;
     $("logout").disabled = true; hideKey();
     try {
-      const r = await fetch("/api/account/logout", { method: "POST", headers: { Authorization: "Bearer " + session.token } });
-      if (!r.ok) throw new Error();
-      PlayerAccount.invalidate(session.token);
+      await PlayerAccount.logout(session.token);
     } catch { $("account-status").textContent = "Could not log out. Try again."; }
     finally { $("logout").disabled = false; }
   };

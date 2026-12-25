@@ -15,6 +15,7 @@ button:disabled { opacity: .55; cursor: default; }
 #login h1 { font-size: 1.6rem; }
 #login p, #login small, .tools label, #updated, #page { color: var(--muted); font-size: .85rem; }
 #login p { margin: 8px 0 22px; font-size: .95rem; }
+#account-prompt [data-account] { padding: 0; color: var(--action); font: inherit; text-decoration: underline; text-underline-offset: 3px; vertical-align: bottom; }
 #login label { font-size: .88rem; font-weight: 600; }
 #token { display: block; width: 100%; font-size: 1rem; padding-block: 8px; margin: 5px 0 7px; }
 #token-help { display: block; }

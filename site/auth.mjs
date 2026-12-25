@@ -3,6 +3,14 @@ export const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16
 export const random = size => hex(crypto.getRandomValues(new Uint8Array(size)));
 export const digest = async value => hex(await crypto.subtle.digest("SHA-256", utf8.encode(value)));
 
+// The production adum account. Display names and email addresses aren't credentials.
+export const adminAccountId = "773d879d-4a53-41fe-8154-a4020f0bc189";
+
+export async function tokenHash(request) {
+  const match = /^Bearer ([a-f0-9]{64})$/.exec(request.headers.get("Authorization") || "");
+  return match && digest(match[1]);
+}
+
 // Compare fixed-size derived keys without exiting on the first differing byte.
 export function matches(a, b) {
   let different = a.length ^ b.length;
