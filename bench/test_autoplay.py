@@ -5,15 +5,19 @@ import gzip
 import io
 import json
 import shutil
+import subprocess
+import sys
 import tempfile
+import threading
 import unittest
-from contextlib import closing, redirect_stdout
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing, redirect_stdout
 from http.client import HTTPConnection
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from bench import automatch, autoplay, manual, matchmaker, minute, play, rated, sandbox, watch
+from bench import automatch, autoplay, autoruns, manual, matchmaker, minute, play, rated, sandbox, watch
 from bench.matchmaker import Match, Player
 from bench.run import write_json
 from bench.sandbox import BenchmarkError
@@ -26,6 +30,31 @@ def player(key, elo=1800, sd=100, kind="code"):
 
 
 class Selection(unittest.TestCase):
+    def test_run_numbers_and_bot_reservations_across_processes(self):
+        root = Path(entered(self, tempfile.TemporaryDirectory()))
+        entered(self, mock.patch.object(play, "PLAYS", root))
+        child = """
+import sys
+from pathlib import Path
+from contextlib import ExitStack
+from bench import autoruns, play
+play.PLAYS = Path(sys.argv[1])
+with autoruns.slot_lock() as number, ExitStack() as seats:
+    overlap = autoruns.reserve(seats, ["fathom", "undertow"])
+    separate = autoruns.reserve(seats, ["fathom", "riptide"])
+    print(number, overlap, separate, autoruns.busy("naval"))
+"""
+        with autoruns.slot_lock() as number, ExitStack() as seats:
+            self.assertEqual(number, 1)
+            self.assertTrue(autoruns.reserve(seats, ["undertow", "naval"]))
+            result = subprocess.run([sys.executable, "-c", child, str(root)], cwd=sandbox.ROOT,
+                                    check=True, text=True, capture_output=True, timeout=20)
+            self.assertEqual(result.stdout.strip(), "2 False True True")
+            self.assertFalse(autoruns.busy("fathom"))
+        with autoruns.slot_lock() as number:
+            self.assertEqual(number, 1)
+            self.assertFalse(autoruns.busy("undertow"))
+
     def test_descriptions_label_types_without_renaming_the_bots(self):
         a = Player("agent-blue", "Blue", "agent", 1800, 100)
         b = Player("red-high-cc-hand", "Red", "reasoning-eval", 1775, 110)
@@ -207,9 +236,18 @@ class Watching(unittest.TestCase):
             self.assertFalse(json.loads(data)["running"])
             # A running standalone viewer must keep its existing address.
             port = int(url.rstrip("/").rsplit(":", 1)[1])
-            with watch.server(self.root, port, fallback=True) as second:
-                self.assertNotEqual(second.server_port, port)
-            self.assertEqual(call("/api/autoplay")[0], 200)
+            other = "2026-12-24T135700-auto-8411-naval-vs-fathom"
+            (self.root / other).mkdir()
+            shutil.copyfile(self.replay, self.root / other / "replay.bbr")
+            self.assertNotIn("game", watch.snapshot(self.root, slot=2))
+            write_json(autoruns.status_path(self.root, 2),
+                       dict(self.status, running=False, slot=2, watch=dict(game=other, seats=self.seats[::-1])))
+            with watch.background(self.root, port, slot=2) as second:
+                self.assertNotEqual(url, second)
+                with closing(HTTPConnection(second.split("/")[2], timeout=3)) as client:
+                    client.request("GET", "/api/autoplay")
+                    self.assertEqual(json.loads(client.getresponse().read())["game"], other)
+                self.assertEqual(json.loads(call("/api/autoplay")[1])["game"], self.game)
 
 
 class Site:
@@ -269,6 +307,106 @@ class Runner(unittest.TestCase):
         self.site = Site(self.a, self.b)
         self.folder = self.run / "test"
         self.cache = self.run / "ratings.json"
+
+    def test_concurrent_commands_keep_players_results_and_stops_separate(self):
+        site = Site(self.a, self.b, player("fathom"), player("naval", kind="reference"))
+        args = SimpleNamespace(status=False, stop=False, dry_run=False, sync=False,
+                               code_only=True, max_plan=80, max_games=1, no_viewer=True)
+        games = []
+
+        def run(match, directory, builds, limit, stopping, report, deliver):
+            games.append(match)
+            self.assertTrue(all(autoruns.busy(key) for key in match.ids))
+            game_file(directory, match)
+            if len(games) == 1:
+                # Start a second supervisor before the first publishes its result.
+                autoplay.command(args)
+                self.assertFalse(stopping())
+                self.assertTrue((directory / "pending.json").is_file())
+                self.assertEqual(len(site.sent), 1)
+            else:
+                self.assertTrue(set(games[0].ids).isdisjoint(match.ids))
+                self.assertFalse(site.sent)
+                autoplay.control(self.run, False)
+                self.assertIn("Run 1 | Running", self.output.getvalue())
+                self.assertIn("Run 2 | Running", self.output.getvalue())
+                with self.assertRaisesRegex(BenchmarkError, "--run NUMBER"):
+                    autoplay.control(self.run, True)
+                self.assertFalse(list(self.run.glob("stop-*")))
+                autoplay.control(self.run, True, 2)
+                self.assertTrue(stopping())
+            receipt = deliver(directory)
+            # These reservations must still be held during postgame reflection.
+            self.assertTrue(all(autoruns.busy(key) for key in match.ids))
+            return receipt
+
+        with mock.patch.object(rated, "site", return_value=site), \
+                mock.patch.object(autoplay, "available", return_value=(dict.fromkeys(site.rows), {})), \
+                mock.patch.object(automatch, "run", side_effect=run):
+            autoplay.command(args)
+        self.assertEqual(len(site.sent), 2)
+        self.assertFalse(list(self.run.glob("stop-*")))
+        states = autoruns.runs(self.run)
+        for number, game in enumerate(games, 1):
+            state = states[number]
+            self.assertEqual((state["games"], state["recovered"], state["running"]), (1, 0, False))
+            self.assertEqual(set(state["players"]), set(game.ids))
+            self.assertFalse(any(autoruns.busy(key) for key in game.ids))
+        self.assertEqual(states[1]["message"], "Finished")
+        self.assertEqual(states[2]["message"], "Stopped on request")
+
+    def test_no_free_pair_exits_and_releases_run_number(self):
+        args = SimpleNamespace(status=False, stop=False, dry_run=False, sync=False,
+                               code_only=True, max_plan=80, max_games=1, no_viewer=True)
+        with rated.hold(self.a.id), mock.patch.object(rated, "site", return_value=self.site), \
+                mock.patch.object(autoplay, "available", return_value=(dict.fromkeys(self.site.rows), {})), \
+                mock.patch.object(automatch, "run") as run:
+            with self.assertRaisesRegex(BenchmarkError, "No free rated pair"):
+                autoplay.command(args)
+            run.assert_not_called()
+            self.assertFalse(autoruns.busy("autoplay"))
+            self.assertFalse(autoruns.busy(self.b.id))
+            self.assertFalse(self.site.sent)
+
+    def test_simultaneous_publications_preserve_both_rating_updates(self):
+        other = Match((player("fathom"), player("deepwater")), 8411, 0, 1)
+        site = Site(self.a, self.b, *other.seats)
+        ready = threading.Barrier(2, timeout=10)
+
+        def finish(match):
+            folder = self.run / match.name
+            game_file(folder, match)
+            ready.wait()
+            autoplay.publish(site, folder, self.cache)
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            list(workers.map(finish, (self.game, other)))
+        self.assertEqual(len(site.sent), 2)
+        self.assertEqual(set(play.read_json(self.cache)), set(site.rows))
+        self.assertFalse(list(self.run.glob("*/pending.json")))
+
+    def test_original_runner_finishes_alongside_new_run(self):
+        other = Match((player("fathom"), player("deepwater")), 8411, 0, 1)
+        site = Site(self.a, self.b, *other.seats)
+        state = dict(run="old", running=True, watch=dict(game="2026-12-24T123456-" + self.game.name))
+        write_json(self.run / "status.json", state)
+        with rated.hold("autoplay"):
+            with self.assertRaisesRegex(BenchmarkError, "--stop --run 1"):
+                autoplay.schedule(site, dict.fromkeys(site.rows), self.run)
+            (self.run / "stop-old").touch()
+            choice, = autoplay.schedule(site, dict.fromkeys(site.rows), self.run)
+            self.assertEqual(set(choice.ids), set(other.ids))
+            game_file(self.folder, choice)
+            autoplay.publish(site, self.folder, self.cache)
+            self.assertFalse(self.cache.exists())
+            write_json(self.cache, {"another": {"games": 3}})
+        # The old runner released its OS lock. Its stale status can't block the next match.
+        folder = self.run / self.game.name
+        game_file(folder, self.game)
+        self.assertEqual(len(autoplay.schedule(site, dict.fromkeys(site.rows), self.run)), 1)
+        autoplay.publish(site, folder, self.cache)
+        self.assertEqual(set(play.read_json(self.cache)), set(site.rows) | {"another"})
+        self.assertEqual(len(autoplay.schedule(site, dict.fromkeys(site.rows), self.run)), 6)
 
     def test_acknowledgement_lost_on_server_then_restart(self):
         game_file(self.folder, self.game)

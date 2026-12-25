@@ -386,20 +386,23 @@ Run this from the repository to keep playing **Islets · 1 Minute** on the live 
 python benchmark.py autoplay
 ```
 
+**Play several games at once.** Run the same command in another terminal using the same results checkout. Each run prints its number and viewer link. Autoplay reserves both bots, including Code bots and references, from preparation through publication and any postgame reviews. Other runs pick from the remaining players. If no free pair is available, the new run exits. Use `--dry-run` to see who's reserved and preview the available matchups.
+
 **Watch in a browser.** Open the viewer link printed at startup, normally [http://127.0.0.1:8791/](http://127.0.0.1:8791/). The tab checks for completed turns every two seconds, keeps your zoom and follows the next game automatically. The viewer and terminal show each bot’s type in parentheses. The highlighted player is the bot currently thinking. **Last turn** names the bot whose moves the summary describes.
 
 The header shows how long the current bot has spent on its turn. The **Elapsed** clock tracks the whole game and stops at the result. Rewind or choose **Pause live** to inspect the board while both clocks and the highlight follow the live game. Choose **Go live** to catch up. Closing the viewer has no effect on the game.
 
-The viewer runs only on this computer. It shows the board and orders without exposing commands, agent notes or logs. Build it once with `python scripts/build_web.py`. If the port is busy, use the address shown by `--status`. To watch a run started without a viewer, run `python benchmark.py autoplay --watch` in a second terminal. Ctrl+C in that terminal stops just the viewer.
+The viewer runs only on this computer. It shows the board and orders without exposing commands, agent notes or logs. Build it once with `python scripts/build_web.py`. If the port is busy, the viewer picks a free port. Use `--status` to find each link. To watch run 2 if it started without a viewer, run `python benchmark.py autoplay --watch --run 2` in another terminal. Ctrl+C in that terminal stops just the viewer.
 
 The terminal shows the matchup, the round and armies during play, then the result, rating changes and public replay link. A running table tracks wins, draws, losses, Elo changes and pace. In a second terminal in the same checkout, check progress or request a stop.
 
 ```bash
 python benchmark.py autoplay --status
-python benchmark.py autoplay --stop
+python benchmark.py autoplay --status --run 2
+python benchmark.py autoplay --stop --run 2
 ```
 
-Ctrl+C in the running terminal also requests a stop. Leave the terminal open while the current game, publication and any [agent reviews](COMBO.md#postgame-reflection) finish. A new run starts with a fresh stop flag.
+`--status` lists every active run. When just one is running, `--stop` and `--watch` work without a number. With several running, choose one with `--run NUMBER`. Ctrl+C in a playing terminal requests a stop for that run only. Leave it open while the current game, publication and any [agent reviews](COMBO.md#postgame-reflection) finish. Numbers can be reused after exit. A new run starts with a fresh stop flag.
 
 | Option | Effect |
 | --- | --- |
@@ -409,7 +412,7 @@ Ctrl+C in the running terminal also requests a stop. Leave the terminal open whi
 | `--port 8792` | Choose the local viewer port. Use `--port 0` for a free port. |
 | `--no-viewer` | Play without starting a local server. |
 | `--max-plan 80` | Skip a model when any reported plan window is at least 80% used (the default). Games already underway finish. |
-| `--sync` | Retry pending autoplay reports and exit. |
+| `--sync` | Retry pending autoplay reports, skip players held by active runs and exit. |
 
 **Setup.** Use Node.js 22.13 or newer, the release referee (`cargo build --release -p bitbath-runner`), Docker and the Islets image (`python benchmark.py build --track islets`). The runner uses `BITBATH_RUNNER_TOKEN` or the token saved by `python benchmark.py uploads` in `~/.bitbath/runner.json`. [Link the private results checkout](COMBO.md#private-storage) to use the pinned Code revisions and saved agent workspaces.
 
@@ -417,7 +420,9 @@ Ctrl+C in the running terminal also requests a stop. Leave the terminal open whi
 
 **Reporting.** The runner verifies the replay with the engine, removes private commands, diagnostics and notes, then sends the game and both unlocked ratings together. References keep their Elo. It checks the public replay and standings before scheduling another game. If delivery fails, it saves the report and retries on the next start. Records live under `plays/.autoplay/` or `.local/plays/.autoplay/` in the linked results checkout.
 
-Run one publisher per player at a time. The existing site API accepts ratings calculated by the runner. Autoplay uses the [site's rating model](site/rating-model.mjs) starting from each player's published rating and uncertainty. It keeps the full distribution locally while the published rating, uncertainty and game count still agree. Earlier games and other modes keep their existing publication rules.
+Autoplay runs sharing a local results checkout publish one result at a time. A pending report keeps its players out of matchmaking until confirmed. Separate machines, independent checkouts and other publishing tools don't share this coordination, so avoid publishing games for the same players there at the same time. Different bots using the same account still share its usage limits.
+
+The site API accepts ratings calculated by the runner. Autoplay uses the [site's rating model](site/rating-model.mjs) starting from each player's published rating and uncertainty. It keeps the full distribution locally while the published rating, uncertainty and game count still agree. Earlier games and other modes keep their existing publication rules.
 
 ### A model playing by hand
 

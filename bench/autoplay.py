@@ -8,10 +8,11 @@ import signal
 import subprocess
 import time
 import uuid
+from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import urlencode
 
-from . import automatch, matchmaker, minute, play, play_store, rated, uploads, watch
+from . import automatch, autoruns, matchmaker, minute, play, play_store, rated, uploads, watch
 from .run import duration, now, write_json
 from .sandbox import BenchmarkError
 
@@ -19,10 +20,12 @@ from .sandbox import BenchmarkError
 def commands(parser):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--stop", action="store_true", help="finish the active game, publication and reviews, then exit")
-    mode.add_argument("--status", action="store_true", help="show the current or last run, without contacting the site")
+    mode.add_argument("--status", action="store_true", help="show all active runs or the last run, without contacting the site")
     mode.add_argument("--dry-run", action="store_true", help="preview matchups without starting games or publishing")
-    mode.add_argument("--sync", action="store_true", help="retry only this runner's pending results and exit")
+    mode.add_argument("--sync", action="store_true", help="retry unclaimed local autoplay results and exit")
     mode.add_argument("--watch", action="store_true", help="serve the local spectator page without starting games")
+    parser.add_argument("--run", dest="run_number", type=int, metavar="NUMBER",
+                        help="choose a run for --status, --stop or --watch")
     parser.add_argument("--port", type=int, default=watch.PORT, help="local spectator port (default: 8791)")
     parser.add_argument("--no-viewer", action="store_true", help="play without serving the spectator page")
     parser.add_argument("--max-games", "--games", type=int, help="stop after N new games (default: keep going)")
@@ -45,6 +48,12 @@ def estimate(seats, game, previous):
 
 
 def publish(site, directory, cache_path):
+    # Keep the board read, update, verification and cache merge in one transaction.
+    with autoruns.coordinate():
+        return publish_locked(site, directory, cache_path)
+
+
+def publish_locked(site, directory, cache_path):
     """Recovery starts by checking the site. A lost response must never score a game twice."""
     path = directory / "pending.json"
     game = json.loads(path.read_bytes())
@@ -53,7 +62,13 @@ def publish(site, directory, cache_path):
     replay = f"/api/arena/replays/{minute.BOARD}/{name}"
     decision = directory / "decision.json"
     have = set(site.call(minute.RUNNER_GAMES)["names"])
+    # An older supervisor still owns ratings.json until its final game exits.
+    # Keep new ratings separate during the overlap and merge on the next write.
+    legacy = autoruns.legacy_state(cache_path.parent)
+    overlay_path = cache_path.with_name("ratings-concurrent.json")
+    overlay = play.read_json(overlay_path) or {}
     cache = play.read_json(cache_path) or {}
+    cache.update(overlay)
     if name not in have:
         if (*ids, game["seed"]) in matchmaker.history(site).values():
             raise BenchmarkError(f"Another match already occupies this fixture: {name}")
@@ -78,8 +93,13 @@ def publish(site, directory, cache_path):
         if not row or row["games"] < expected["games"] or (row["games"] == expected["games"] and
                 (row["rating"], row.get("deviation")) != (expected["rating"], expected["deviation"])):
             raise BenchmarkError(f"The site has not confirmed {key}'s rating for {name}")
-    cache.update(result["cache"])
-    write_json(cache_path, cache)
+    if legacy:
+        overlay.update(result["cache"])
+        write_json(overlay_path, overlay)
+    else:
+        cache.update(result["cache"])
+        write_json(cache_path, cache)
+        overlay_path.unlink(missing_ok=True)
     receipt = dict(id=name, site=site.url, at=now(), before=result["before"], names=result["names"],
                    types={key: board[key]["type"] for key in ids if key in board},
                    after={p["id"]: p["rating"] for p in result["players"]},
@@ -110,16 +130,17 @@ def summary(state):
 
 
 class Session:
-    def __init__(self, root, site):
+    def __init__(self, root, site, slot=1):
         self.root, self.site = root, site
+        self.status = autoruns.status_path(root, slot)
         self.start = time.monotonic()
-        self.state = dict(run=uuid.uuid4().hex, started=now(), games=0, draws=0, rounds=0, players={},
+        self.state = dict(run=uuid.uuid4().hex, slot=slot, started=now(), games=0, draws=0, rounds=0, players={},
                           match=None, last=None, elapsed=0, running=True, recovered=0, void=0)
         self.stop = root / ("stop-" + self.state["run"])
 
     def report(self, line):
         self.state.update(message=line, elapsed=round(time.monotonic() - self.start), updated=now())
-        write_json(self.root / "status.json", self.state)
+        write_json(self.status, self.state)
         uploads.say(line)
 
     def request_stop(self, *_):
@@ -163,48 +184,65 @@ class Session:
         print(summary(self.state), flush=True)
         return receipt
 
+    def recover(self):
+        for path in sorted(self.root.glob("*/pending.json")):
+            with ExitStack() as seats:
+                with autoruns.coordinate():
+                    ids = pending_players(path)
+                    if not ids:
+                        continue
+                    if ids & autoruns.legacy_players(self.root) or not autoruns.reserve(seats, ids):
+                        self.report(f"Skipping {path.parent.name} while its players are reserved")
+                        continue
+                self.deliver(path.parent, recovered=True)
+
     def play(self, args):
         self.report("Checking the 1 Minute site and pending results")
         self.site.call(minute.RUNNER_GAMES)
         destination = self.root / "destination.json"
-        if destination.exists() and (play.read_json(destination) or {}).get("site") != self.site.url:
-            raise BenchmarkError("Autoplay records here belong to another site. Restore BITBATH_SITE before syncing")
-        write_json(destination, dict(site=self.site.url))
-        for path in sorted(self.root.glob("*/pending.json")):
-            self.deliver(path.parent, recovered=True)
+        with autoruns.coordinate():
+            if not destination.exists():
+                write_json(destination, dict(site=self.site.url))
+            elif (play.read_json(destination) or {}).get("site") != self.site.url:
+                raise BenchmarkError("Autoplay records here belong to another site. Restore BITBATH_SITE before syncing")
+        self.recover()
         if args.sync or self.stop.exists():
             return
         pool, builds = available(self.site, args.code_only)
         new = 0
         failed = set()
         while not self.stop.exists() and (args.max_games is None or new < args.max_games):
-            matches = [m for m in schedule(self.site, pool) if frozenset(m.ids) not in failed]
-            if self.stop.exists():
-                break
-            if not matches:
-                raise BenchmarkError("No playable rated pair remains. Check the linked builds and account sign-ins")
-            match = matches[0]
-            self.state["match"] = match.describe()
-            folder = self.root / (now().replace(":", "").split("+")[0] + "-" + match.name)
-            self.state["watch"] = dict(game=folder.name, seats=[dict(name=p.name, type=p.kind, elo=p.elo)
-                                                               for p in match.seats])
-            self.report(f"Preparing game {new + 1} | " + match.describe())
-            try:
-                receipt = automatch.run(match, folder, builds, args.max_plan, self.stop.exists,
-                                        self.report, self.deliver)
-                if receipt is None:
-                    break
-                new += 1
-            except automatch.Unavailable as exc:
-                self.report(str(exc))
-                pool.pop(exc.player.id)
-            except automatch.Void as exc:
-                self.state["void"] += 1
-                self.report(str(exc))
-                failed.add(frozenset(match.ids))
-                if self.state["void"] >= 3:
-                    raise BenchmarkError("Three void games. Check the referee logs before playing more") from exc
-            self.state["match"] = None
+            # Both players stay reserved through delivery and postgame reviews.
+            with ExitStack() as seats:
+                with autoruns.coordinate():
+                    matches = schedule(self.site, pool, self.root, announce=not new and not failed)
+                    if self.stop.exists():
+                        break
+                    match = next((m for m in matches if frozenset(m.ids) not in failed
+                                  and autoruns.reserve(seats, m.ids)), None)
+                    if not match:
+                        raise BenchmarkError("No free rated pair remains. Check --status, builds and account sign-ins")
+                self.state["match"] = match.describe()
+                folder = self.root / (now().replace(":", "").split("+")[0] + "-" + match.name)
+                self.state["watch"] = dict(game=folder.name, seats=[dict(name=p.name, type=p.kind, elo=p.elo)
+                                                                   for p in match.seats])
+                self.report(f"Preparing game {new + 1} | " + match.describe())
+                try:
+                    receipt = automatch.run(match, folder, builds, args.max_plan, self.stop.exists,
+                                            self.report, self.deliver)
+                    if receipt is None:
+                        break
+                    new += 1
+                except automatch.Unavailable as exc:
+                    self.report(str(exc))
+                    pool.pop(exc.player.id)
+                except automatch.Void as exc:
+                    self.state["void"] += 1
+                    self.report(str(exc))
+                    failed.add(frozenset(match.ids))
+                    if self.state["void"] >= 3:
+                        raise BenchmarkError("Three void games. Check the referee logs before playing more") from exc
+                self.state["match"] = None
 
 
 def available(site, code_only):
@@ -216,8 +254,7 @@ def available(site, code_only):
             except BenchmarkError as e:
                 uploads.say(str(e))
     models = {} if code_only else matchmaker.profiles(local_records())
-    pool = list(matchmaker.players(matchmaker.standings(site), models, builds))
-    print("Eligible players: " + ", ".join(p.label for p in pool), flush=True)
+    pool = matchmaker.players(matchmaker.standings(site), models, builds)
     return {p.id: p.profile for p in pool}, builds
 
 
@@ -225,26 +262,47 @@ def local_records():
     return rated.counted(minute.GROUP) + rated.counted(minute.HAND_GROUP)
 
 
-def schedule(site, eligible):
+def pending_players(path):
+    try:
+        game = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return set()  # Another run already confirmed this report.
+    return {game["p1"], game["p2"]}
+
+
+def schedule(site, eligible, root, *, announce=False):
+    unavailable = autoruns.legacy_players(root)
+    for path in root.glob("*/pending.json"):
+        unavailable.update(pending_players(path))
+    unavailable.update(key for key in eligible if autoruns.busy(key))
     online = matchmaker.history(site)
     records = local_records()
     board = matchmaker.standings(site)
     players = matchmaker.players(board, {k: v for k, v in eligible.items() if v}, minute.BUILDS)
-    return matchmaker.choices([p for p in players if p.id in eligible], online,
-                              matchmaker.fixtures(online, records))
+    pool = [p for p in players if p.id in eligible]
+    free = [p for p in pool if p.id not in unavailable]
+    if announce:
+        print("Available players: " + ", ".join(p.label for p in free), flush=True)
+    reserved = [p.label for p in pool if p.id in unavailable]
+    if reserved:
+        print("Reserved or awaiting publication: " + ", ".join(reserved), flush=True)
+    return matchmaker.choices(free, online, matchmaker.fixtures(online, records))
 
 
-def control(root, stop):
-    state = play.read_json(root / "status.json")
-    if not state:
+def control(root, stop, slot=None):
+    states = autoruns.select(root, slot, multiple=not stop)
+    if not states:
         print("No autoplay run here.")
         return
+    for number, state in states.items():
+        print(f"Run {number} | ", end="")
+        show_status(root, state, stop)
+    print("Pending reports (all runs):", len(list(root.glob("*/pending.json"))))
+
+
+def show_status(root, state, stop):
     flag = root / ("stop-" + state["run"])
-    try:
-        with rated.hold("autoplay"):
-            running = False
-    except BenchmarkError:
-        running = state["running"]
+    running = state["running"]
     if running and stop:
         flag.touch()
     # A running older supervisor still prints "Name (Elo)" in its saved status.
@@ -266,27 +324,31 @@ def control(root, stop):
         if state["message"] != state["result"]:
             print(state["result"])
         print("Last replay:", state["last"])
-    print("Pending reports:", len(list(root.glob("*/pending.json"))))
 
 
 def command(args):
     root = play_store.live(play.PLAYS) / ".autoplay"
+    slot = getattr(args, "run_number", None)
+    if slot is not None and not (args.status or args.stop or getattr(args, "watch", False)):
+        raise BenchmarkError("Use --run NUMBER with --status, --stop or --watch")
     if args.status or args.stop:
-        return control(root, args.stop)
+        return control(root, args.stop, slot)
     port = getattr(args, "port", watch.PORT)
     if not 0 <= port <= 65535:
         raise BenchmarkError("Choose a port from 0 to 65535")
     if getattr(args, "watch", False):
-        return watch.serve(root, port)
+        number = next(iter(autoruns.select(root, slot)), 1)
+        return watch.serve(root, port, slot=number)
     if (args.max_games is not None and args.max_games < 1) or not 1 <= args.max_plan <= 100:
         raise BenchmarkError("Give a positive game count and a plan percentage from 1 to 100")
     site = rated.site()
     if args.dry_run:
         site.call(minute.RUNNER_GAMES)
         pool, _ = available(site, args.code_only)
-        matches = schedule(site, pool)
+        with autoruns.coordinate():
+            matches = schedule(site, pool, root, announce=True)
         if not matches:
-            raise BenchmarkError("No eligible pairs")
+            raise BenchmarkError("No free eligible pairs. Check --status for active games")
         print(f"Preview only. {len(matches)} possible pairings, most interesting first:")
         for m in matches[:5]:
             print(" ", m.describe())
@@ -296,13 +358,14 @@ def command(args):
     root.mkdir(parents=True, exist_ok=True)
     if args.sync or getattr(args, "no_viewer", False):
         port = None
-    with rated.hold("autoplay"), watch.background(root, port) as viewer:
-        session = Session(root, site)
+    with autoruns.slot_lock() as number, watch.background(root, port, slot=number) as viewer:
+        session = Session(root, site, number)
         session.state["viewer"] = viewer
         old = signal.signal(signal.SIGINT, session.request_stop)
         message = "Finished"
         try:
-            print("Islets 1 Minute | rated | stop with python benchmark.py autoplay --stop", flush=True)
+            print(f"Run {number} | Islets 1 Minute | rated | stop with "
+                  f"python benchmark.py autoplay --stop --run {number}", flush=True)
             session.play(args)
             if session.stop.exists():
                 message = "Stopped on request"

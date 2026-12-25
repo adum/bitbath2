@@ -104,66 +104,59 @@ def review(match, seats, report):
 
 
 def run(match, directory, builds, limit, stopping, report, publish):
-    """Keep both workspace locks through reflection. Never stop the referee on a plan check."""
+    """Play a reserved pair. Never stop the referee on a plan check."""
     binary = play.runner()
     seats = {}
-    with ExitStack() as locks:
-        for p in sorted(match.seats, key=lambda seat: seat.id):
-            if p.profile:
-                try:
-                    locks.enter_context(rated.hold(p.id))
-                except BenchmarkError as e:
-                    raise Unavailable(p, e) from e
-        with ExitStack() as stack:
-            commands, hashes, models = prepare(stack, match, limit, builds, report)
-            if stopping():
-                return None
-            directory.mkdir(parents=True)
-            for i, (args, setup, room) in models.items():
-                p, other = match.seats[i], match.seats[1-i]
-                metadata = dict(player=p.id, season=minute.GROUP if setup.agent else minute.HAND_GROUP,
-                                league=minute.LEAGUE, opponent_rating=other.elo, stage=1,
-                                opponent_sha256=hashes[1-i], autoplay=match.name, opponent_type=other.kind)
-                game = play.begin(setup, other.id, match.seed, i + 1, name=p.id,
-                                  play_id=directory.name + f"-p{i+1}", rated=metadata,
-                                  room=room, other=commands[1-i] or other.id)
-                if game.code:
-                    stack.callback(game.code.close)
-                commands[i] = play.player_command(game.directory / "settings.json")
-                seats[i] = args, setup, game
-            if stopping():
-                for _, setup, game in seats.values():
-                    play.finish(setup, game, "stopped before the first turn")
-                return None
-            start = time.monotonic()
-            report(f"Playing {match.describe()}")
-            code = referee(binary, directory, match, commands, report)
-            elapsed = time.monotonic() - start
-            replay = directory / "replay.bbr"
-            header, end = play.replay_ends(replay)
-            void = None
-            if code or not end:
-                void = f"no complete result from the referee (exit {code})"
-            elif not minute.clocks(header) or end["reason"] not in play.ENDINGS:
-                void = f"invalid clock or non-league ending ({end['reason']})"
-            for i, (_, _, game) in seats.items():
-                if replay.exists():
-                    shutil.copyfile(replay, game.directory / "replay.bbr")
-                summary = play.read_json(game.directory / "summary.json") or {}
-                void = void or play.void(summary, end, i + 1, match.ids[1-i])
-            if not void:
-                public = minute.verified_game(replay, binary, match.name, match.seed, list(match.ids),
-                                              [p.name for p in match.seats])
+    with ExitStack() as stack:
+        commands, hashes, models = prepare(stack, match, limit, builds, report)
+        if stopping():
+            return None
+        directory.mkdir(parents=True)
+        for i, (args, setup, room) in models.items():
+            p, other = match.seats[i], match.seats[1-i]
+            metadata = dict(player=p.id, season=minute.GROUP if setup.agent else minute.HAND_GROUP,
+                            league=minute.LEAGUE, opponent_rating=other.elo, stage=1,
+                            opponent_sha256=hashes[1-i], autoplay=match.name, opponent_type=other.kind)
+            game = play.begin(setup, other.id, match.seed, i + 1, name=p.id,
+                              play_id=directory.name + f"-p{i+1}", rated=metadata,
+                              room=room, other=commands[1-i] or other.id)
+            if game.code:
+                stack.callback(game.code.close)
+            commands[i] = play.player_command(game.directory / "settings.json")
+            seats[i] = args, setup, game
+        if stopping():
             for _, setup, game in seats.values():
-                play.finish(setup, game, void)
-            write_json(directory / "match.json", dict(id=match.name, seed=match.seed, seats=match.ids,
-                       builds=hashes, journals=[game.directory.name for _, _, game in seats.values()],
-                       seconds=round(elapsed, 1), void=void))
-            if void:
-                raise Void(f"Void game: {void}. See {directory}")
-            # Only a verified public replay goes in the outbox. Keep it until the site confirms it.
-            write_json(directory / "pending.json", public)
-        try:
-            return publish(directory)
-        finally:
-            review(match, seats, report)
+                play.finish(setup, game, "stopped before the first turn")
+            return None
+        start = time.monotonic()
+        report(f"Playing {match.describe()}")
+        code = referee(binary, directory, match, commands, report)
+        elapsed = time.monotonic() - start
+        replay = directory / "replay.bbr"
+        header, end = play.replay_ends(replay)
+        void = None
+        if code or not end:
+            void = f"no complete result from the referee (exit {code})"
+        elif not minute.clocks(header) or end["reason"] not in play.ENDINGS:
+            void = f"invalid clock or non-league ending ({end['reason']})"
+        for i, (_, _, game) in seats.items():
+            if replay.exists():
+                shutil.copyfile(replay, game.directory / "replay.bbr")
+            summary = play.read_json(game.directory / "summary.json") or {}
+            void = void or play.void(summary, end, i + 1, match.ids[1-i])
+        if not void:
+            public = minute.verified_game(replay, binary, match.name, match.seed, list(match.ids),
+                                          [p.name for p in match.seats])
+        for _, setup, game in seats.values():
+            play.finish(setup, game, void)
+        write_json(directory / "match.json", dict(id=match.name, seed=match.seed, seats=match.ids,
+                   builds=hashes, journals=[game.directory.name for _, _, game in seats.values()],
+                   seconds=round(elapsed, 1), void=void))
+        if void:
+            raise Void(f"Void game: {void}. See {directory}")
+        # Only a verified public replay goes in the outbox. Keep it until the site confirms it.
+        write_json(directory / "pending.json", public)
+    try:
+        return publish(directory)
+    finally:
+        review(match, seats, report)

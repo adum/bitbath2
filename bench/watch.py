@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import manual, matchmaker, play
+from . import autoruns, manual, matchmaker, play
 from .sandbox import BenchmarkError
 
 PORT = 8791
@@ -71,19 +71,21 @@ def public_seats(info):
     return seats
 
 
-def snapshot(root, since=None):
-    state = play.read_json(root / "status.json") or {}
+def snapshot(root, since=None, *, slot=1):
+    state = play.read_json(autoruns.status_path(root, slot)) or {}
     info = state.get("watch")
     if info:
         game = info["game"]
         seats = public_seats(info)
-    else:
+    elif slot == 1 and state and "slot" not in state:
         # A standalone viewer can also attach to a run started before watch support.
         game = max((p.name for p in root.glob("*-auto-*") if GAME.fullmatch(p.name)), default="")
         match = re.match(r"P1 (.+?) \((\d+)\) vs P2 (.+?) \((\d+)\) on (\d+) \|", state.get("match") or "")
         seats = []
         if match and f"-auto-{match[5]}-" in game:
             seats = [dict(name=match[i], elo=int(match[i+1])) for i in (1, 3)]
+    else:
+        game = ""
     data = dict(running=bool(state.get("running")), games=state.get("games", 0),
                 reviewing=state.get("message", "").startswith("Reviewing "))
     if not GAME.fullmatch(game):
@@ -122,7 +124,8 @@ class Handler(manual.ViewerHandler):
             self.end_headers()
         elif url.path == "/api/autoplay":
             try:
-                data = snapshot(self.server.root, parse_qs(url.query).get("since", [None])[0])
+                data = snapshot(self.server.root, parse_qs(url.query).get("since", [None])[0],
+                                slot=self.server.slot)
             except (OSError, ValueError, KeyError, IndexError, TypeError):
                 return self.respond(503)
             self.server.last_poll = time.monotonic()
@@ -147,7 +150,7 @@ class Server(ThreadingHTTPServer):
         super().server_bind()
 
 
-def server(root, port, *, fallback=False):
+def server(root, port, *, fallback=False, slot=1):
     if not (manual.WEB / "bitbath_wasm.js").is_file():
         raise BenchmarkError("Build the viewer with python scripts/build_web.py")
     try:
@@ -155,9 +158,10 @@ def server(root, port, *, fallback=False):
     except OSError as exc:
         if fallback and port:
             print(f"Spectator port {port} is busy. Choosing a free port.", flush=True)
-            return server(root, 0)
+            return server(root, 0, slot=slot)
         raise BenchmarkError(f"Cannot serve the viewer on port {port} ({exc}). Choose another --port") from exc
     http.root = root
+    http.slot = slot
     http.last_poll = None
     http.stopped = threading.Event()
     http.address = f"127.0.0.1:{http.server_port}"
@@ -166,8 +170,8 @@ def server(root, port, *, fallback=False):
     return http
 
 
-def serve(root, port):
-    with server(root, port) as http:
+def serve(root, port, *, slot=1):
+    with server(root, port, fallback=True, slot=slot) as http:
         try:
             http.serve_forever()
         except KeyboardInterrupt:
@@ -175,12 +179,12 @@ def serve(root, port):
 
 
 @contextmanager
-def background(root, port):
+def background(root, port, *, slot=1):
     if port is None:
         yield None
         return
     try:
-        http = server(root, port, fallback=True)
+        http = server(root, port, fallback=True, slot=slot)
     except BenchmarkError as exc:
         print(f"Continuing without a new viewer. {exc}", flush=True)
         yield None
