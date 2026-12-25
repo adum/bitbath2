@@ -4,7 +4,7 @@ import itertools
 import math
 import random
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -147,11 +147,13 @@ def choices(pool, online, seen):
     pool = list(pool)
     lead = max((p.elo for p in pool), default=0)
     balance = Counter()
-    pairs = Counter()
+    maps = defaultdict(set)
+    used = set()
     for a, b, seed in seen:
         balance[a] += 1
         balance[b] -= 1
-        pairs[a, b] += 1
+        maps[a, b].add(seed)
+        used.add(seed)
     recent = list(online.values())[:8]
     activity = Counter(p for a, b, _ in recent for p in (a, b))
     matches = []
@@ -159,17 +161,22 @@ def choices(pool, online, seen):
         if a.kind == b.kind == "reference":
             continue
         x, y = a.id, b.id
-        # Prefer the return game of a pair, then the less-used first seat overall.
-        def direction(first, second):
-            seed = minute.FIRST_SEED
-            while (first, second, seed) in seen:
-                seed += 1
-            return seed, pairs[first, second], balance[first] - balance[second]
-
-        forward, reverse = direction(x, y), direction(y, x)
-        if reverse < forward or (reverse == forward and random.choice((False, True))):
+        forward, reverse = maps[x, y], maps[y, x]
+        # A map played in just one direction still needs the opposite seats.
+        # Older schedules can have several such maps. Finish those in seed order.
+        pending = forward ^ reverse
+        if pending:
+            seed = min(pending)
+            swap = seed in forward
+        else:
+            seed = random.randrange(1, 2**31)
+            while seed in used:
+                seed = random.randrange(1, 2**31)
+            used.add(seed)
+            swap = balance[x] > balance[y] or (balance[x] == balance[y] and random.choice((False, True)))
+        if swap:
             a, b = b, a
-        count = pairs[x, y] + pairs[y, x]
+        count = len(forward) + len(reverse)
         # p(1-p) measures how informative a result is. Cap provisional uncertainty
         # so that a single newcomer cannot monopolize the whole schedule.
         q = 10 ** (-abs(a.elo - b.elo) / 400)
@@ -180,5 +187,5 @@ def choices(pool, online, seen):
         score /= 1 + .25 * (activity[x] + activity[y])
         if any({x, y} == {l, r} for l, r, _ in recent[:3]):
             score *= .15
-        matches.append(Match((a, b), min(forward, reverse)[0], count, score))
+        matches.append(Match((a, b), seed, count, score))
     return sorted(matches, key=lambda m: m.score, reverse=True)

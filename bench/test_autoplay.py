@@ -83,9 +83,31 @@ with autoruns.slot_lock() as number, ExitStack() as seats:
         first, = matchmaker.choices([a, b], online, seen)
         self.assertEqual((first.ids, first.seed), ((a.id, b.id), 8411))
         prior = dict(rated=dict(season=minute.GROUP, player=a.id), opponent=b.id, side=1, seed=8411)
-        second, = matchmaker.choices([a, b], online, matchmaker.fixtures(online, [prior]))
-        self.assertEqual(second.seed, 8412)
+        with mock.patch.object(matchmaker.random, "randrange", side_effect=[8411, 908172635]):
+            second, = matchmaker.choices([a, b], online, matchmaker.fixtures(online, [prior]))
+        self.assertEqual(second.seed, 908172635)
         self.assertNotEqual(first.name, second.name)
+
+    def test_random_maps_avoid_history_and_collisions_between_pairings(self):
+        a, b, c = (player(x) for x in "abc")
+        seen = {("a", "other", 78426)}
+        with mock.patch.object(matchmaker.random, "randrange", side_effect=[78426, 56789, 56789, 32100, 9911]):
+            options = matchmaker.choices([a, b, c], {}, seen)
+        self.assertEqual({m.seed for m in options}, {56789, 32100, 9911})
+        self.assertTrue(all(m.ids[1] == a.id for m in options if a.id in m.ids))
+
+    def test_finish_outstanding_maps_in_both_directions_before_drawing_again(self):
+        a, b = player("a"), player("b")
+        seen = {("a", "b", 8411), ("b", "a", 8411), ("b", "a", 8413), ("a", "b", 1912345678)}
+        with mock.patch.object(matchmaker.random, "randrange", return_value=56789) as draw:
+            for ids, seed in [(("a", "b"), 8413), (("b", "a"), 1912345678)]:
+                match, = matchmaker.choices([a, b], {}, seen)
+                self.assertEqual((match.ids, match.seed), (ids, seed))
+                seen.add((*match.ids, match.seed))
+            draw.assert_not_called()
+            fresh, = matchmaker.choices([a, b], {}, seen)
+            self.assertEqual(fresh.seed, 56789)
+            draw.assert_called_once()
 
     def test_only_runnable_registered_players(self):
         board = {k:dict(name=k, type=v, rating=1200) for k, v in [
@@ -599,7 +621,7 @@ class Runner(unittest.TestCase):
             write_json(directory / "workspace.json", {})
             agents.append(Player("agent-" + name, name, "agent", 1500, 100,
                                  dict(agent=name, model="gpt-6-luna", provider="codex", effort="high")))
-        match = Match(tuple(agents), 8411, 0, 1)
+        match = Match(tuple(agents), 2**31 - 1, 0, 1)
         site = Site(*agents)
         session = autoplay.Session(self.run, site)
         original = play.player_command
