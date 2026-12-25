@@ -33,7 +33,7 @@ Then open `web/play.html` in a browser and choose a replay file, or drop one on 
 
 - **Space** plays or pauses.
 - **← / →** step through orders, also when the turn slider or a menu has the focus.
-- **All orders** in the side panel shows each action and its outcome in plain language. Hover over an order to see its code, or select it and expand **Raw order and reply** to read the full engine response.
+- **All orders** shows the unit, action and result on one line. Hover over an order or focus it with Tab to highlight the unit and preview its action on the map. Click to jump to that step. The tooltip includes the order code, and **Raw order and reply** shows the full engine response.
 - **↑ / ↓** jump between turns.
 - **Scroll** to zoom, and **drag** to pan.
 - When there is space beside the map, each player's name appears next to their original home city.

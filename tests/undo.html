@@ -41,8 +41,14 @@ async function test() {
   const built = state();
   check(unit(7)?.fresh && !undo.disabled && undo.title.includes("build"), "Build should be undoable");
   const buildOrder = doc.querySelector("#turn-orders button");
-  check(buildOrder.textContent.includes("Build infantry") && buildOrder.title.startsWith("B 0 I") &&
+  check(buildOrder.textContent.includes("Infantry 7") && buildOrder.title.startsWith("B 0 I") &&
     !doc.getElementById("orders-box").open, "Live orders should show descriptions and keep codes optional");
+  const point = (row, type) => row.dispatchEvent(new page.PointerEvent(type, {pointerType:"mouse"}));
+  doc.getElementById("this-turn").click();
+  point(buildOrder, "pointerenter");
+  check(v.orderPreview?.mark.id === 7 && state() === built, "Previewing a live build should leave the game alone");
+  point(buildOrder, "pointerleave");
+  doc.getElementById("turn-dialog").close();
   const input = doc.createElement("input");
   doc.getElementById("arena").append(input);
   check(press({ctrlKey: true}, input) && state() === built, "Typing should keep native text undo");
@@ -125,6 +131,12 @@ async function test() {
   const beforeAdvance = state();
   game.click(unit(4).hex, 0, 0, "order");
   check(game.turn.orders.length === 2 && unit(2).acted && !undo.disabled, "Expected a move and attack in known terrain");
+  const hit = doc.querySelector('#turn-orders [data-action="A"]');
+  point(hit, "pointerenter");
+  const strike = v.orderPreview.mark;
+  check(strike.id === 2 && strike.target === 4 && strike.dealt > 0 && hit.textContent.includes("−" + strike.dealt + " HP"),
+    "An attack should identify both units and show damage dealt");
+  point(hit, "pointerleave");
   undo.click();
   checkTip(beforeAdvance, 0);
   for (let i = 0; i < 5; i++) {

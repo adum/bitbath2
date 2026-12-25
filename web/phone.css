@@ -235,8 +235,8 @@
       /* Keep the shortcuts in place as the panel grows over the board. */
       :scope.live .game-layout:has(#game[data-panel]:not([data-panel=""])) #board :is(#overview, #map-tools, #map-hint) { display: none; }
       /* The turn report highlights events on the board as you read it. */
-      :scope.live:has(#last-dialog[open]) #side { flex-basis: max(var(--tray), 40dvh); }
-      #last-dialog {
+      :scope.live:has(:is(#last-dialog, #turn-dialog)[open]) #side { flex-basis: max(var(--tray), 40dvh); }
+      :is(#last-dialog, #turn-dialog) {
         margin: auto 0 0; width: 100%; max-width: 100%; max-height: max(var(--tray), 40dvh);
         padding-bottom: var(--safe); border-radius: 18px 18px 0 0;
       }
@@ -251,7 +251,7 @@
       #live-score #resources b { font-size: 13px; }
       :scope.live .game-layout { flex-direction: row; }
       :scope.live #side { flex-basis: clamp(258px, 36vw, 320px); background: var(--panel); border-left: 1px solid var(--border); }
-      #last-dialog { margin: auto env(safe-area-inset-right) auto auto; width: clamp(258px, 36vw, 320px); max-height: 96dvh; }
+      :is(#last-dialog, #turn-dialog) { margin: auto env(safe-area-inset-right) auto auto; width: clamp(258px, 36vw, 320px); max-height: 96dvh; }
       :scope.live #game { height: 100%; border-radius: 0; box-shadow: none; }
       :scope.live .turn-line { position: static; order: -1; border-radius: 0; box-shadow: none; background: var(--bg); max-width: none; }
       #tray-tools button { gap: 4px; font-size: 12px; padding-inline: 3px; }

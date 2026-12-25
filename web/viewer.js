@@ -49,6 +49,8 @@
     zoom: 1,
     pan: [0, 0],
     listTurn: -1,
+    /** The list row being inspected, independent of the playback position. @type {OrderDetail | null} */
+    orderPreview: null,
     /** The captures the end of the turn in the orders list made, as that list shows them: see turnEndCaptures(). @type {any[]} */ listAuto: [],
     /** turnEndCaptures()'s last answer, and what it was for. @type {{key: string, auto: any[]}} */ autoOf: { key: "", auto: [] },
     dark: window.matchMedia("(prefers-color-scheme: dark)").matches,
@@ -388,21 +390,25 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, cv.width, cv.height);
     if (!v.state || !v.geo || !v.terrain || !v.terrain.width || !v.terrain.height) return;
+    // Always start with the same stroke styles, even after an order overlay.
+    ctx.save();
     ctx.drawImage(v.terrain, 0, 0);
     ctx.setTransform(v.geo.dpr, 0, 0, v.geo.dpr, 0, 0);
     const persp = viewOf();
     drawCities(ctx, persp);
     if (persp) drawFog(ctx, persp);
     drawDebug(ctx);
-    drawTrails(ctx, persp);
+    const preview = v.orderPreview?.mark && shown(v.orderPreview.mark, persp) ? v.orderPreview : null;
+    if (!preview) drawTrails(ctx, persp);
     if (v.play) v.play.drawUnder(ctx);
     // A move's line goes under the units, so it never covers their letters.
-    drawOrder(ctx, persp, true);
+    if (!preview) drawOrder(ctx, persp, true);
     drawUnits(ctx, persp);
-    drawOrder(ctx, persp, false);
+    if (!preview) drawOrder(ctx, persp, false);
     drawStockpiles(ctx, persp);
     if (v.play) v.play.drawOver(ctx);
-    drawFloats(ctx);
+    if (preview) drawOrderPreview(ctx, preview);
+    else drawFloats(ctx);
     if (v.hover) {
       const [x, y] = center(v.hover[0], v.hover[1]);
       hexPath(ctx, x, y, v.geo.size * 0.97);
@@ -418,6 +424,7 @@
       ctx.setLineDash([]);
       ctx.lineCap = "butt";
     }
+    ctx.restore();
     // The forecast of a fight is placed while drawing, and the hover card goes by it.
     placeHover();
   }
@@ -1048,15 +1055,15 @@
   }
 
   /**
-   * Works out what each order of the current turn so far did on the map,
-   * following units from where they were when the turn started. A mark has
+   * Follow units from the start of the turn through the displayed step,
+   * or through the entire turn for the order list. A mark has
    * the order's step, its letter (`op`), whether it worked (`ok`), and its
    * `hexes`: the path walked for a move, attacker and target for an attack,
-   * or the one hex of a capture or build. Where the turn is over, the
+   * or the one hex of a capture, build or cargo transfer. Where the turn is over, the
    * captures its end made with no order (SPEC §3.5) follow, each an `auto`
    * mark with the `result` an order would have had, and no step of its own.
    */
-  function turnMarks() {
+  function turnMarks(through = v.pos, auto = v.state.auto || []) {
     /** @type {any[]} */
     const marks = [];
     if (v.pos === 0) return marks;
@@ -1106,7 +1113,7 @@
       const ship = ships.sort((a, b) => a[0] - b[0]).find((s) => Array.from(carrier.values()).filter((c) => c === s[0]).length < most);
       if (ship) carrier.set(id, ship[0]);
     };
-    for (let i = first + 1; i < v.pos; i++) {
+    for (let i = first + 1; i < through; i++) {
       const t = v.replay.script[i].slice(2).trim().split(/\s+/);
       const result = v.info.results[i] || "";
       const res = result.split(/\s+/);
@@ -1138,17 +1145,22 @@
           hp.set(m.id, Number(res[2]));
         }
         marks.push(m);
-      } else if (t[0] === "C" && from) {
-        marks.push({ step: i, op: "C", ok, hexes: [from] });
+      } else if (from && (t[0] === "C" || t[0] === "L" || t[0] === "U")) {
+        marks.push({ step: i, op: t[0], id: Number(t[1]), ok, hexes: [from] });
       } else if (t[0] === "B") {
         const city = v.info.cities[Number(t[1])];
-        if (city) marks.push({ step: i, op: "B", type: t[2], ok, hexes: [[city[0], city[1]]] });
+        if (city) {
+          const id = ok ? Number(res[1]) : undefined;
+          const hex = [city[0], city[1]];
+          if (id != null) at.set(id, hex);
+          marks.push({ step: i, op: "B", id, type: t[2], ok, hexes: [hex] });
+        }
       }
     }
-    for (const [id, city, progress, taken] of v.state.auto || []) {
+    for (const [id, city, progress, taken] of auto) {
       const c = v.info.cities[city];
       const result = taken ? "OK captured" : "OK " + progress + " " + v.info.capture_points;
-      if (c) marks.push({ step: v.pos, op: "C", id, city, ok: true, auto: true, result, hexes: [[c[0], c[1]]] });
+      if (c) marks.push({ step: through, op: "C", id, city, progress, taken, ok: true, auto: true, result, hexes: [[c[0], c[1]]] });
     }
     return marks;
   }
@@ -1267,6 +1279,109 @@
       ctx.stroke();
     }
     ctx.setLineDash([]);
+  }
+
+  /** Show the action where it happened. The actor may since have moved again,
+   * boarded a ship, or been destroyed. Never seek the replay to preview a row.
+   * @param {CanvasRenderingContext2D} ctx @param {OrderDetail} detail */
+  function drawOrderPreview(ctx, detail) {
+    const { mark: m, subject, caption, rejected } = detail;
+    const { size: s, w, h } = v.geo;
+    const points = centers(m.hexes);
+    const start = points[0], end = rejected ? start : points[points.length - 1];
+    const carrier = v.state.units.find((/** @type {any[]} */ u) => u[0] === m.id)?.[12];
+    const actor = v.unitPos.get(carrier || m.id);
+    const enemy = v.unitPos.get(m.target);
+    const gold = "#ffdb48", red = "#ff7166";
+    const ink = rejected ? red : gold;
+    ctx.save();
+    ctx.lineCap = ctx.lineJoin = "round";
+    // A dark outside edge keeps the highlight legible on land and at sea.
+    const stroke = (/** @type {string} */ color, /** @type {() => void} */ shape, outlineHead = false) => {
+      const width = Math.max(2.2, Math.min(4, s * .12));
+      for (const outline of [true, false]) {
+        ctx.lineWidth = outline ? width + 2.5 : width;
+        ctx.strokeStyle = ctx.fillStyle = outline ? "#192028" : color;
+        shape();
+        // arrow() leaves its filled triangular head as the current path.
+        if (outline && outlineHead) {
+          ctx.lineWidth = 2.5;
+          ctx.stroke();
+        }
+      }
+    };
+    const ring = (/** @type {number[]} */ pos, /** @type {string} */ color, radius = pos[2] ? pos[2] + 3 : s * .8) => {
+      ctx.beginPath();
+      ctx.arc(pos[0], pos[1], radius, 0, Math.PI * 2);
+      stroke(color, () => ctx.stroke());
+    };
+    if (actor) ring(actor, ink);
+    if (m.op === "M" && !rejected && points.length > 1) {
+      const path = curve(m, points.length - 1 - .34);
+      stroke(gold, () => arrow(ctx, path, Math.max(7, s * .45)), true);
+      ring(start, gold, 4);
+    } else if (m.op === "A" && !rejected && points.length === 2) {
+      // If paused before the attacker moved, keep its ring at the current
+      // position but show the strike from the hex it actually attacked from.
+      const origin = actor && Math.hypot(actor[0] - start[0], actor[1] - start[1]) < s * .6 ? actor : start;
+      if (origin === start) ring(start, gold);
+      // Arc the arrow around adjacent pieces so both symbols and the point
+      // of the arrow remain visible, even when a unit is in a stack.
+      const [ax, ay] = origin, [bx, by] = enemy ?? end;
+      const dx = bx - ax, dy = by - ay, dist = Math.hypot(dx, dy) || 1;
+      const bow = s * (dx < 0 ? -1 : 1) * (start[1] < end[1] ? -1 : 1);
+      const gap = s * .7 / Math.hypot(dist, Math.PI * bow);
+      /** @type {[number, number][]} */
+      const arc = [];
+      for (let i = 0; i <= 12; i++) {
+        const t = gap + (1 - 2 * gap) * i / 12;
+        const offset = bow * Math.sin(Math.PI * t) / dist;
+        arc.push([ax + dx * t - dy * offset, ay + dy * t + dx * offset]);
+      }
+      ring(enemy ?? end, red);
+      stroke(red, () => arrow(ctx, arc, Math.max(8, s * .5)), true);
+      if (m.kill) stroke(red, () => cross(ctx, end, s * .36));
+      if (m.lost) stroke(red, () => cross(ctx, start, s * .36));
+    } else {
+      hexPath(ctx, start[0], start[1], s * .93);
+      stroke(ink, () => ctx.stroke());
+    }
+    // Point to off-screen actions without changing the camera.
+    const [x, y] = end;
+    const edge = x < 0 ? "← " : x > w ? "→ " : y < 0 ? "↑ " : y > h ? "↓ " : "";
+    const dy = (start[1] < y ? 1 : -1) * (s + 15);
+    const positions = edge ? [Math.max(16, Math.min(h - 16, y))] : [y + dy, y - dy];
+    mapLabel(ctx, edge + subject + " · " + caption, cssVar("--text"), x, positions);
+    ctx.restore();
+  }
+
+  /** Keep order and recap labels inside the map and clear of one another.
+   * @param {CanvasRenderingContext2D} ctx @param {string} text @param {string} ink @param {number} x
+   * @param {number[]} positions @param {{x:number,y:number,width:number}[]} [occupied] */
+  function mapLabel(ctx, text, ink, x, positions, occupied = []) {
+    const { size: s, w, h } = v.geo;
+    const font = Math.max(12, Math.min(15, s * .45));
+    ctx.font = "600 " + font + "px system-ui, sans-serif";
+    const width = Math.min(w - 4, Math.ceil(ctx.measureText(text).width) + 16);
+    const height = font + 10;
+    const cx = Math.max(width / 2 + 2, Math.min(x, w - width / 2 - 2));
+    for (const cy of positions) {
+      if (cy - height / 2 < 0 || cy + height / 2 > h ||
+          occupied.some(box => Math.abs(box.x - cx) < (box.width + width) / 2 + 2 && Math.abs(box.y - cy) < height + 2)) continue;
+      occupied.push({x: cx, y: cy, width});
+      ctx.beginPath();
+      ctx.roundRect(cx - width / 2, cy - height / 2, width, height, 6);
+      ctx.fillStyle = cssVar("--panel");
+      ctx.fill();
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = ink;
+      ctx.fillText(text, cx, cy, Math.max(1, width - 10));
+      break;
+    }
   }
 
   /** @param {string} c */
@@ -1535,18 +1650,22 @@
     return runs.map(([word, n]) => (n > 1 ? word + " ×" + n : word)).join(", ") || "nowhere";
   }
 
+  /** @typedef {{action: string, outcome: string, raw: string, rejected: boolean, mark: any,
+   *   code: string, subject: string, target: string, status: string, caption: string}} OrderDetail */
+
   /**
    * Follow units from the start of the turn, as turnMarks does, so the
    * descriptions stay the same wherever in the turn the viewer stands.
-   * @param {any} turn @param {number} ti
-   * @returns {{action: string, outcome: string, raw: string, rejected: boolean}[]}
+   * @param {any} turn @param {number} ti @param {any[]} marks
+   * @returns {OrderDetail[]}
    */
-  function orderWords(turn, ti) {
+  function orderWords(turn, ti, marks) {
     const start = v.replay.turnStart[ti] + 1;
+    const byStep = new Map(marks.map(m => [m.step, m]));
     const base = v.base.ti === ti ? v.base.state : v.engine.seek(start);
-    /** @type {Map<number, {type: string, at: number[], aboard: boolean}>} */
+    /** @type {Map<number, {type: string, at: number[], aboard: boolean, wheat: number, bread: number}>} */
     const units = new Map();
-    for (const u of base.units) units.set(u[0], { type: u[2], at: [u[3], u[4]], aboard: !!u[12] });
+    for (const u of base.units) units.set(u[0], { type: u[2], at: [u[3], u[4]], aboard: !!u[12], wheat: u[9] || 0, bread: u[10] || 0 });
     const unit = (/** @type {number} */ id) => {
       const u = units.get(id);
       return (u && v.info.units[u.type] ? v.info.units[u.type].name : "unit") + " " + id;
@@ -1568,19 +1687,27 @@
       const res = result.split(/\s+/);
       const ok = res[0] === "OK";
       const id = Number(t[1]);
+      const mark = byStep.get(start + j);
+      const u = units.get(id);
+      let code = u?.type ?? "", subject = capitalize(unit(id)), target = "", status = "";
+      let caption = "";
       let order = "";
       let outcome = "";
       if (res[0] === "ERR" && res[1] === "syntax") {
         order = "Invalid order.";
+        subject = "Invalid order";
+        code = "";
       } else if (t[0] === "M") {
         order = "Move " + unit(id) + ": " + pathWords(t[2] || "") + ".";
-        const u = units.get(id);
         if (ok || res[0] === "PART") {
           const end = [Number(res[1]), Number(res[2])];
           if (u) u.at = end;
           const ground = v.info.terrain[(v.info.rows[end[1]] || "")[end[0] + Math.floor(end[1] / 2)]];
           // A land unit that ends on water has boarded a transport there (STRATEGIC.md §6).
           const boarded = !!u && !hasFlag(u.type, "naval") && !!ground && !ground.move_cost;
+          target = hex(end);
+          status = !ok ? (res[3] === "ambush" ? "Ambush" : "Stopped") : boarded ? "Boarded" : u?.aboard ? "Landed" : res[3] + " MP";
+          caption = ok && !boarded && !u?.aboard ? "Moved to " + target : status;
           if (!ok) outcome = "Stopped at " + hex(end) + " by " + (res[3] === "ambush" ? "an ambush" : "an enemy's zone of control") + ".";
           else if (boarded) outcome = "Boarded a transport at " + hex(end) + ".";
           else if (u && u.aboard) outcome = "Landed at " + hex(end) + ".";
@@ -1588,21 +1715,34 @@
           if (u && ok) u.aboard = boarded;
         }
       } else if (t[0] === "A") {
-        const target = Number(t[2]);
-        const foe = units.get(target);
-        order = "Attack " + unit(target) + (foe ? " at " + hex(foe.at) : "") + " with " + unit(id) + ".";
+        const enemy = Number(t[2]);
+        const foe = units.get(enemy);
+        target = capitalize(unit(enemy));
+        order = "Attack " + unit(enemy) + (foe ? " at " + hex(foe.at) : "") + " with " + unit(id) + ".";
         const left = (/** @type {number} */ who, /** @type {string} */ hp) => unit(who) + (hp === "0" ? " is destroyed" : " has " + hp + " HP left");
-        if (ok) outcome = capitalize(left(target, res[1])) + ". " + capitalize(left(id, res[2])) + ".";
+        if (ok) {
+          outcome = capitalize(left(enemy, res[1])) + ". " + capitalize(left(id, res[2])) + ".";
+          status = mark?.kill ? "Destroyed" : mark?.dealt ? "−" + mark.dealt + " HP" : res[1] + " HP";
+          caption = "Hit " + target + " · " + status;
+        }
       } else if (t[0] === "C") {
         const p = place(id);
+        target = capitalize(p?.name ?? "Capture");
+        if (ok) status = res[1] === "captured" ? "Taken" : res[1] + "/" + res[2];
+        caption = res[1] === "captured" ? "Captured" : "Capture " + status;
         order = "Capture " + (p ? p.name : "the city it stands on") + " with " + unit(id) + ".";
         if (ok) outcome = res[1] === "captured" ? "The city changed hands." : "Capture at " + res[1] + " of " + res[2] + ".";
       } else if (t[0] === "B") {
         const type = v.info.units[t[2]];
         const city = v.info.cities[id];
+        code = t[2];
+        subject = capitalize(type?.name ?? "Unit") + (ok ? " " + res[1] : "");
+        target = "City " + id;
+        status = "Built";
+        caption = "Built at " + target;
         order = "Build " + (type ? type.name : "'" + (t[2] || "") + "'") + " at city " + t[1] + (city ? " " + hex(city) : "") + ".";
         if (ok) {
-          if (city) units.set(Number(res[1]), { type: t[2], at: [city[0], city[1]], aboard: false });
+          if (city) units.set(Number(res[1]), { type: t[2], at: [city[0], city[1]], aboard: false, wheat: 0, bread: 0 });
           outcome = "Created " + unit(Number(res[1])) + ".";
         }
       } else if (t[0] === "L" || t[0] === "U") {
@@ -1612,23 +1752,84 @@
         else if (t[2]) order = "Load " + t[2] + " " + goods + (p ? " from " + p.name : "") + " onto " + unit(id) + ".";
         else order = "Load " + unit(id) + " with " + goods + (p ? " from " + p.name : "") + ", as much as fits.";
         if (ok) {
+          // Wheat turns to bread on delivery. Show what left the wagon.
+          const wheat = Math.abs(Number(res[1]) - (u?.wheat ?? 0));
+          const bread = Math.abs(Number(res[2]) - (u?.bread ?? 0));
+          target = wheat + bread + " " + (wheat && bread ? "goods" : wheat ? "wheat" : "bread");
+          if (u) { u.wheat = Number(res[1]); u.bread = Number(res[2]); }
+          status = capitalize(p?.name ?? "");
+          caption = (t[0] === "L" ? "Loaded " : "Unloaded ") + target;
           const cargo = res[1] === "0" && res[2] === "0" ? "is empty" : "carries " + res[1] + " wheat and " + res[2] + " bread";
           outcome = capitalize(unit(id)) + " " + cargo + ". " + capitalize(p?.name ?? "the place") + " has " + res[3] + " " + goods + " left.";
         }
       }
       const rejected = res[0] === "ERR";
-      if (rejected) outcome = "Rejected: " + (res.slice(2).join(" ") || res[1] || "no reason given");
-      return { action: order || "Unrecognized order.", outcome, raw: o + " → " + result, rejected };
+      if (rejected) {
+        outcome = "Rejected: " + (res.slice(2).join(" ") || res[1] || "no reason given");
+        status = caption = "Rejected";
+      }
+      if (!order) subject = "Unknown";
+      return { action: order || "Unrecognized order.", outcome, raw: o + " → " + result, rejected,
+        mark, code, subject, target, status, caption };
     });
   }
 
-  /** @param {{action: string, outcome: string, raw: string}} detail */
-  function orderButton({ action, outcome, raw }) {
-    const row = el("button", action);
-    if (outcome) row.append(el("small", outcome));
-    row.title = raw;
+  /** @type {Record<string, string>} */
+  const orderIcons = {
+    M: "M3 10h14m-6-6 6 6-6 6",
+    A: "M3 2l3 1 10 11-2 2L3 6zM11 17l6-6m-2 4 3 3M12 6l3-3 3-1-1 4-3 3M3 11l6 6m-7 1 6-6",
+    C: "M4 18V3m0 1c5-5 7 3 13-1v9c-6 4-8-4-13 1",
+    B: "m2 16 9-9 2 2-9 9zM7 4l2-2 6 2 3 4-3 3z",
+    L: "M10 2v10m-4-4 4 4 4-4M3 12v5h14v-5",
+    U: "M10 12V2m-4 4 4-4 4 4M3 12v5h14v-5",
+  };
+
+  /** @param {OrderDetail | null} detail */
+  function previewOrder(detail) {
+    if (detail === v.orderPreview) return;
+    v.orderPreview = detail;
+    draw();
+  }
+
+  /** @param {OrderDetail} detail */
+  function orderButton(detail) {
+    const { action, outcome, raw, subject, code, target, status, mark } = detail;
+    const row = el("button", "");
+    if (detail.rejected) row.className = "err";
+    const actor = el("span", "", "order-unit");
+    const type = v.info.units[code];
+    if (type) actor.append(BitbathPieces.icon({ code, name: type.name, naval: hasFlag(code, "naval") }, playerColor(v.state.player), 19));
+    actor.append(el("span", subject));
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    icon.setAttribute("viewBox", "0 0 20 20");
+    icon.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(icon.namespaceURI, "path");
+    path.setAttribute("d", orderIcons[mark?.op] || "M10 3v9m0 4v1");
+    icon.append(path);
+    row.append(actor, icon, el("span", target, "order-target"), el("span", status, "order-result"));
+    row.dataset.action = mark?.op ?? "";
+    const description = [action, outcome].filter(Boolean).join(" ");
+    row.setAttribute("aria-label", description);
+    row.title = raw + "\n" + description;
+    if (mark) {
+      row.onpointerenter = e => { if (e.pointerType !== "touch") previewOrder(detail); };
+      row.onfocus = () => { if (row.matches(":focus-visible")) previewOrder(detail); };
+      row.onpointerleave = row.onpointercancel = row.onblur = () => {
+        if (v.orderPreview === detail) previewOrder(null);
+      };
+    }
     return row;
   }
+
+  $("turn-dialog").addEventListener("close", () => previewOrder(null));
+  $("orders-box").addEventListener("toggle", () => {
+    if (!$("orders-box").open && !fogged()) previewOrder(null);
+  });
+  BitbathPieces.onChange(() => {
+    if (!v.state) return;
+    v.listTurn = -1;
+    updateSide();
+  });
 
   function updateSide() {
     const st = v.state;
@@ -1745,6 +1946,7 @@
     $("summary-title").hidden = !summary.childElementCount;
     const orders = $("orders");
     if (!turn || secretTurn) {
+      v.orderPreview = null;
       orders.replaceChildren();
       $("turn-orders").replaceChildren();
       $("orders-count").textContent = secretTurn ? "The opponent's orders are hidden" : "No orders yet";
@@ -1753,27 +1955,34 @@
       const first = v.replay.turnStart[ti] + 1;
       const auto = turnEndCaptures(ti);
       if (v.listTurn !== ti || v.listAuto !== auto) {
+        v.orderPreview = null;
         const list = turn.orders || [];
         orders.replaceChildren();
-        const words = orderWords(turn, ti);
+        const end = turnEnd(ti);
+        // An order later in the list can be previewed before playback reaches it.
+        const marks = v.pos === end ? v.marks : turnMarks(end, auto);
+        const words = orderWords(turn, ti, marks);
         const rejected = words.filter(w => w.rejected).length;
         // Live play puts the readable list above a separate, optional Order codes section.
-        if (fog) v.play.renderOrders(list, words);
+        if (fog) v.play.renderOrders(list, words.map(orderButton));
         words.forEach((detail, j) => {
           const row = fog ? el("div", detail.raw) : orderButton(detail);
-          if (detail.rejected) row.className = "err";
+          if (fog && detail.rejected) row.className = "err";
           if (!fog) row.onclick = () => setPos(first + j + 1);
           orders.append(row);
         });
         // What the turn's end did with no order comes last, and isn't an order.
-        const end = turnEnd(ti);
-        for (const [id, city, progress, taken] of auto) {
+        for (const mark of marks.filter(m => m.auto)) {
+          const { id, city, progress, taken, result } = mark;
           const u = (v.pos === end ? v.state : v.base.state)?.units.find((/** @type {any[]} */ w) => w[0] === id);
           const who = (u && v.info.units[u[2]] ? v.info.units[u[2]].name : "unit") + " " + id;
+          const total = v.info.capture_points;
           const action = "Automatic capture at city " + city + " by " + who + ".";
-          const outcome = taken ? "The city changed hands." : "Capture at " + progress + " of " + v.info.capture_points + ".";
-          const raw = "turn ends: " + id + " captures at city " + city + "  → " + (taken ? "OK captured" : "OK " + progress + " " + v.info.capture_points);
-          const row = fog ? el("div", raw) : orderButton({ action, outcome, raw });
+          const outcome = taken ? "The city changed hands." : "Capture at " + progress + " of " + total + ".";
+          const raw = "turn ends: " + id + " captures at city " + city + " → " + result;
+          const status = taken ? "Taken" : progress + "/" + total;
+          const row = fog ? el("div", raw) : orderButton({ action, outcome, raw, rejected: false, mark,
+            code: u?.[2], subject: capitalize(who), target: "City " + city + " · auto", status, caption: taken ? "Captured" : "Capture " + status });
           row.className = "auto";
           if (!fog) row.onclick = () => setPos(end);
           orders.append(row);
@@ -3181,6 +3390,6 @@
   /** @type {any} */ (window).bitbathViewer = {
     refreshHover: updateHover, redrawAll, compact, focusHex,
     open: openText, syncMode, syncGameMenu, state: v, setPos, $, el, engine, openLive, append, undoOrders, finishLive, animateTo, draw, drawPreview, updateSide, STEP_MS,
-    center, hexPath, healthRect, polyline, arrow, centers, playerColor, cssVar, visibleTo, shown, capitalize, orderButton,
+    center, hexPath, healthRect, polyline, arrow, centers, playerColor, cssVar, visibleTo, shown, capitalize, mapLabel,
   };
 })();

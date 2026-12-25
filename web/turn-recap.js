@@ -167,7 +167,7 @@ const BitbathRecap = (() => {
     const edge = x < 0 ? "←" : x > w ? "→" : y < 0 ? "↑" : y > h ? "↓" : "";
     if (edge) {
       const cy = Math.max(18, Math.min(h - 18, y));
-      label(ctx, edge + " " + title, ink, x, [cy], occupied);
+      V.mapLabel(ctx, edge + " " + title, ink, x, [cy], occupied);
       ctx.restore();
       return;
     }
@@ -226,34 +226,8 @@ const BitbathRecap = (() => {
     // Keep the label clear of the incoming arrow and the attacking unit.
     const offset = Math.max(24, s * .84 + 9) + impact * 4;
     const dy = hit && e.from[1] > e.at[1] ? -offset : offset;
-    label(ctx, text, ink, x, [y + dy, y - dy], occupied);
+    V.mapLabel(ctx, text, ink, x, [y + dy, y - dy], occupied);
     ctx.restore();
-  }
-
-  function label(ctx, text, ink, x, positions, occupied) {
-    const { size: s, w, h } = v.geo;
-    const font = Math.max(12, Math.min(15, s * .45));
-    ctx.font = "600 " + font + "px system-ui, sans-serif";
-    const width = Math.min(w - 4, Math.ceil(ctx.measureText(text).width) + 16);
-    const height = font + 10;
-    const cx = Math.max(width / 2 + 2, Math.min(x, w - width / 2 - 2));
-    for (const cy of positions) {
-      if (cy - height / 2 < 0 || cy + height / 2 > h ||
-          occupied.some(box => Math.abs(box.x - cx) < (box.width + width) / 2 + 2 && Math.abs(box.y - cy) < height + 2)) continue;
-      occupied.push({x: cx, y: cy, width});
-      ctx.beginPath();
-      ctx.roundRect(cx - width / 2, cy - height / 2, width, height, 6);
-      ctx.fillStyle = V.cssVar("--panel");
-      ctx.fill();
-      ctx.strokeStyle = ink;
-      ctx.lineWidth = 1.4;
-      ctx.stroke();
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillStyle = ink;
-      ctx.fillText(text, cx, cy, Math.max(1, width - 10));
-      break;
-    }
   }
 
   function cross(ctx, x, y, s) {

@@ -57,8 +57,9 @@ async function test() {
     "Missing bot-clock timeout on a turn with orders");
   check($("orders-count").textContent === "Blue’s 1 order (round 1)", "Wrong single-order label");
   const firstOrder = $("orders").firstElementChild;
-  check(firstOrder.textContent.startsWith("Move infantry 1: east.") && firstOrder.querySelector("small")?.textContent.startsWith("Reached"),
-    "Show the move and its outcome without hovering");
+  check(firstOrder.querySelector(".piece-icon") && firstOrder.querySelector("svg") && firstOrder.textContent.includes("Infantry 1") &&
+    firstOrder.textContent.includes("MP") && firstOrder.getAttribute("aria-label").includes("Move infantry 1: east."),
+    "Show a compact move and keep its full accessible description");
   check(firstOrder.title.startsWith("M 1 0") && firstOrder.title.includes("→ OK") && !$("reply-box").open,
     "Keep the order code and engine reply available on demand");
   records.push({type:"turn", player:2, round:1, orders:["M 4 3", "M 5 3"], used_ms:59500});
@@ -95,20 +96,44 @@ async function test() {
   $("next-turn").click();
   $("orders-box").open = true;
   const orders = $("orders"), [move, build, rejected, scout, capture] = orders.children;
-  check(move.textContent.includes("southwest ×3") && build.textContent.includes("Build infantry"), "Missing move or build text");
+  check(move.textContent.includes("(2, 4)") && move.title.includes("southwest ×3") && build.textContent.includes("Infantry 7"),
+    "Missing destination, route or new unit");
   check(rejected.classList.contains("err") && rejected.textContent.includes("Rejected") && rejected.title.includes("ERR city_used"),
     "A rejected build should show the reason and keep the error code in its tooltip");
-  check(capture.classList.contains("auto") && capture.textContent.includes("city 3") && capture.textContent.includes("100 of 200"),
+  check(capture.classList.contains("auto") && capture.textContent.includes("City 3") && capture.textContent.includes("100/200"),
     "Turn-end capture progress should be readable");
   check(!/→|\bOK\b|\bERR\b/.test(orders.textContent) && orders.scrollWidth <= orders.clientWidth,
-    "Order descriptions should wrap without exposing raw replies");
+    "Keep raw replies out of the list");
+  check([...orders.children].every(row => row.offsetHeight <= 36 && row.scrollWidth <= row.clientWidth),
+    "Each order should fit in a single line");
+  const v = page.bitbathViewer.state;
+  const point = (row, type) => row.dispatchEvent(new page.PointerEvent(type, {pointerType: "mouse"}));
+  const cv = $("canvas"), pixels = () => cv.getContext("2d").getImageData(0, 0, cv.width, cv.height).data;
+  const before = pixels();
+  point(capture, "pointerenter");
+  check(v.orderPreview?.mark.auto && v.orderPreview.mark.id === 1 && pixels().some((v, i) => Math.abs(v - before[i]) > 1),
+    "Preview the automatic capture on the board");
+  point(capture, "pointerleave");
+  check(!v.orderPreview, "Leaving a row should clear the preview");
+  // Canvas readback can round a color channel by one on a redraw.
+  check(pixels().every((v, i) => Math.abs(v - before[i]) <= 1), "Leaving a row should restore the board");
   move.click();
   check(move.classList.contains("current") && page.bitbathViewer.state.pos === 2, "Selecting an order should seek to it");
+  const saved = v.state;
+  point(scout, "pointerenter");
+  check(v.orderPreview.mark.hexes.length === 3 && v.orderPreview.mark.id === 3 && v.state === saved && v.pos === 2,
+    "A later move should show its path without advancing playback");
+  point(scout, "pointerleave");
+  point(build, "pointerenter");
+  check(v.orderPreview.mark.id === 7 && v.state === saved, "Preview the unit the city will build");
+  point(build, "pointerleave");
   scout.click();
   $("reply-box").open = true;
   check(!$("reply-box").hidden && $("reply").textContent.includes("M 3 34\n→ SEE"), "Missing the scout’s full reply");
+  point(scout, "pointerenter");
   $("next-turn").click();
-  check(!$("orders").childElementCount && $("reply-box").hidden && !$("reply").textContent, "Empty turns must clear the list and reply");
+  check(!v.orderPreview && !$("orders").childElementCount && $("reply-box").hidden && !$("reply").textContent,
+    "Empty turns must clear the preview, list and reply");
 }
 
 window.addEventListener("load", async () => {

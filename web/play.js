@@ -3254,13 +3254,13 @@
     }
 
     /** A live order points to its subject on the current board. It never rewinds the game.
-     * @param {string[]} orders @param {{action: string, outcome: string, raw: string}[]} words */
-    renderOrders(orders, words) {
+     * @param {string[]} orders @param {HTMLButtonElement[]} rows */
+    renderOrders(orders, rows) {
       const list = $("turn-orders");
       list.replaceChildren();
       orders.forEach((order, i) => {
         const subject = Pilot.subject(order);
-        const row = V.orderButton(words[i]);
+        const row = rows[i];
         row.onclick = () => {
           const id = Number(subject.slice(1));
           const view = this.kit.view;
