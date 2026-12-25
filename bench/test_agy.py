@@ -13,7 +13,7 @@ from unittest import mock
 from bench import agy, agy_seat, hand, models, play, seat, signin
 from bench.harnesses import AGY_ACCOUNT_HOSTS, AGY_TOKEN, RESTORE_SIGNIN
 from bench.sandbox import BenchmarkError, archive_of
-from bench.test_play import arguments
+from bench.test_play import TURN_1, TURN_7, arguments, position
 from bench.through import SEAT
 
 
@@ -129,6 +129,63 @@ class Antigravity(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "quota") as raised:
             agy_seat.reply({"status": "ERROR", "error": "quota exceeded by private@example.org"}, names)
         self.assertNotIn("private", str(raised.exception))
+
+    def test_first_reply_examples_play_whole_turns(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(Path, "home", return_value=Path(directory)):
+            (Path(directory) / "game.json").write_text("{}")
+            player = agy_seat.Seat(directory, None, port=1)
+            agent = Path.home() / ".gemini/config/agents/bitbath.md"
+            player.begin(seat.BRIEFING, [seat.PING])
+            self.assertNotIn("end_turn", agent.read_text())
+            player.begin("Game briefing", hand.tools(2000))
+            instructions = agent.read_text()
+        self.assertIn("FIRST reply", instructions)
+        examples = [json.loads(block) for block in instructions.split("\n\n") if block.startswith("{")]
+        self.assertEqual(len(examples), 2)
+        loaded = TURN_1.replace("UNIT 4 1 W 3 0 100 0 0 0 0 60", "UNIT 4 1 W 3 0 100 0 0 180 0 60")
+        for example, turn, answers, expected in [
+            (examples[0], TURN_7, ["OK 3 0 0", "OK 22 58", "OK 200 250", "OK 180 0 0"],
+             ["M 6 3", "A 2 9", "C 1", "L 4"]),
+            (examples[1], loaded, ["OK 0 0 482", "OK 21"], ["U 4", "B 0 I"]),
+        ]:
+            game, referee = position(turn)
+            for answer in answers:
+                referee.answer(answer)
+            calls = agy_seat.reply(result(*example["calls"]), player.names)["calls"]
+            self.assertEqual([call["name"] for call in calls], ["orders", "end_turn"])
+            self.assertIsInstance(json.loads(calls[1]["arguments"])["notes"], str)
+            arguments = json.loads(calls[0]["arguments"])
+            self.assertTrue(all(isinstance(order, str) for order in arguments["orders"]))
+            game.tool("orders", arguments)
+            self.assertEqual((game.refused, referee.sent), (0, expected))
+
+    def test_stop_discards_only_the_current_conversation_even_without_a_reply(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(Path, "home", return_value=Path(directory)):
+            (Path(directory) / "game.json").write_text("{}")
+            player = agy_seat.Seat(directory, mock.Mock())
+            root = Path.home() / ".gemini/antigravity-cli"
+            conversations = root / "conversations"
+            conversations.mkdir(parents=True)
+            current = "2f5c9eae-bc18-4b01-936b-7d27f439ea56"
+            other = "34771393-36c2-4bb4-baec-c73b521eeb6d"
+            keep = [root / "antigravity-oauth-token", conversations / (other + ".db"), root / "brain" / other / "keep"]
+            remove = [conversations / (current + suffix) for suffix in (".db", ".db-shm", ".db-wal")]
+            remove.append(root / "brain" / current / "artifact")
+            for file in keep + remove:
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.touch()
+            event = json.dumps({"event": "init", "conversation_id": current})
+            player.process = mock.Mock(stdout=io.StringIO(event + "\n"), returncode=None)
+            player.watch(player.process)
+            self.assertTrue(all(file.exists() for file in remove))
+            with mock.patch.object(seat, "kill", side_effect=lambda p: setattr(p, "returncode", -9)):
+                player.stop()
+            player.stop()
+            self.assertFalse(any(file.exists() for file in remove))
+            self.assertFalse((root / "brain" / current).exists())
+            agy_seat.discard("../brain/" + other)
+            agy_seat.discard(None)
+            self.assertTrue(all(file.exists() for file in keep))
 
     def test_only_finish_is_permitted(self):
         for name in ("finish", "manage_task", "read_file", "run_command", "invoke_subagent", "search_web", None):

@@ -8,6 +8,8 @@ remaining time. Only the player has access to the referee.
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -29,11 +31,34 @@ tools: [finish]
 {briefing}
 
 Use finish for EVERY reply. Its calls array holds the game tool calls to
-make in order, each with a name and an arguments object. A finish submits
-one batch. You will receive the results and can then submit another batch.
-Only end_turn ends the game turn. No other tools are available.
+make in order, each with a name and an arguments object. No other tools
+are available.
+"""
+PLAY = """
+Aim to play the whole turn in your FIRST reply. Thinking counts against
+the clock and a late reply is discarded in full. Plan briefly, then put
+orders and end_turn together in one finish, with end_turn last. Only
+end_turn ends the turn. Spend a reply on a lookup only if its result
+is essential and you have time to send another batch.
+
+Use one string per order in arguments.orders. Objects, help and ? are
+invalid orders. Here are two examples of complete finish arguments.
+Use the IDs and coordinates from your own report.
+
+{"calls":[
+  {"name":"orders","arguments":{"orders":["move 6 to 3,0","attack 2 9","capture 1","load 4"]}},
+  {"name":"end_turn","arguments":{"notes":"Return wagon 4 to city 0."}}
+]}
+
+{"calls":[
+  {"name":"orders","arguments":{"orders":["unload 4","build 0 I"]}},
+  {"name":"end_turn","arguments":{"notes":""}}
+]}
+
+If you have no orders, send just the end_turn call with brief notes.
 """
 WINDOWS = {"gemini-5h": 300, "gemini-weekly": 10080}
+CONVERSATION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
 def policy(directory):
@@ -99,19 +124,33 @@ def reply(result, names):
             "total": total, "finished": True, "code": 0}
 
 
+def discard(conversation):
+    """Remove only this turn's SQLite files and artifacts from the room's limited home."""
+    if not isinstance(conversation, str) or not CONVERSATION_ID.fullmatch(conversation):
+        return
+    root = Path.home() / ".gemini/antigravity-cli"
+    for suffix in (".db", ".db-wal", ".db-shm", ".db-journal"):
+        (root / "conversations" / (conversation + suffix)).unlink(missing_ok=True)
+    shutil.rmtree(root / "brain" / conversation, ignore_errors=True)
+
+
 class Seat:
     def __init__(self, directory, send, *, port=None):
         self.directory, self.send, self.port = Path(directory), send, port
         self.setup = json.loads((self.directory / "game.json").read_text())
         self.lock = threading.Lock()
         self.process = None
+        self.conversation = None
         self.limits = {}
 
     def begin(self, briefing, tools):
         self.names = {t["name"] for t in tools}
         agents = Path.home() / ".gemini/config/agents"
         agents.mkdir(parents=True, exist_ok=True)
-        (agents / "bitbath.md").write_text(AGENT.format(briefing=briefing), encoding="utf-8")
+        instructions = AGENT.format(briefing=briefing)
+        if {"orders", "end_turn"} <= self.names:
+            instructions += PLAY
+        (agents / "bitbath.md").write_text(instructions, encoding="utf-8")
         self.form = self.directory / "calls.json"
         self.form.write_text(json.dumps(seat.batch_schema(tools)))
         if not self.port:
@@ -155,6 +194,11 @@ class Seat:
         try:
             for line in process.stdout:
                 event = json.loads(line)
+                if event.get("event") == "init":
+                    with self.lock:
+                        if self.process is not process:
+                            return
+                        self.conversation = event.get("conversation_id")
                 if event.get("event") == "step_update":
                     step = event["step_update"]
                     tool = step.get("tool_name") or (step.get("tool_info") or {}).get("name")
@@ -180,12 +224,18 @@ class Seat:
     def stop(self):
         with self.lock:
             process, self.process = self.process, None
+            conversation, self.conversation = self.conversation, None
         if process:
             seat.kill(process)
             try:
                 process.stdin.close()
             except BrokenPipeError:
                 pass
+            if process.returncode is not None:
+                try:
+                    discard(conversation)
+                except OSError as error:
+                    print(f"Antigravity could not remove the turn's files: {error.strerror}", file=sys.stderr)
         return {"limits": self.limits}
 
 

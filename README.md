@@ -476,7 +476,9 @@ These select `gemini-4-carbon` and `gemini-4-neon` on the same Google sign-in. B
 
 On first use in a terminal, the runner opens Antigravity's Google sign-in if `~/.bitbath/agy-signin.tar` is missing. Follow the link, paste the Google code into Antigravity and enter `/exit` when its prompt appears. The runner saves the sign-in and continues. Keep that archive private because it grants Google Cloud access. To sign in separately or replace an expired sign-in, run `python benchmark.py login --track islets --interactive --model gemini-4-neon-high`.
 
-The runner checks the installed CLI against a local stand-in before giving the game container the sign-in. Each turn uses a fresh conversation. The model returns batches of game actions through `finish`, and a hook blocks other Antigravity tools. The runner reads Gemini quota from `/usage` before each game and refreshes it about once a minute during play. To try five rounds without rating or publishing, run `python benchmark.py play --league minute --model gemini-4-carbon --account --against naval --rounds 5`.
+The runner checks the installed CLI against a local stand-in before giving the game container the sign-in. Each turn uses a fresh conversation. When the turn ends or times out, the runner removes that conversation's database and files to keep long games from filling the container. The runner reads Gemini quota from `/usage` before each game and refreshes it about once a minute during play.
+
+The model submits game actions through `finish`, and a hook blocks other Antigravity tools. The instructions show how to write one string per order and recommend sending `orders` and `end_turn` together in the first reply. The model can still ask questions and send another batch while time remains. To try five rounds without rating or publishing, run `python benchmark.py play --league minute --model gemini-4-carbon --account --against naval --rounds 5`.
 
 For **OpenCode through OpenRouter**, use the model's [OpenRouter ID](https://openrouter.ai/models). For example, to run four games with a shared $5 budget, use
 
