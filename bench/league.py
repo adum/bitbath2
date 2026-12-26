@@ -16,14 +16,19 @@ take an hour are the last ones.
 The games are kept with the entry, under league/, and its rating is the
 estimate that the league makes of a player from results like these
 (rated.rating), against each opponent's rating on the site when the games
-began. Nothing here is sent to the site.
+began. Playing sends the site nothing. `--publish` is what lists the entry
+there, as a Coding Eval: it sends the entry's standing and the games of it
+that the site hasn't, as the runner sends a Reasoning Eval's (minute.publish).
 """
 
+import base64
+import gzip
 import hashlib
 import json
 import re
 import sys
 import threading
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -163,21 +168,106 @@ def outcome(game):
     return f"{took} against {game['opponent'].capitalize()} by {game['reason']} in round {game['round']}{pace}"
 
 
+def unplayed(games):
+    """The games missing from the maps that an entry has played on: the
+    league's whole field, from both sides, on each of them."""
+    done = {(game["opponent"], game["side"], game["seed"]) for game in games}
+    return minute.schedule(minute.ORDER, done, sorted({game["seed"] for game in games}))
+
+
+def as_sent(record, game):
+    """A game as the site takes it. What goes there is checked first against
+    what the entry's folder says of it: that it is this entry's game, and
+    that its replay is of that game and ends as recorded."""
+    side, other = game["side"], game["opponent"]
+    seats = [record["name"], other] if side == 1 else [other, record["name"]]
+    if game["name"] != f"eval-{record['id']}-{other}-{side}-{game['seed']}" or [game["p1"], game["p2"]] != seats:
+        raise BenchmarkError(f"{game['name']} isn't one of {record['id']}'s league games")
+    try:
+        lines = gzip.decompress(base64.b64decode(game["replay"])).splitlines()
+        head, end = json.loads(lines[0]), json.loads(lines[-1])
+    except (ValueError, OSError, EOFError, IndexError, zlib.error):
+        raise BenchmarkError(f"{game['name']} has a replay that can't be read") from None
+    if (not minute.clocks(head) or head.get("seed") != game["seed"] or end.get("type") != "result"
+            or any(end.get(key) != game[key] for key in ("winner", "round", "reason"))):
+        raise BenchmarkError(f"{game['name']} has the replay of another game, or of one that ended otherwise")
+    return {key: game[key] for key in ("name", "seed", "p1", "p2", "winner", "round", "reason", "replay")}
+
+
+def publish(record, games, to=None):
+    """Lists an entry on the site as a Coding Eval of its league: sends its
+    standing, and the games of it that the site hasn't. Returns how many
+    games it sent.
+
+    The standing that goes is the one from all the entry's games here, so it
+    goes only when they are whole maps against the league's whole field. An
+    entry is listed by its name, and two entries can have one name: the games
+    that the site has under it must be this entry's."""
+    rating = standing(record, games)
+    if not rating:
+        raise BenchmarkError(f"{record['name']} has played no league game yet, so there is nothing to publish")
+    missing = unplayed(games)
+    if missing:
+        raise BenchmarkError(f"{record['name']} has {len(missing)} league game{'s' * (len(missing) != 1)} still to play "
+                             "on the maps it began. It is listed with its rating against the league's whole field: play "
+                             "them first, with this command without --publish")
+    sent = [as_sent(record, game) for game in games]
+    to = to or rated.site()
+    have = set(to.call(minute.RUNNER_GAMES)["names"])
+    players = to.call(f"/api/arena/standings?league={minute.LEAGUE}")["players"]
+    listed = next((p for p in players if not p.get("account") and p["id"] == rating["id"]), None)
+    there = sum(game["name"] in have for game in sent)
+    if listed and listed["type"] != rating["type"]:
+        raise BenchmarkError(f"{to.url} already has a player called {rating['id']}, and it isn't a Coding Eval "
+                             f"({listed['type']}). An entry is listed by its name, so this one can't be")
+    if listed and listed["games"] != there:
+        raise BenchmarkError(f"{to.url} lists {rating['id']} with {listed['games']} game{'s' * (listed['games'] != 1)}, "
+                             f"and {there} of them {'is' if there == 1 else 'are'} this entry's. Another entry has that "
+                             "name there, so this one can't be listed under it")
+    player = {key: rating[key] for key in ("id", "name", "type", "rating", "deviation", "interval")}
+    if rating["seconds"] is not None:
+        player["seconds"] = rating["seconds"]
+    new = [game for game in sent if game["name"] not in have]
+    batches, size = [[]], 0
+    for game in new:
+        if batches[-1] and (len(batches[-1]) >= uploads.PUBLISH_GAMES
+                            or size + len(game["replay"]) > uploads.PUBLISH_BYTES):
+            batches.append([])
+            size = 0
+        batches[-1].append(game)
+        size += len(game["replay"])
+    mark = "?" if rating["provisional"] else ""
+    where = f"{to.url}/bot.html?id={rating['id']}&league={minute.LEAGUE}"
+    if not new and listed and all(listed.get(key) == player.get(key)
+                                  for key in ("name", "rating", "deviation", "interval", "seconds")):
+        say(f"{to.url} already lists {rating['name']} as it stands here: {rating['rating']}{mark}, with all "
+            f"{len(sent)} of its games. {where}")
+        return 0
+    # The standing goes with every batch, so that a publication cut short still leaves the entry listed.
+    for batch in batches:
+        to.call("/api/runner/games", dict(league=minute.LEAGUE, players=[player], games=batch))
+    say(f"{rating['name']} is listed on {to.url} as a Coding Eval of the 1 Minute league: {rating['rating']}{mark} "
+        f"(deviation {rating['deviation']}), with {len(sent)} games, {len(new)} of them sent now. {where}")
+    return len(new)
+
+
 def league(args):
-    """Plays the league games that an entry hasn't played yet, and says where it stands."""
+    """Plays the league games that an entry hasn't played yet, and says where
+    it stands. With --standings or --publish it plays nothing."""
     record, archive = sealed(args.entry)
     directory = ENTRIES / record["id"]
     names = minute.opponents(args.against)
     builds = checkout(args.results)
     left_out = [name for name in names if name in minute.BUILDS and not builds]
-    if left_out and not args.standings:
+    idle = args.standings or args.publish
+    if left_out and not idle:
         say(f"Left out: {', '.join(left_out)}. They are kept in the private results checkout: name it with "
             "--results, or link it (.bitbath-results).")
     names = [name for name in names if name not in left_out]
     games = played(directory)
     done = {(game["opponent"], game["side"], game["seed"]) for game in games}
     seeds = range(minute.FIRST_SEED, minute.FIRST_SEED + args.seeds)
-    fixtures = [] if args.standings else minute.schedule(names, done, seeds)
+    fixtures = [] if idle else minute.schedule(names, done, seeds)
     if fixtures:
         players = minute.standings(args.site)
         elo = minute.ratings(sorted({bot for bot, _, _ in fixtures}), players=players)
@@ -231,6 +321,8 @@ def league(args):
                                                       newline="\n")
     missing = [name for name in minute.ORDER if name not in rating["against"]]
     say(table(rating, missing))
+    if args.publish:
+        publish(record, games)
     return rating
 
 

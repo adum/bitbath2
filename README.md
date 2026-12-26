@@ -356,7 +356,12 @@ python benchmark.py league <entry id>
   - **The quickest opponents first.** A game lasts as long as its two bots think, so the games are ordered by the time each opponent takes for a turn on the site. The reference bots answer at once and come first. The Code builds follow, from the quickest (Fathom, about 14 seconds a turn) to the slowest (Undertow, about 42).
   - **The Code builds** are taken from a results checkout, at the commits they are pinned to: the linked checkout, or the one that `--results` names, which needn't be linked. Without either, `league` plays the reference bots and says which opponents the rating leaves out.
   - **Options.** `--jobs` plays several games at once, where the uploads runner plays one. Each bot that thinks takes 2 CPUs. `--against` names the opponents, and `--seeds` adds maps.
-  - **Publishing** the entry on the site as a Coding Eval isn't in the harness yet. `league` sends nothing: it only reads the site's standings.
+  - **How firm it is.** The estimate starts where the site starts a person, at 1000, so the 22 games of one map read a little low. The site marks an evaluation provisional until its deviation is 75 or less. One map leaves it above 100, and a bot in the middle of the field needs about three (`--seeds 3`).
+  - **Publishing.** `league <entry id> --publish` lists the entry on the site as a Coding Eval of the league. It plays nothing: it sends the entry's standing and the games the site hasn't, with the uploads runner's token. Without `--publish`, `league` sends the site nothing and only reads its standings.
+    - **Whole maps only.** The standing that goes is the one from all the entry's games, so they must be the league's whole field, from both sides, on every map the entry began.
+    - **One name, one entry.** An entry is listed by its name, such as `claude-opus-5-6-1h`. The command refuses if the site has another kind of player by that name, or another entry's games under it.
+    - **Checked first.** Before anything goes, each game is checked: that it is the entry's, and that its replay is of that game and ends as recorded.
+    - **Again later.** After more maps, the same command sends the new games with the new standing.
 
 ### Training on a GPU
 

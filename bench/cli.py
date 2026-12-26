@@ -254,6 +254,10 @@ def main():
     p.add_argument("--results", metavar="DIR",
                    help="the results checkout that holds the Code builds (default: the linked one, .bitbath-results)")
     p.add_argument("--standings", action="store_true", help="play nothing, and show where the entry stands")
+    p.add_argument("--publish", action="store_true",
+                   help="play nothing, and list the entry on the site as a Coding Eval: send its standing and the games "
+                        "the site hasn't, with the uploads runner's token. Its games must be whole maps against the "
+                        "league's whole field")
     p.add_argument("--site", help="the site whose ratings the opponents have (default: the hosted site)")
     p.set_defaults(run=cmd_league)
 
