@@ -86,6 +86,11 @@ def cmd_arena(args):
     arena(args)
 
 
+def cmd_league(args):
+    from .league import league
+    league(args)
+
+
 def cmd_guest(args):
     from . import guests
     {"add": guests.add, "list": guests.listing}[args.action](args)
@@ -235,6 +240,20 @@ def main():
     p.add_argument("--memory", default="8g", help="memory for the container (default: 8g)")
     image(p)
     p.set_defaults(run=cmd_arena)
+
+    p = commands.add_parser("league", help="play a sealed entry of a league's track in that league, and rate it")
+    p.add_argument("entry", help="the entry's id, as `list` shows it")
+    p.add_argument("--against", metavar="BOTS",
+                   help="the opponents, by name with commas between (default: the league's seven reference bots and "
+                        "its four Code builds)")
+    p.add_argument("--seeds", type=int, default=1, metavar="N",
+                   help="maps to meet each opponent on, once from each side (default: 1, as an upload plays)")
+    p.add_argument("--jobs", type=int, default=1,
+                   help="games to play at once (default: 1, as the uploads runner plays them). A game takes 2 CPUs "
+                        "for each bot that thinks")
+    p.add_argument("--standings", action="store_true", help="play nothing, and show where the entry stands")
+    p.add_argument("--site", help="the site whose ratings the opponents have (default: the hosted site)")
+    p.set_defaults(run=cmd_league)
 
     p = commands.add_parser("guest", help="keep bots from elsewhere, which play a season's field without being "
                                           "entries: add one, or list them")

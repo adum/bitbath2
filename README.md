@@ -343,6 +343,7 @@ In the 1 Minute league every bot gets 60 seconds for each turn, with no bank. A 
 ```bash
 python benchmark.py build --track islets-minute
 python benchmark.py run --track islets-minute --harness claude --model claude-opus-5-6 --effort xhigh --hours 1
+python benchmark.py league <entry id>
 ```
 
 - **The kit is Islets' kit with another task.** The two kits hold the same files but for the README, which describes the league: its clock, the opponents, and what a bot runs on there. The practice bots and the held-back reference bots are the same. The league's other programs are held back as well.
@@ -350,7 +351,11 @@ python benchmark.py run --track islets-minute --harness claude --model claude-op
 - **The check** plays the bot against itself on that clock for the first 6 rounds: `bitbath check submission --config configs/islets.toml --time 60 --set round_limit=6`. A whole game can take ten hours when both sides use their minute, and 12 turns take 12 minutes at the most.
 - **Feedback.** The practice games between sessions are on the league's clock too, on two seeds, eight at a time, since a league game has 2 CPUs. They get 15 minutes. If they aren't all over by then, the next session gets the table of those that were and is told how many weren't. If none of the submission's games was over, it is told that.
 - **The entry** records its league and clock in `entry.json`. `arena` refuses the track, so the entry joins no Fast season.
-- **Rating.** Playing a sealed entry's league games and publishing it as a Coding Eval isn't in the harness yet.
+- **Rating.** `league` plays a sealed entry in the league as the uploads runner plays an uploaded program: once from each side against the seven reference bots and the four Code builds, on seed 8411, which is 22 games. The entry runs in a container of its own track's image, made for one game, with 2 CPUs and no network. Its rating is the league's own estimate from those results, against each opponent's rating on the site when the games began.
+  - **The games are kept** in the entry's `league/` directory, each with its replay, so the command can be stopped and run again: it plays only the games that are missing. `--standings` plays nothing and shows the rating so far.
+  - **The Code builds** need a linked results checkout. Without one, `league` plays the reference bots and says which opponents the rating leaves out.
+  - **Options.** `--jobs` plays several games at once, where the uploads runner plays one. `--against` names the opponents, and `--seeds` adds maps.
+  - **Publishing** the entry on the site as a Coding Eval isn't in the harness yet. `league` sends nothing: it only reads the site's standings.
 
 ### Training on a GPU
 
