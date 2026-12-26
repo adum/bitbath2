@@ -405,8 +405,9 @@ def unfinished(docker, container, track, seconds):
     played = sum("mine" in (game.get("p1"), game.get("p2")) for game in over)
     if not played:
         raise nothing
-    table = docker.run(container, BITBATH, "rate", f"{PRACTICE_OUT}/games.jsonl", "--anchor", practice["anchor"],
-                       "--bootstrap", "0", workdir="/workspace", timeout=120)
+    # The table is all that `rate` prints, and a command's output comes back without the space around it.
+    table = "  " + docker.run(container, BITBATH, "rate", f"{PRACTICE_OUT}/games.jsonl", "--anchor", practice["anchor"],
+                              "--bootstrap", "0", workdir="/workspace", timeout=120).strip()
     note = (f"\nThe benchmark gave these games {duration(seconds)}, and {games - len(over)} of the {games} weren't "
             f"over by then, {mine - played} of them your bot's. The table is of the games that were over. A game "
             "lasts as long as its bots think.\n")

@@ -1189,7 +1189,8 @@ class PracticeDocker:
             if not self.over:
                 raise BenchmarkError("docker exec practice failed: cat: no such file")
             return "\n".join(json.dumps({"p1": p1, "p2": p2, "winner": 1}) for p1, p2 in self.over)
-        return TABLE + "\n"
+        # All that `rate` prints is the table, and a command's output comes back without the space around it.
+        return TABLE.strip()
 
 
 class League(unittest.TestCase):
@@ -1293,7 +1294,7 @@ class League(unittest.TestCase):
         # Some games are over when the time is up: the kit's bots move at once, and "mine" may not.
         some = PracticeDocker([("naval", "supply")] * 12 + [("mine", "supply"), ("forager", "mine"), ("mine", "forager")])
         text = standing(some, b"", 16, minute)
-        self.assertIn(TABLE, text)
+        self.assertIn(":\n\n" + TABLE + "\n\n", text)    # the whole table, its first line's indent with it
         self.assertIn("The benchmark gave these games 15 minutes, and 9 of the 24 weren't over by then, 9 of them "
                       "your bot's. The table is of the games that were over.", text)
         self.assertEqual(some.commands[-1][:3], ["target/release/bitbath", "rate", "/tmp/standing/games.jsonl"])
