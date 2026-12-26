@@ -251,6 +251,8 @@ def main():
     p.add_argument("--jobs", type=int, default=1,
                    help="games to play at once (default: 1, as the uploads runner plays them). A game takes 2 CPUs "
                         "for each bot that thinks")
+    p.add_argument("--results", metavar="DIR",
+                   help="the results checkout that holds the Code builds (default: the linked one, .bitbath-results)")
     p.add_argument("--standings", action="store_true", help="play nothing, and show where the entry stands")
     p.add_argument("--site", help="the site whose ratings the opponents have (default: the hosted site)")
     p.set_defaults(run=cmd_league)

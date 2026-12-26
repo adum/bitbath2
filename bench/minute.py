@@ -53,8 +53,8 @@ def profile_id(key):
     return re.sub(r"^(gemini-4-(?:carbon|neon))-(?:low|medium|high|xhigh)-agy-hand$", r"\1-agy-hand", key)
 
 
-def ratings(names, url=None, *, player=None):
-    """Snapshot the league's own opponent ratings at the start of the run."""
+def standings(url=None):
+    """The league's players on the site, by id."""
     url = (url or os.environ.get("BITBATH_SITE") or uploads.SITE).rstrip("/")
     request = urllib.request.Request(url + "/api/arena/standings?league=minute",
                                      headers={"User-Agent": "bitbath-runner/1"})
@@ -66,6 +66,12 @@ def ratings(names, url=None, *, player=None):
         raise BenchmarkError(f"Could not read 1 Minute standings from {url}: {e}") from None
     if table.get("league") != LEAGUE or table.get("map") != "islets":
         raise BenchmarkError("Unexpected leaderboard for 1 Minute")
+    return players
+
+
+def ratings(names, url=None, *, player=None, players=None):
+    """Snapshot the league's own opponent ratings at the start of the run."""
+    players = standings(url) if players is None else players
     if players.get(player, {}).get("disabled"):
         raise BenchmarkError(f"{player} is disabled for matchmaking on the site")
     result = {}
@@ -256,14 +262,15 @@ def publish(root, to=None, name=None, *, agents=True):
 class CodeBot(Entrant):
     """Build a pinned submission in the same isolated container as a guest."""
 
-    def __init__(self, name):
-        if not play_store.LINKED:
+    def __init__(self, name, repo=None):
+        # A build is pinned by its commit, so any checkout of the results repository holds the same one.
+        repo = repo or (play_store.LINKED.parent if play_store.LINKED else None)
+        if not repo:
             raise BenchmarkError(f"Link the private results checkout in .bitbath-results to play {name}")
         source = BUILDS[name] + ":bots/" + name
         paths = ["Cargo.toml", "bot.toml", "src"]
         if name == "riptide":
             paths.append("vendor/fathom")
-        repo = play_store.LINKED.parent
         try:
             data = subprocess.check_output([play_store.git_executable(), "-C", str(repo), "archive",
                                             "--format=tar", source, *paths], stderr=subprocess.PIPE)

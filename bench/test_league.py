@@ -17,6 +17,15 @@ from bench.sandbox import BenchmarkError, archive_of
 ELO = {"trident": 1735, "breakwater": 1668, "armada": 1582, "brigantine": 1277, "naval": 1000, "forager": 605,
        "supply": 138, "fathom": 1793, "deepwater": 1769, "riptide": 2135, "undertow": 2396}
 REFERENCES = [name for name in minute.ORDER if name not in minute.BUILDS]
+# The seconds a turn that the site has for the Code builds. It has none for a reference bot.
+SECONDS = {"fathom": 14.4, "riptide": 21.3, "deepwater": 41.4, "undertow": 41.6}
+QUICKEST_FIRST = REFERENCES + ["fathom", "riptide", "deepwater", "undertow"]
+
+
+def site_players(names=None, url=None):
+    """What the site says of the league's bots."""
+    return {name: {"id": name, "rating": ELO[name], "type": "code" if name in minute.BUILDS else "reference",
+                   "seconds": SECONDS.get(name)} for name in ELO}
 
 
 def entry(directory, **changes):
@@ -37,24 +46,32 @@ class Games:
     the others. `broken` names opponents whose games can't be played."""
 
     def __init__(self, beats=(), broken=()):
-        self.beats, self.broken, self.played = set(beats), set(broken), []
+        self.beats, self.broken, self.played, self.builds = set(beats), set(broken), [], set()
 
-    def match(self, binary, bot, label, other, side, seed, game_id):
+    def match(self, binary, bot, label, other, side, seed, game_id, *, builds=None):
         if other in self.broken:
             raise BenchmarkError(f"The runner could not finish {game_id} (exit 1)")
         self.played.append((other, side, seed, bot.name, label))
+        self.builds.add(builds)
         sides = [bot.name, other] if side == 1 else [other, bot.name]
         return dict(name=game_id, seed=seed, p1=sides[0], p2=sides[1], replay="H4sI", round=40, reason="elimination",
                     winner=side if other in self.beats else 3 - side, turns=40, usedMs=40 * 30_000)
 
 
-def run(*arguments, games=None, linked=None):
-    """Runs `league` as the command line does, and returns what it printed."""
+def run(*arguments, games=None, linked=None, unreadable=()):
+    """Runs `league` as the command line does, and returns what it printed.
+    `unreadable` names Code builds that the results checkout hasn't."""
     games = games or Games()
+
+    def code_bot(name, repo):
+        if name in unreadable:
+            raise BenchmarkError(f"Cannot read {name} in {repo}. Git reported a bad object")
+
     with mock.patch.object(sys, "argv", ["benchmark.py", "league", *arguments]), \
             mock.patch.object(cli, "load_keys", return_value=([], [])), \
             mock.patch.object(league.minute_uploads, "match", games.match), \
-            mock.patch.object(league.minute, "ratings", lambda names, url=None: {name: ELO[name] for name in names}), \
+            mock.patch.object(league.minute, "standings", site_players), \
+            mock.patch.object(league.minute, "CodeBot", code_bot), \
             mock.patch.object(league.play, "runner", return_value="bitbath"), \
             mock.patch.object(league.play, "opponent", return_value="python bot.py"), \
             mock.patch.object(league.play_store, "LINKED", linked), \
@@ -103,6 +120,18 @@ class League(unittest.TestCase):
                                                       for bot in minute.ORDER for side in (1, 2)))
         self.assertIn("22 games to play, 0 already played, 1 at a time", said)
         self.assertIn("game 22 of 22:", said)
+        # The opponents that answer soonest come first, and the slowest Code builds last.
+        self.assertEqual([(bot, side) for bot, side, *_ in games.played],
+                         [(bot, side) for side in (1, 2) for bot in REFERENCES]
+                         + [(bot, side) for bot in ("fathom", "riptide", "deepwater", "undertow") for side in (1, 2)])
+        self.assertIn("The quickest opponents first: Trident, Breakwater, Armada, Brigantine, Naval, Forager, Supply, "
+                      "Fathom (14 s a turn), Riptide (21 s a turn), Deepwater (41 s a turn), Undertow (42 s a turn).",
+                      said)
+        self.assertLess(said.index("started: against Trident, moving first"),
+                        said.index("started: against Trident, moving second"))
+        self.assertLess(said.index("started: against Supply, moving second"),
+                        said.index("started: against Fathom, moving first"))
+        self.assertEqual(games.builds, {Path("results")})    # the linked checkout
         self.assertIn("won against Naval by elimination in round 40, 30.0 s a turn", said)
         self.assertNotIn("Left out", said)
         self.assertNotIn("hasn't played", said)
@@ -130,26 +159,45 @@ class League(unittest.TestCase):
         # Run again, it plays nothing and says the same. So does --standings, which asks the site nothing.
         again = Games()
         self.assertIn(f": {rating['rating']}", run(entry_id, games=again, linked=Path("results/plays")))
-        with mock.patch.object(league.minute, "ratings", side_effect=AssertionError("asked the site")):
+        with mock.patch.object(league.minute, "standings", side_effect=AssertionError("asked the site")):
             self.assertIn(f": {rating['rating']}", run(entry_id, "--standings", games=again))
         self.assertEqual(again.played, [])
 
     def test_without_the_results_checkout_it_plays_the_reference_bots(self):
         entry_id, games = entry(self.entries), Games()
         said = run(entry_id, games=games)
-        self.assertIn("Left out: fathom, deepwater, riptide, undertow. They are kept in the private results checkout",
-                      said)
+        self.assertIn("Left out: fathom, deepwater, riptide, undertow. They are kept in the private results checkout: "
+                      "name it with --results, or link it (.bitbath-results).", said)
         self.assertEqual(sorted({bot for bot, *_ in games.played}), sorted(REFERENCES))
         self.assertIn("14 games to play", said)
         self.assertIn("It hasn't played fathom, deepwater, riptide, undertow, so this isn't its rating against the "
                       "league's whole field.", said)
-        # Once the checkout is linked, only the games it hasn't played are played.
+        # With a results checkout named, the builds are taken from it, and only the missing games are played.
+        results = self.entries / "results"
+        (results / "bots").mkdir(parents=True)
         more = Games()
-        said = run(entry_id, games=more, linked=Path("results/plays"))
-        self.assertEqual(sorted({bot for bot, *_ in more.played}), sorted(minute.BUILDS))
+        said = run(entry_id, "--results", str(results), games=more)
+        self.assertEqual([bot for bot, *_ in more.played],
+                         ["fathom", "fathom", "riptide", "riptide", "deepwater", "deepwater", "undertow", "undertow"])
+        self.assertEqual(more.builds, {results.resolve()})
         self.assertIn("8 games to play, 14 already played", said)
+        self.assertIn("The quickest opponents first: Fathom (14 s a turn), Riptide (21 s a turn), "
+                      "Deepwater (41 s a turn), Undertow (42 s a turn).", said)
         self.assertIn("from 22 games", said)
         self.assertNotIn("hasn't played", said)
+        self.assertNotIn("Left out", said)
+
+    def test_the_results_checkout_is_checked_before_a_game_starts(self):
+        entry_id, games = entry(self.entries), Games()
+        with self.assertRaisesRegex(SystemExit, "isn't a results checkout: it has no bots directory"):
+            run(entry_id, "--results", str(self.entries / "nothing"), games=games)
+        results = self.entries / "results"
+        (results / "bots").mkdir(parents=True)
+        # A build that the checkout hasn't stops the run at once, and not after the quick games.
+        with self.assertRaisesRegex(SystemExit, "Cannot read riptide"):
+            run(entry_id, "--results", str(results), games=games, unreadable={"riptide"})
+        self.assertEqual(games.played, [])
+        self.assertEqual(self.games(entry_id), [])
 
     def test_chosen_opponents_more_seeds_and_games_at_once(self):
         entry_id, games = entry(self.entries), Games(beats={"naval"})

@@ -38,10 +38,12 @@ class UploadedBot(Entrant):
             raise BuildError(str(error)) from error
 
 
-def match(binary, bot, label, other, side, seed, game_id):
+def match(binary, bot, label, other, side, seed, game_id, *, builds=None):
     with ExitStack() as stack:
         if other in minute.BUILDS:
-            opponent = stack.enter_context(closing(minute.CodeBot(other).open())).command
+            # `builds` is a results checkout to take the build from, where none is linked.
+            build = minute.CodeBot(other, builds) if builds else minute.CodeBot(other)
+            opponent = stack.enter_context(closing(build.open())).command
         else:
             opponent = play.opponent(tracks.load(uploads.TRACK), other)
         guest = stack.enter_context(closing(bot.open()))

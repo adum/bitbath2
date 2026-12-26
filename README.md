@@ -353,8 +353,9 @@ python benchmark.py league <entry id>
 - **The entry** records its league and clock in `entry.json`. `arena` refuses the track, so the entry joins no Fast season.
 - **Rating.** `league` plays a sealed entry in the league as the uploads runner plays an uploaded program: once from each side against the seven reference bots and the four Code builds, on seed 8411, which is 22 games. The entry runs in a container of its own track's image, made for one game, with 2 CPUs and no network. Its rating is the league's own estimate from those results, against each opponent's rating on the site when the games began.
   - **The games are kept** in the entry's `league/` directory, each with its replay, so the command can be stopped and run again: it plays only the games that are missing. `--standings` plays nothing and shows the rating so far.
-  - **The Code builds** need a linked results checkout. Without one, `league` plays the reference bots and says which opponents the rating leaves out.
-  - **Options.** `--jobs` plays several games at once, where the uploads runner plays one. `--against` names the opponents, and `--seeds` adds maps.
+  - **The quickest opponents first.** A game lasts as long as its two bots think, so the games are ordered by the time each opponent takes for a turn on the site. The reference bots answer at once and come first. The Code builds follow, from the quickest (Fathom, about 14 seconds a turn) to the slowest (Undertow, about 42).
+  - **The Code builds** are taken from a results checkout, at the commits they are pinned to: the linked checkout, or the one that `--results` names, which needn't be linked. Without either, `league` plays the reference bots and says which opponents the rating leaves out.
+  - **Options.** `--jobs` plays several games at once, where the uploads runner plays one. Each bot that thinks takes 2 CPUs. `--against` names the opponents, and `--seeds` adds maps.
   - **Publishing** the entry on the site as a Coding Eval isn't in the harness yet. `league` sends nothing: it only reads the site's standings.
 
 ### Training on a GPU

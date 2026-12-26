@@ -8,6 +8,11 @@ map, once from each side, on the league's clock. It runs as any program that
 a model wrote runs: in a container of its own track's image, with no network,
 made for one game.
 
+The opponents that answer soonest are played first: a game lasts as long as
+its two bots think, and the Code builds think for most of their minute. So
+the results that come in early are the quick opponents', and the games that
+take an hour are the last ones.
+
 The games are kept with the entry, under league/, and its rating is the
 estimate that the league makes of a player from results like these
 (rated.rating), against each opponent's rating on the site when the games
@@ -21,6 +26,7 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from pathlib import Path
 
 from . import minute, minute_uploads, play, play_store, rated, tracks, uploads
 from .entrant import Entrant
@@ -83,6 +89,31 @@ def say(text):
     print(text.encode(encoding, errors="replace").decode(encoding), flush=True)
 
 
+def checkout(named):
+    """The results checkout that the Code builds are taken from: the one
+    named, or the linked one. A build is pinned by its commit, so nothing is
+    read from the checkout's working files and nothing is written there."""
+    if not named:
+        return play_store.LINKED.parent if play_store.LINKED else None
+    repo = Path(named).expanduser().resolve()
+    if not (repo / "bots").is_dir():
+        raise BenchmarkError(f"{repo} isn't a results checkout: it has no bots directory")
+    return repo
+
+
+def pace(players, name):
+    """The seconds a league bot takes for a turn on the site, on average. The
+    site keeps no time for a reference bot, which answers at once."""
+    seconds = players.get(name, {}).get("seconds")
+    return seconds if isinstance(seconds, (int, float)) else 0
+
+
+def paces(players, names):
+    """The opponents in the order they are played, with the time each takes."""
+    return ", ".join(f"{name.capitalize()} ({pace(players, name):.0f} s a turn)" if pace(players, name) >= 0.5
+                     else name.capitalize() for name in names)
+
+
 def played(directory):
     """The entry's league games so far, in the order they were played."""
     games = []
@@ -137,32 +168,45 @@ def league(args):
     record, archive = sealed(args.entry)
     directory = ENTRIES / record["id"]
     names = minute.opponents(args.against)
-    left_out = [name for name in names if name in minute.BUILDS and not play_store.LINKED]
+    builds = checkout(args.results)
+    left_out = [name for name in names if name in minute.BUILDS and not builds]
     if left_out and not args.standings:
-        say(f"Left out: {', '.join(left_out)}. They are kept in the private results checkout, and this checkout "
-            "isn't linked to one (.bitbath-results).")
+        say(f"Left out: {', '.join(left_out)}. They are kept in the private results checkout: name it with "
+            "--results, or link it (.bitbath-results).")
     names = [name for name in names if name not in left_out]
     games = played(directory)
     done = {(game["opponent"], game["side"], game["seed"]) for game in games}
     seeds = range(minute.FIRST_SEED, minute.FIRST_SEED + args.seeds)
     fixtures = [] if args.standings else minute.schedule(names, done, seeds)
     if fixtures:
-        elo = minute.ratings(sorted({bot for bot, _, _ in fixtures}), url=args.site)
+        players = minute.standings(args.site)
+        elo = minute.ratings(sorted({bot for bot, _, _ in fixtures}), players=players)
+        # The quickest opponents first. Among equally quick ones the order stays the league's.
+        fixtures.sort(key=lambda fixture: pace(players, fixture[0]))
         binary = play.runner()
-        # A reference bot that has to be built is built here, once, and not by two games at the same time.
-        for name in sorted({bot for bot, _, _ in fixtures} - set(minute.BUILDS)):
-            play.opponent(tracks.load(uploads.TRACK), name)
+        # Whatever a game needs from this machine is found before the first one starts: a reference bot that has
+        # to be built is built once, and not by two games at the same time, and a Code build is read from its commit.
+        for name in dict.fromkeys(bot for bot, _, _ in fixtures):
+            if name in minute.BUILDS:
+                minute.CodeBot(name, builds)
+            else:
+                play.opponent(tracks.load(uploads.TRACK), name)
         lock, count = threading.Lock(), len(done)
         (directory / "league").mkdir(exist_ok=True)
         say(f"{record['name']} in the 1 Minute league: {len(fixtures)} game{'s' * (len(fixtures) != 1)} to play, "
             f"{len(done)} already played, {args.jobs} at a time. A game lasts as long as its bots think.")
+        say("The quickest opponents first: " + paces(players, dict.fromkeys(bot for bot, _, _ in fixtures)) + ".")
 
         def one(fixture):
             nonlocal count
             other, side, seed = fixture
             game_id = f"eval-{record['id']}-{other}-{side}-{seed}"
+            with lock:
+                say(f"[{datetime.now():%H:%M:%S}] started: against {other.capitalize()}, moving "
+                    f"{'first' if side == 1 else 'second'}")
             # A container is made for one game, so each game has a bot of its own to open.
-            game = minute_uploads.match(binary, EntryBot(record, archive), title(record), other, side, seed, game_id)
+            game = minute_uploads.match(binary, EntryBot(record, archive), title(record), other, side, seed, game_id,
+                                        builds=builds)
             game.update(opponent=other, side=side, elo=elo[other],
                         finished=datetime.now(timezone.utc).isoformat(timespec="seconds"))
             with lock:
