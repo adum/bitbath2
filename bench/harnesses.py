@@ -362,6 +362,11 @@ PERMANENT_ERRORS = (
     "hit your usage limit", "reached your usage limit", "out of credits", "reached its spend limit",
     "quota exceeded. check your plan",
 )
+# Claude Code on an account's sign-in, in its own words: a limit of the plan
+# that is reached ("You've hit your session limit"), and what only the
+# account's usage credits would pay for. Trying again ends neither, so a run
+# stops there with its time kept, as it does for a key that is refused.
+CLAUDE_PLAN_ERRORS = ("ve hit your", "ve reached your", "out of usage", "usage credits")
 TRANSIENT_ERRORS = (
     "rate limit", "rate_limit", "too many requests", "429", "502", "503", "504",
     "overloaded", "connection reset", "connection refused", "temporarily unavailable",
@@ -397,10 +402,11 @@ def unanswered(events):
     return "step_start" in kinds and "step_finish" not in kinds
 
 
-def failure_kind(stdout, stderr, returncode):
+def failure_kind(stdout, stderr, returncode, permanent=()):
     """Why a session failed: "configuration", "transient", "harness", or
     None if it didn't. A CLI can exit with 0 after an error event, so the
-    events are read too."""
+    events are read too. `permanent` is one harness's own words for trouble
+    that going on won't end."""
     errors, events = [], []
     for line in stdout.splitlines():
         try:
@@ -421,7 +427,7 @@ def failure_kind(stdout, stderr, returncode):
     text = "\n".join(errors + [stderr[-20000:]]).lower()
     if any(word in text for word in OUT_OF_ROOM):
         return None  # The session ran out of room, not into a fault. The next one continues.
-    if any(word in text for word in PERMANENT_ERRORS):
+    if any(word in text for word in (*PERMANENT_ERRORS, *permanent)):
         return "configuration"
     if any(word in text for word in TRANSIENT_ERRORS):
         return "transient"
@@ -438,7 +444,11 @@ def error_message(stdout):
             continue
         if isinstance(event, dict):
             events.append(event)
-        if isinstance(event, dict) and event.get("type") in {"error", "turn.failed"}:
+        if isinstance(event, dict) and event.get("type") == "result" and event.get("is_error"):
+            # Claude Code closes a session that failed with what went wrong, in words.
+            if isinstance(event.get("result"), str) and event["result"].strip():
+                message = event["result"].strip()
+        elif isinstance(event, dict) and event.get("type") in {"error", "turn.failed"}:
             found = event.get("message") or event.get("error")
             while isinstance(found, (dict, str)):
                 if isinstance(found, str):
@@ -529,6 +539,49 @@ def activity(stdout):
                 elif part.get("tool") in {"edit", "write", "multiedit", "patch", "apply_patch"}:
                     seen["edits"] += 1
     return seen
+
+
+def plan_told(text, model):
+    """What Claude Code said about the account's plan in some of a session's
+    events, when it runs on a sign-in: how much of each limit is used, as
+    {limit: {"used_percent", "window_minutes", "resets_at"}}, and whether the
+    replies are being paid for with the account's usage credits, which the
+    plan doesn't cover. On a key it says nothing of either."""
+    from .claude_seat import windows
+    limits, credits = {}, False
+    for line in text.splitlines():
+        if "rate_limit_event" not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != "rate_limit_event":
+            continue
+        info = event.get("rate_limit_info")
+        info = info if isinstance(info, dict) else {}
+        limits.update(windows(info, model))
+        credits = credits or info.get("isUsingOverage") is True or info.get("overageInUse") is True
+    return limits, credits
+
+
+def answered(stdout):
+    """The models that answered in a Claude Code session, by its events,
+    without the name it gives its own messages. A session is asked of one
+    model, so anything else here is a model that answered in its place."""
+    models = set()
+    for line in stdout.splitlines():
+        if '"assistant"' not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "assistant" and isinstance(event.get("message"), dict):
+            model = event["message"].get("model")
+            if isinstance(model, str) and model != "<synthetic>":
+                models.add(model)
+    return sorted(models)
 
 
 def usage_records(stdout):

@@ -68,12 +68,16 @@ class BenchmarkError(RuntimeError):
     pass
 
 
+class TimedOut(BenchmarkError):
+    """A command that was given up on because it took too long."""
+
+
 def checked(command, *, input_bytes=None, timeout=60, env=None):
     """Runs a command and returns its stdout as text. Raises if it fails."""
     try:
         done = subprocess.run(command, input=input_bytes, capture_output=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
-        raise BenchmarkError(f"{' '.join(command[:3])} took over {timeout} seconds") from None
+        raise TimedOut(f"{' '.join(command[:3])} took over {timeout} seconds") from None
     if done.returncode:
         detail = done.stderr.decode(errors="replace").strip()[:1000]
         raise BenchmarkError(f"{' '.join(command[:3])} failed: {detail}")

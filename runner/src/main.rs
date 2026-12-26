@@ -27,6 +27,8 @@ Usage:
       --time1 <secs>, --time2 <secs>   seconds that player gets for every turn, with no
                                        bank, in place of the rules' clock: for a player
                                        whose orders come by hand, from a person or a model
+      --time <secs>                    the same for both players, as the 1 Minute league
+                                       plays with --time 60
       --quiet                          print only the result
   bitbath tournament --bot <name>=<command> --bot <name>=<command> ... [options]
       Plays every pair of bots on every map, twice with the sides swapped,
@@ -40,12 +42,16 @@ Usage:
                                        again, so a tournament can be resumed or grown.
       --jobs <n>                       games to play at once (default: 1)
       --memory-mb <n>                  memory cap per bot, 0 for none (default: 2048)
+      --time <secs>                    seconds every bot gets for every turn, with no bank,
+                                       in place of the rules' clock, as for play
       --anchor, --bootstrap            as for rate
   bitbath check <bot directory> [--map seed:<n> | <file>] [--config <file>] [--set <key>=<value>]
+                [--time <secs>]
       Checks a bot directory, which is a bot with a bot.toml that gives its
       'run' command and, if it needs one, its 'build' command. Builds the bot,
       then plays it against itself (default map: seed:1) and fails if either
-      side forfeits. A bot directory can stand for a bot command anywhere:
+      side forfeits. --time gives both sides that many seconds for every turn,
+      as for play. A bot directory can stand for a bot command anywhere:
       --p1 <dir>, or --bot <name>=<dir>.
   bitbath rate <games.jsonl>... [--anchor <name>=<rating>] [--bootstrap <n>] [--json <file>]
       Rates the bots in tournament results: a Bradley-Terry fit on the Elo scale.
@@ -265,12 +271,17 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
-/// A player's own time for a turn, `--time1` or `--time2`, in milliseconds.
+/// A player's own time for a turn, `--time`, `--time1` or `--time2`, in milliseconds.
 fn turn_time(option: &str, seconds: &str) -> Result<u64, String> {
     match seconds.parse::<u64>() {
         Ok(s) if s > 0 => Ok(s.saturating_mul(1000)),
         _ => Err(format!("bad {option} '{seconds}': give whole seconds, at least 1")),
     }
+}
+
+/// `--time`: the time that every player gets for a turn, in milliseconds, if it is given.
+fn shared_time(a: &Args) -> Result<Option<u64>, String> {
+    a.get("--time").map(|s| turn_time("--time", s)).transpose()
 }
 
 fn cmd_play(args: &[String]) -> Result<(), String> {
@@ -288,6 +299,7 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
             "--memory-mb",
             "--time1",
             "--time2",
+            "--time",
             "--human",
         ],
         &["--quiet"],
@@ -314,7 +326,13 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
     let p1 = command(1, "--p1")?;
     let p2 = command(2, "--p2")?;
     let turn_ms = |option: &str| a.get(option).map(|s| turn_time(option, s)).transpose();
-    let (time1, time2) = (turn_ms("--time1")?, turn_ms("--time2")?);
+    let (mut time1, mut time2) = (turn_ms("--time1")?, turn_ms("--time2")?);
+    if let Some(both) = shared_time(&a)? {
+        if human.is_some() || time1.is_some() || time2.is_some() {
+            return Err("--time gives both players their time: leave out --time1, --time2 and --human".into());
+        }
+        (time1, time2) = (Some(both), Some(both));
+    }
     let rules = load_rules(a.get("--config"), &a.all("--set"))?;
     let (game, map_source, seed) = load_game(a.get("--map"), rules)?;
     let run_dir = new_run_dir(&map_source)?;
@@ -387,6 +405,7 @@ fn cmd_tournament(args: &[String]) -> Result<(), String> {
             "--out",
             "--jobs",
             "--memory-mb",
+            "--time",
             "--anchor",
             "--bootstrap",
         ],
@@ -436,6 +455,7 @@ fn cmd_tournament(args: &[String]) -> Result<(), String> {
         },
         jobs: number("--jobs", 1)?.max(1) as usize,
         memory_mb: number("--memory-mb", 2048)?,
+        turn_ms: shared_time(&a)?,
     };
     let games = tournament::run(&opts)?;
     let rows = rating::rate(&games, &rating)?;
@@ -470,10 +490,11 @@ fn cmd_rate(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_check(args: &[String]) -> Result<(), String> {
-    let a = Args::parse(args, &["--map", "--config", "--set", "--memory-mb"], &[])?;
+    let a = Args::parse(args, &["--map", "--config", "--set", "--memory-mb", "--time"], &[])?;
     let [dir] = a.positional.as_slice() else {
         return Err("expected one bot directory".into());
     };
+    let turn_ms = shared_time(&a)?;
     let entry = entry::Entry::load(Path::new(dir))?;
     let size = entry.size()?;
     let limit = entry::MAX_BYTES;
@@ -495,7 +516,7 @@ fn cmd_check(args: &[String]) -> Result<(), String> {
         players: ["first", "second"].map(|name| play::Player {
             name: name.into(),
             command: dir.clone(),
-            turn_ms: None,
+            turn_ms,
         }),
         map_source,
         seed,
@@ -721,6 +742,19 @@ mod tests {
     fn names() {
         assert_eq!(default_name("python ../bots/random_bot.py 7"), "random");
         assert_eq!(default_name("./mybot.exe --fast"), "mybot");
+    }
+
+    #[test]
+    fn a_time_for_every_player() {
+        let given = |list: &[&str]| {
+            let list: Vec<String> = list.iter().map(|s| s.to_string()).collect();
+            shared_time(&Args::parse(&list, &["--time"], &[]).unwrap())
+        };
+        assert_eq!(given(&["--time", "60"]), Ok(Some(60_000)));
+        assert_eq!(given(&[]), Ok(None));
+        for bad in ["0", "1.5", "-3", "a minute"] {
+            assert!(given(&["--time", bad]).is_err(), "{bad}");
+        }
     }
 
     #[test]

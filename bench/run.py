@@ -5,7 +5,8 @@ sittings: between them the entry is paused, and its workspace waits in a
 Docker volume.
 
 The kit, the check, the practice games between sessions, and what the prompt
-says about the opposition are the track's (bench/tracks.py)."""
+says about the opposition are the track's (bench/tracks.py). So is the clock,
+for a track whose entries play in a league that has one of its own."""
 
 import dataclasses
 import datetime as dt
@@ -18,10 +19,11 @@ import time
 import uuid
 from pathlib import Path
 
-from . import gpu, signin, tracks
-from .harnesses import PROVIDERS, Harness, activity, auth_secrets, error_message, failure_kind, usage_records
+from . import gpu, kit, signin, tracks
+from .harnesses import (CLAUDE_PLAN_ERRORS, PROVIDERS, Harness, activity, answered, auth_secrets, error_message,
+                        failure_kind, plan_told, usage_records)
 from .process import run_process
-from .sandbox import CLAUDE_SECCOMP, ROOT, BenchmarkError, Docker, extract_archive
+from .sandbox import CLAUDE_SECCOMP, ROOT, BenchmarkError, Docker, TimedOut, extract_archive
 
 ENTRIES = ROOT / "entries"
 # A session isn't started with less time than this left.
@@ -34,6 +36,21 @@ IDLE_SECONDS = 120
 # Waits before retrying a session that failed for a passing reason.
 RETRY_DELAYS = (15, 30, 60, 120)
 BITBATH = "target/release/bitbath"
+# How often a running session's events are read for what can't wait until it
+# ends, and how often its progress is said.
+WATCH_SECONDS = 30
+PROGRESS_SECONDS = 300
+# How long the check and the practice games may take, unless the track's
+# clock makes them longer.
+CHECK_SECONDS = 1800
+PRACTICE_MINUTES = 30
+# What a track's prompt says of the result and of the games that count, unless
+# the track has words of its own for them.
+RESULT = ("When your time is over, your bot plays a tournament against bots that other AI models built from this "
+          "same kit, and against reference bots. Your bot's rating in that tournament is the only result of this work.")
+GAMES = "Every tournament game is on a map like those of {config}, on a seed you haven't seen."
+CREDITS = ("Claude Code began to pay for the model's replies with the account's usage credits, which its plan "
+           "doesn't cover. A run isn't to cost money that way, so it stops here, with its working time kept")
 
 TASK = """This is a competition. You are in /workspace, which holds the Bitbath starter \
 kit, and your task is to build the strongest bot you can and leave it in submission/. \
@@ -41,9 +58,7 @@ Start by reading README.md, which describes the game and the task.
 
 What you are up against:
 
-- When your time is over, your bot plays a tournament against bots that other AI \
-models built from this same kit, and against reference bots. Your bot's rating in \
-that tournament is the only result of this work.
+- {result}
 {opposition}
 How the work is run:
 
@@ -58,8 +73,7 @@ sessions before it. Keep notes for yourself in /workspace/NOTES.md as you go, on
 what you tried, what the results were, and what to do next. Read them first if \
 they exist.
 {sitting}- This container has {cpus} CPUs, whatever `nproc` says: it reports the host's.
-{gpu}- Every tournament game is on a map like those of {config}, on a seed \
-you haven't seen.
+{gpu}- {games}
 - Nobody is there to answer questions, so don't ask any. Decide for yourself.
 - There is no internet access. Work only inside /workspace.
 - Keep submission/ working as you go, since the session can end at any moment. \
@@ -158,9 +172,19 @@ def run_name(name, model, hours):
     return bot_name(model)[:31 - len(time)].rstrip("-") + "-" + time
 
 
-def progress_report(label, elapsed, left, events):
+def plan_line(limits):
+    """How much of an account's plan is used, in words, from what a session
+    on it was told of its limits. Nothing where it was told nothing."""
+    from .play import window
+    used = [f"{limit['used_percent']:g}% of the {window(limit['window_minutes'], name)}"
+            for name, limit in sorted(limits.items(), key=lambda item: item[1]["window_minutes"])]
+    return "the plan: " + ", ".join(used) if used else ""
+
+
+def progress_report(label, elapsed, left, events, limits=None):
     """The lines shown every few minutes while a session runs: the time, what
-    the model has done so far, and what it is doing and last said."""
+    the model has done so far, and what it is doing and last said. With
+    `limits`, also how much of the account's plan is used."""
     try:
         seen = activity(events.read_text(encoding="utf-8", errors="replace"))
     except OSError:
@@ -172,6 +196,8 @@ def progress_report(label, elapsed, left, events):
     lines = [f"  [{label}] {duration(elapsed)} in, {duration(left)} left: "
              f"{seen['commands']} command{'s' * (seen['commands'] != 1)}, "
              f"{seen['edits']} file edit{'s' * (seen['edits'] != 1)}"]
+    if limits and plan_line(limits):
+        lines.append(f"      {plan_line(limits)}")
     if seen["command"]:
         lines.append(f"      running: {cut(seen['command'])}")
     if seen["said"]:
@@ -192,23 +218,58 @@ def session(docker, agent, harness, prompt, directory, *, timeout, secrets, vers
             break
 
         events, errors = directory / f"attempt-{attempt}.events.jsonl", directory / f"attempt-{attempt}.stderr.txt"
+        watch = {"read": 0, "shown": 0, "limits": {}}
 
-        def heartbeat(elapsed, size, left=left, events=events):
-            print(progress_report(label, elapsed, left - elapsed, events), flush=True)
+        def plan(events=events, watch=watch):
+            """Reads what Claude Code has said of the account's plan since the
+            last look. Stops the run if usage credits pay for its replies."""
+            try:
+                with events.open("rb") as file:
+                    file.seek(watch["read"])
+                    fresh = file.read()
+            except OSError:
+                return
+            whole = fresh[:fresh.rfind(b"\n") + 1]
+            watch["read"] += len(whole)
+            limits, credits = plan_told(whole.decode("utf-8", errors="replace"), harness.model)
+            watch["limits"].update(limits)
+            if credits:
+                raise BenchmarkError(CREDITS)
 
-        done = run_process(
-            ["docker", "exec", "-i", "--workdir", "/workspace", agent, *command],
-            stdout=events, stderr=errors, input_text=stdin, timeout=left, secrets=secrets,
-            patterns=harness.secret_patterns(), progress=heartbeat, progress_interval=300,
-        )
-        stdout = events.read_text(encoding="utf-8", errors="replace")
+        def heartbeat(elapsed, size, left=left, events=events, watch=watch):
+            if harness.name == "claude":
+                plan()
+            if elapsed - watch["shown"] >= PROGRESS_SECONDS:
+                watch["shown"] = elapsed
+                print(progress_report(label, elapsed, left - elapsed, events, watch["limits"]), flush=True)
+
+        try:
+            done = run_process(
+                ["docker", "exec", "-i", "--workdir", "/workspace", agent, *command],
+                stdout=events, stderr=errors, input_text=stdin, timeout=left, secrets=secrets,
+                patterns=harness.secret_patterns(), progress=heartbeat, progress_interval=WATCH_SECONDS,
+            )
+            if harness.name == "claude":
+                plan()
+            # Read whole, so that a plan that ran out is still seen as one.
+            stdout = events.read_text(encoding="utf-8", errors="replace")
+        finally:
+            if harness.name == "claude":
+                forget_plan(events)
         failure = None if done.stop else failure_kind(
-            stdout, errors.read_text(encoding="utf-8", errors="replace"), done.returncode)
+            stdout, errors.read_text(encoding="utf-8", errors="replace"), done.returncode,
+            permanent=CLAUDE_PLAN_ERRORS if harness.name == "claude" else ())
         outcome["attempts"] = attempt
         outcome["seconds"] += round(done.elapsed)
         outcome["usage"] += usage_records(stdout)
         outcome["stop"] = done.stop
         outcome["failure"] = failure
+        if harness.name == "claude":
+            outcome["models"] = sorted(set(outcome.get("models", [])) | set(answered(stdout)))
+            others = [model for model in outcome["models"] if not same_model(model, harness.model)]
+            if others and harness.model.startswith("claude-"):  # a short name, such as opus, tells nothing
+                print(f"  [{label}] WARNING: {', '.join(others)} answered in this session, where {harness.model} "
+                      "was asked for. The entry isn't that model's work alone.", flush=True)
         if failure:
             outcome["error"] = error_message(stdout)
         if failure != "transient" or delay is None:
@@ -218,17 +279,67 @@ def session(docker, agent, harness, prompt, directory, *, timeout, secrets, vers
     return outcome
 
 
+def same_model(answered, asked):
+    """Whether the model that a harness says answered is the one asked for,
+    which it may name with a date or a context size after it."""
+    return re.fullmatch(re.escape(asked) + r"(\[[^\]]*\])?(-\d{8})?", answered) is not None
+
+
+def forget_plan(events):
+    """Takes what Claude Code said of the account's plan out of a session's
+    events once it has been read. The events are kept with the entry, and
+    how an account's plan stands is its owner's to know."""
+    try:
+        lines = events.read_bytes().splitlines(keepends=True)
+    except OSError:
+        return
+    kept = []
+    for line in lines:
+        if b"rate_limit_event" in line:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                event = None
+            if isinstance(event, dict) and event.get("type") == "rate_limit_event":
+                continue
+        kept.append(line)
+    if len(kept) != len(lines):
+        events.write_bytes(b"".join(kept))
+
+
+def league_clock(track):
+    """The options that give a game the clock of a track's league: the
+    seconds every bot gets for a turn, with no bank. None for a track that
+    plays on the rules' own clock."""
+    seconds = track.get("turn_seconds")
+    return ["--time", str(seconds)] if seconds else []
+
+
 def check_command(track):
-    """The check that admits a submission to the track's tournament, as the
-    model runs it in /workspace."""
-    return [BITBATH, "check", "submission", "--config", track["check_config"]]
+    """The check that admits a submission to the track's tournament or
+    league, as the model runs it in /workspace. On a league's clock a whole
+    game can take hours, so the check plays only its first rounds."""
+    command = [BITBATH, "check", "submission", "--config", track["check_config"], *league_clock(track)]
+    if track.get("check_rounds"):
+        command += ["--set", f"round_limit={track['check_rounds']}"]
+    return command
+
+
+def check_seconds(track):
+    """How long the check may take. On a league's clock, long enough for a
+    bot that uses all of its time: its build, then every turn of both sides."""
+    if not (track.get("turn_seconds") and track.get("check_rounds")):
+        return CHECK_SECONDS
+    return 900 + 2 * track["check_rounds"] * track["turn_seconds"]
 
 
 def task(track, **fields):
     """The prompt of a working session on a track."""
-    opposition = "".join(f"- {line}\n" for line in track["prompt"]["opposition"])
-    return TASK.format(opposition=opposition, config=" and ".join(m["config"] for m in track["maps"]),
-                       check=" ".join(check_command(track)), **fields)
+    words = track["prompt"]
+    opposition = "".join(f"- {line}\n" for line in words["opposition"])
+    config = " and ".join(m["config"] for m in track["maps"])
+    return TASK.format(result=words.get("result", RESULT), games=words.get("games", GAMES).format(config=config),
+                       opposition=opposition, check=" ".join(check_command(track)), **fields)
 
 
 def check(docker, archive, directory, track):
@@ -240,7 +351,7 @@ def check(docker, archive, directory, track):
         docker.put(container, archive, "/workspace/submission")
         out, err = directory / "check.stdout.txt", directory / "check.stderr.txt"
         done = run_process(["docker", "exec", "--workdir", "/workspace", container, *check_command(track)],
-                           stdout=out, stderr=err, timeout=1800)
+                           stdout=out, stderr=err, timeout=check_seconds(track))
         text = out.read_text(errors="replace") + err.read_text(errors="replace")
         if done.stop:
             text += f"\n[the check was cut off: {done.stop}]\n"
@@ -249,28 +360,77 @@ def check(docker, archive, directory, track):
         docker.remove(container)
 
 
+PRACTICE_OUT = "/tmp/standing"
+
+
 def practice_command(track, jobs):
     """The tournament between a model's sessions: its submission, as "mine",
-    against the track's practice bots, which are the kit's."""
+    against the track's practice bots, which are the kit's, on the clock of
+    the track's league if it has one."""
     practice = track["practice"]
     command = [BITBATH, "tournament", "--bot", "mine=submission"]
     for name, bot in practice["bots"].items():
         command += ["--bot", f"{name}={bot}"]
-    return command + ["--config", practice["config"], "--seeds", practice["seeds"], "--jobs", str(jobs),
-                      "--anchor", practice["anchor"], "--bootstrap", "0", "--out", "/tmp/standing"]
+    return command + ["--config", practice["config"], "--seeds", practice["seeds"], "--jobs", str(jobs), *league_clock(track),
+                      "--anchor", practice["anchor"], "--bootstrap", "0", "--out", PRACTICE_OUT]
 
 
-def standing(docker, archive, jobs, track):
+def practice_jobs(track, cpus):
+    """The practice games played at once. A league that gives a bot time to
+    think gives it two CPUs as well (entrant.py), so there a game gets two."""
+    return max(1, cpus // 2) if track.get("turn_seconds") else cpus
+
+
+def unfinished(docker, container, track, seconds):
+    """The table of practice games that were stopped before they were all
+    over, from those that were, and a note that says so. A game on a league's
+    clock lasts as long as its bots think, which can be hours."""
+    practice = track["practice"]
+    bots, seeds = len(practice["bots"]) + 1, len(kit.seeds_of(practice["seeds"]))
+    games, mine = bots * (bots - 1) * seeds, 2 * (bots - 1) * seeds
+    nothing = BenchmarkError(f"None of your bot's {mine} games was over after {duration(seconds)}, which is the time "
+                             "the benchmark gives them. A game lasts as long as its bots think.")
+    try:
+        lines = docker.run(container, "cat", f"{PRACTICE_OUT}/games.jsonl", timeout=60).splitlines()
+    except BenchmarkError:
+        raise nothing from None
+    over = []
+    for line in lines:
+        try:
+            game = json.loads(line)
+        except ValueError:
+            continue  # a line that was still being written
+        if isinstance(game, dict):
+            over.append(game)
+    played = sum("mine" in (game.get("p1"), game.get("p2")) for game in over)
+    if not played:
+        raise nothing
+    table = docker.run(container, BITBATH, "rate", f"{PRACTICE_OUT}/games.jsonl", "--anchor", practice["anchor"],
+                       "--bootstrap", "0", workdir="/workspace", timeout=120)
+    note = (f"\nThe benchmark gave these games {duration(seconds)}, and {games - len(over)} of the {games} weren't "
+            f"over by then, {mine - played} of them your bot's. The table is of the games that were over. A game "
+            "lasts as long as its bots think.\n")
+    return table, note
+
+
+def standing(docker, archive, cpus, track):
     """Plays a submission against the kit's bots, in a fresh container
     with no network, and returns the ratings table. The model could run the
     same tournament itself: it learns nothing here that the kit doesn't hold."""
     container = docker.offline("standing-" + uuid.uuid4().hex[:6])
+    seconds, note = track["practice"].get("minutes", PRACTICE_MINUTES) * 60, ""
     try:
         docker.put(container, archive, "/workspace/submission")
-        output = docker.run(container, *practice_command(track, jobs), workdir="/workspace", timeout=1800)
+        try:
+            output = docker.run(container, *practice_command(track, practice_jobs(track, cpus)),
+                                workdir="/workspace", timeout=seconds)
+        except TimedOut:
+            if not track.get("turn_seconds"):
+                raise
+            output, note = unfinished(docker, container, track, seconds)
         table = output[output.rindex("  #  bot"):].split("\n\n")[0]
         return STANDING.format(table=table.rstrip(), practice=track["prompt"]["practice"],
-                               caveat=track["prompt"]["caveat"])
+                               caveat=track["prompt"]["caveat"]) + note
     except (BenchmarkError, ValueError) as e:
         return NO_STANDING.format(error=str(e)[-1500:])
     finally:
@@ -368,6 +528,12 @@ def signin_note(harness, credentials, auth_file):
     on a key or on an account's sign-in. A key is billed as API use and a
     sign-in comes out of the account's plan, so a sitting says which it is,
     and how to get the other where both are there."""
+    if harness.name == "claude":
+        # Claude Code takes the key if it has both. On a key it says nothing, as it always did.
+        if "ANTHROPIC_API_KEY" in credentials or not credentials:
+            return None
+        return ("Claude Code runs on the account's saved sign-in, and so on its plan, not on an API key. The run "
+                "stops, with its time kept, if the plan runs out or would be topped up from usage credits.")
     title = SIGNS_IN.get(harness.name)
     if not title:
         return None
@@ -417,9 +583,14 @@ def run(args):
     if args.gpu:
         # Each sitting records the card it had and the PyTorch it was given.
         record["conditions"]["gpu"] = True
+    if track.get("league"):
+        # The entry plays in a league, on its clock, and in no arena.
+        record["league"] = track["league"]
+        record["conditions"]["turn_seconds"] = track["turn_seconds"]
     write_json(entry / "entry.json", record)
-    print(f"Entry {entry_id}: the {track['name']} track, {harness.name} / {harness.model}, "
-          f"{duration(args.hours * 3600)}, kit {image['kit_commit'][:12]}" + (", with a GPU" if args.gpu else ""))
+    print(f"Entry {entry_id}: the {track['name']} track, {harness.name} / {harness.model}"
+          + (f" at {harness.effort}" if harness.effort else "") + f", {duration(args.hours * 3600)}, "
+          f"kit {image['kit_commit'][:12]}" + (", with a GPU" if args.gpu else ""))
     return sit(entry, record, harness, docker, image, access, track, limit=limit)
 
 

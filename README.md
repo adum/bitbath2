@@ -264,6 +264,7 @@ target/release/bitbath tournament --bot random="python bots/random_bot.py" --bot
 - **Results.** The results directory, which `--out` names, gets a line per finished game in `games.jsonl`, the ratings in `ratings.json`, and each game's replay and bot directories under `games/`.
 - **Resuming and growing.** A game that's already in `games.jsonl` isn't played again. Run the command again with the same `--out` to finish a tournament that was interrupted, or with more bots, seeds, or configs to add only their games.
 - **Speed.** `--jobs` sets how many games run at once. Bots are on the clock, so leave each running game two free cores.
+- **Clock.** `--time 60` gives every bot 60 seconds for each turn with no bank, in place of the rules' clock, as the 1 Minute league plays. `bitbath play` and `bitbath check` take it too.
 - **Ratings.** The ratings are a Bradley–Terry fit on the Elo scale, where a draw counts as half a win. They average 1500, unless `--anchor greedy=1000` pins one bot's rating to hold the scale steady between tournaments. The 95% intervals come from resampling the games, taking a pair's two games on a map together.
 - **Diagnostics.** The table also counts each bot's forfeits (crashes, hangs, memory, failed starts), the share of its orders the engine rejected, and its think time per turn.
 
@@ -289,13 +290,15 @@ A track is one game to build a bot for. Each has a directory in [bench/tracks/](
 |---|---|---|---|
 | `micro` | the classic rules, on Micro maps | random, greedy, turtle, volley, raider, rush | smart, vanguard, solid, bastion |
 | `islets` | the strategic rules ([STRATEGIC.md](STRATEGIC.md)), on Islets maps | naval, supply, forager | brigantine, breakwater, armada, trident |
+| `islets-minute` | the same, on the 1 Minute league's clock | naval, supply, forager | brigantine, breakwater, armada, trident |
 
 - **`track.json`** names the rule preset of the check, the practice bots and their seeds, the reference bots with the files each one needs, the tournament's presets and seeds, the rating anchor, and what the prompt says about the opposition.
 - **`kit.txt`** lists the repository paths in the track's kit, and `kit/` holds the kit's own files: its README, which is the task a model reads, and a placeholder bot.
 - **Islets' kit has fewer, larger bots.** Naval does everything the map asks for, and it is built on Supply, which is built on Vanguard, so those two files come with it. Forager is there as a bot in one Rust file that doesn't use the Python kit. It is the weakest bot on this map.
 - **Islets' results are lopsided.** In 12 of the 21 pairs among its seven reference bots, one bot won all 40 games. So the prompt and the kit's README give the held-back bots' results against Naval, and not their ratings, which move with the field: adding Brigantine to the ladder raised the three bots above it by 270 to 320 points each.
 - **Islets' ladder under its rules of 2026-11-30** was every pair of the seven on 20 maps, both ways round: Trident 2004, Breakwater 1879, Armada 1686, Brigantine 1306, Naval 1000, Forager 451, Supply −317. Naval won 1 of its 40 games against Breakwater, 5 against Brigantine, and none against Armada or Trident. The benchmark's own 20 maps (seeds 1001 to 1020) gave the same order, and the track's prompt and kit README quote the results on those. In the trials of those rules, Trident, Armada, and Breakwater built no cavalry at any price. When the kit's bots were brought up to the new rules, Brigantine, which is built on Naval, won 108 of its 160 games against the bots' old and new versions and the top three, where its old version won 98, and beat it 11–5. [STRATEGIC.md](STRATEGIC.md) has the rest of those trials. It is in the kit, so it leaves the held-back bots out.
-- **Both tracks give a bot 1 second a turn.** Micro plays the default clock ([SPEC.md](SPEC.md) §7), whose bank starts at 5 seconds and holds 10. Islets' preset starts the bank at 10 seconds and lets it hold 20. With both bots using all their time, a 300-round Islets game lasts about 10 minutes at the most, and an 80-round Micro game under 3.
+- **`micro` and `islets` give a bot 1 second a turn.** Micro plays the default clock ([SPEC.md](SPEC.md) §7), whose bank starts at 5 seconds and holds 10. Islets' preset starts the bank at 10 seconds and lets it hold 20. With both bots using all their time, a 300-round Islets game lasts about 10 minutes at the most, and an 80-round Micro game under 3.
+- **`islets-minute` gives a bot 60 seconds a turn, with no bank.** It is the track for a [Coding Eval in the 1 Minute league](#a-coding-eval-for-the-1-minute-league), and its entries play there and in no arena.
 
 ### The image
 
@@ -330,6 +333,24 @@ On an account the container reaches three hosts: `daily-cloudcode-pa.googleapis.
 - **The entry.** A run leaves `entries/<time>-<name>/`: the submission as `submission.tar` and unpacked beside it, `entry.json` with the model, the kit, each session, and the submission's hash, and every session's prompt and output under `rounds/`. An entry that passed its check is sealed. `entries/` isn't committed, since it holds bots that shouldn't be public while a season runs.
 
 The credential has to be inside the container for the harness to work, so use a key made for this, with a spending limit. It is scrubbed from the saved output.
+
+On a Claude account's sign-in, a run draws on the account's plan, which your own use of Claude draws on too. Each sitting says that it runs on the sign-in, and every five minutes the progress lines say how much of the plan's limits is used. The run is paused, with its working time kept, when a limit of the plan is reached, and also as soon as Claude Code starts to pay for replies with the account's usage credits, so it costs nothing beyond the plan. `resume` goes on with it once the plan has room again. What Claude Code said of the plan is read as the session runs and isn't kept with the entry. A session also names any model that answered in place of the one it was asked for.
+
+### A Coding Eval for the 1 Minute league
+
+In the 1 Minute league every bot gets 60 seconds for each turn, with no bank. A Coding Eval there is a model that had a set working time to build a bot for that clock, practising only against reference bots. The `islets-minute` track is for building one:
+
+```bash
+python benchmark.py build --track islets-minute
+python benchmark.py run --track islets-minute --harness claude --model claude-opus-5-6 --effort xhigh --hours 1
+```
+
+- **The kit is Islets' kit with another task.** The two kits hold the same files but for the README, which describes the league: its clock, the opponents, and what a bot runs on there. The practice bots and the held-back reference bots are the same. The league's other programs are held back as well.
+- **The clock.** The league gives a seat its time with the runner's `--time1` and `--time2`. `bitbath play`, `tournament`, and `check` take `--time 60`, which gives it to every bot, so a model practises on the league's own clock. A bot is told its time in each turn's `TIME` line. The rules it is sent at the start still hold the preset's clock, which doesn't apply.
+- **The check** plays the bot against itself on that clock for the first 6 rounds: `bitbath check submission --config configs/islets.toml --time 60 --set round_limit=6`. A whole game can take ten hours when both sides use their minute, and 12 turns take 12 minutes at the most.
+- **Feedback.** The practice games between sessions are on the league's clock too, on two seeds, eight at a time, since a league game has 2 CPUs. They get 15 minutes. If they aren't all over by then, the next session gets the table of those that were and is told how many weren't. If none of the submission's games was over, it is told that.
+- **The entry** records its league and clock in `entry.json`. `arena` refuses the track, so the entry joins no Fast season.
+- **Rating.** Playing a sealed entry's league games and publishing it as a Coding Eval isn't in the harness yet.
 
 ### Training on a GPU
 

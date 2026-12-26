@@ -185,6 +185,7 @@ def add(args):
     if bot_name(name) != name:
         raise BenchmarkError(f"'{name}' can't be a bot's name: a name is up to 32 letters, digits, '-' and '_'")
     track = tracks.load(args.track)
+    tracks.no_league(track)
     if name in track["references"]:
         raise BenchmarkError(f"'{name}' is one of the {track['name']} track's reference bots: "
                              "give the guest another name")

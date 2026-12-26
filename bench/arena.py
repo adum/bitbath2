@@ -245,6 +245,7 @@ def clear_seasons(keep):
 def arena(args):
     """Plays the tournament, or the games of it that the season doesn't have yet."""
     track = tracks.load(args.track)
+    tracks.no_league(track)
     settings = {key: track[key] for key in SETTINGS}
     if args.guest_seeds is not None and args.guest_seeds < 1:
         raise BenchmarkError("--guest-seeds: give at least 1")

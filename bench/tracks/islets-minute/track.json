@@ -1,0 +1,74 @@
+{
+  "about": "Islets in the 1 Minute league, where every bot gets 60 seconds for each turn and no bank. The kit has what the Islets track's has: Naval, with Supply, which it is built on, and Forager. Four stronger reference bots are held back, and so are the league's other programs. An entry plays in the league, not in an arena.",
+  "league": "minute",
+  "turn_seconds": 60,
+  "python_kit": "kits/python/bitbath.py",
+  "check_config": "configs/islets.toml",
+  "check_rounds": 6,
+  "practice": {
+    "bots": {
+      "naval": "python bots/naval_bot.py",
+      "supply": "python bots/supply_bot.py",
+      "forager": "target/release/forager_bot"
+    },
+    "config": "configs/islets.toml",
+    "seeds": "1-2",
+    "anchor": "naval=1000",
+    "minutes": 15
+  },
+  "references": {
+    "supply": {
+      "files": [
+        "bots/supply_bot.py",
+        "bots/vanguard_bot.py"
+      ],
+      "run": "python supply_bot.py"
+    },
+    "naval": {
+      "files": [
+        "bots/naval_bot.py",
+        "bots/supply_bot.py",
+        "bots/vanguard_bot.py"
+      ],
+      "run": "python naval_bot.py"
+    },
+    "forager": {
+      "files": [
+        "bots/forager_bot.rs"
+      ],
+      "build": "rustc -O forager_bot.rs -o forager_bot",
+      "run": "forager_bot"
+    },
+    "brigantine": {
+      "files": [
+        "bots/brigantine_bot.py",
+        "bots/naval_bot.py",
+        "bots/supply_bot.py",
+        "bots/vanguard_bot.py"
+      ],
+      "run": "python brigantine_bot.py"
+    },
+    "breakwater": "bots/breakwater_bot.py",
+    "armada": "bots/armada_bot.py",
+    "trident": "bots/trident_bot.py"
+  },
+  "maps": [
+    {
+      "config": "configs/islets.toml",
+      "seeds": "8401-8500"
+    }
+  ],
+  "anchor": "naval=1000",
+  "prompt": {
+    "result": "When your time is over, your bot is entered in Bitbath's 1 Minute league, where every bot gets 60 seconds for each turn. It plays rated games there against the league's seven reference bots and against four stronger programs. Your bot's rating in that league is the only result of this work.",
+    "games": "Every league game is on a map like those of {config}, on a seed you haven't seen, and gives each bot 60 seconds for every turn, with no bank.",
+    "opposition": [
+      "The kit's bots/ directory holds three of the league's seven reference bots: naval, supply, and forager. Naval is by far the best of them: it won 78 of its 80 games against the other two.",
+      "Four more reference bots are held back, so you can't see them. Each of them won at least 38 of its 40 games against naval, and the strongest three won 105 of their 120 games against the fourth. All seven are hand-written heuristics that move in a fraction of a second, and none is close to perfect play.",
+      "Four other programs of the league are held back too. When this kit was made, each of them was rated above every reference bot, and on average they thought for 14 to 41 seconds a turn. Your bot plays them as well.",
+      "So a bot that only beats naval finishes near the bottom. Beating naval in every game is the first real milestone, and doing well means going well beyond that, with the time a turn gives."
+    ],
+    "practice": "the kit's three bots on Islets maps, with 60 seconds a turn and naval's rating fixed at 1000",
+    "caveat": "These three are the weakest programs your bot will meet, and each of the four reference bots you can't see won at least 38 of its 40 games against naval. Coming first here is not a good result yet: a strong bot wins every game in this table. It is also only two seeds, so it is a rough guide and not a measurement."
+  }
+}

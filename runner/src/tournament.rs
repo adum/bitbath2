@@ -26,6 +26,8 @@ pub struct Options {
     /// Games played at once.
     pub jobs: usize,
     pub memory_mb: u64,
+    /// Every bot's own time for a turn, in place of the rules' clock (`play::Player::turn_ms`).
+    pub turn_ms: Option<u64>,
 }
 
 /// One finished game, as a line of `games.jsonl`.
@@ -259,12 +261,12 @@ fn play_job(job: &Job, opts: &Options) -> Result<Record, String> {
                 play::Player {
                     name: name1.clone(),
                     command: command1.clone(),
-                    turn_ms: None,
+                    turn_ms: opts.turn_ms,
                 },
                 play::Player {
                     name: name2.clone(),
                     command: command2.clone(),
-                    turn_ms: None,
+                    turn_ms: opts.turn_ms,
                 },
             ],
             map_source: format!("seed:{}", job.seed),

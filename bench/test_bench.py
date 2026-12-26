@@ -24,18 +24,20 @@ import types
 
 from bench import arena, bwrap, cli, gpu, guests, host, kit, sandbox, signin, tracks, uploads
 from bench.arena import chosen_names, clear_seasons, other_seasons, reference_files, sealed_entries
-from bench.harnesses import (AGY_ACCOUNT_HOSTS, GOOGLE_TOKENS, Harness, activity, error_message, failure_kind,
-                             load_keys, usage_records)
-from bench.process import run_process, scrub
-from bench.run import (FIRST, FIX, STANDING, bot_name, check_command, contents_hash, credentials_for, duration,
-                       history, idle, practice_command, rebuild_command, run_name, signin_note, sitting_note,
-                       sitting_seconds, status, summary, task)
-from bench.sandbox import BenchmarkError, Docker, archive_of, check_archive, extract_archive
+from bench.harnesses import (AGY_ACCOUNT_HOSTS, CLAUDE_PLAN_ERRORS, GOOGLE_TOKENS, Harness, activity, answered,
+                             error_message, failure_kind, load_keys, plan_told, usage_records)
+from bench.process import Result, run_process, scrub
+from bench.run import (FIRST, FIX, STANDING, bot_name, check_command, check_seconds, contents_hash, credentials_for,
+                       duration, forget_plan, history, idle, plan_line, practice_command, practice_jobs,
+                       rebuild_command, run_name, same_model, session, signin_note, sitting_note, sitting_seconds,
+                       standing, status, summary, task)
+from bench.sandbox import BenchmarkError, Docker, TimedOut, archive_of, check_archive, extract_archive
 
 # Each track's practice bots, which are in its kit, and the reference bots it holds back.
 TRACKS = {
     "micro": (["greedy", "raider", "random", "rush", "turtle", "volley"], ["bastion", "smart", "solid", "vanguard"]),
     "islets": (["forager", "naval", "supply"], ["armada", "breakwater", "brigantine", "trident"]),
+    "islets-minute": (["forager", "naval", "supply"], ["armada", "breakwater", "brigantine", "trident"]),
 }
 
 
@@ -1102,7 +1104,8 @@ class Run(unittest.TestCase):
                                  without="")
                 # A run without a GPU hears nothing of one.
                 self.assertNotIn("GPU", prompt + fix)
-                self.assertIn("it reports the host's.\n- Every tournament game", prompt)
+                games = "league" if track.get("league") else "tournament"
+                self.assertIn(f"it reports the host's.\n- Every {games} game", prompt)
                 self.assertIn("submission/ directory added. Its output:", fix)
                 table = STANDING.format(table="  #  bot", practice=track["prompt"]["practice"],
                                         caveat=track["prompt"]["caveat"])
@@ -1110,7 +1113,9 @@ class Run(unittest.TestCase):
                 self.assertNotIn("sitting", prompt)
                 # The opposition is one list with the line before it, and the check is the track's.
                 self.assertIn("only result of this work.\n- The kit's bots/ directory holds", prompt)
-                self.assertIn(f"`target/release/bitbath check submission --config {track['check_config']}`", prompt)
+                clock = " --time 60 --set round_limit=6" if track.get("league") else ""
+                self.assertIn(f"`target/release/bitbath check submission --config {track['check_config']}{clock}`",
+                              prompt)
                 self.assertIn(f"on a map like those of {track['check_config']}, on a seed", prompt)
         micro, islets = (task(tracks.load(name), sitting="", **fields) for name in ("micro", "islets"))
         self.assertIn("greedy is the best of them", micro)
@@ -1153,6 +1158,299 @@ class Run(unittest.TestCase):
         self.assertEqual(sitting_seconds(2), 7200)
         with self.assertRaises(BenchmarkError):
             sitting_seconds(0.01)
+
+
+TABLE = "  #  bot      rating\n  1  mine       1210\n  2  naval      1000"
+
+
+class PracticeDocker:
+    """A container that plays the practice games at once, or never ends them."""
+
+    def __init__(self, over=None):
+        self.over, self.commands, self.limits, self.removed = over, [], [], []
+
+    def offline(self, label):
+        return "practice"
+
+    def put(self, container, archive, destination):
+        pass
+
+    def remove(self, container):
+        self.removed.append(container)
+
+    def run(self, container, *command, workdir=None, timeout=120):
+        self.commands.append(list(command))
+        self.limits.append(timeout)
+        if command[1] == "tournament":
+            if self.over is not None:
+                raise TimedOut(f"docker exec practice took over {timeout} seconds")
+            return f"4 bots, 2 maps: 24 games, 0 already played.\n\n{TABLE}\n\nRatings: /tmp/standing/ratings.json"
+        if command[0] == "cat":
+            if not self.over:
+                raise BenchmarkError("docker exec practice failed: cat: no such file")
+            return "\n".join(json.dumps({"p1": p1, "p2": p2, "winner": 1}) for p1, p2 in self.over)
+        return TABLE + "\n"
+
+
+class League(unittest.TestCase):
+    """A track whose entries play in one of the site's leagues, on its clock."""
+
+    def test_the_minute_kit_is_the_islets_kit_with_its_own_task(self):
+        islets, minute = tracks.load("islets"), tracks.load("islets-minute")
+        self.assertEqual((minute["league"], minute["turn_seconds"], minute["check_rounds"]), ("minute", 60, 6))
+        self.assertNotIn("league", islets)
+        # The same bots to practise against, the same ones held back, and the same rules.
+        for key in ("references", "python_kit", "check_config", "anchor"):
+            self.assertEqual(minute[key], islets[key], key)
+        self.assertEqual(minute["practice"]["bots"], islets["practice"]["bots"])
+        paths = [kit.read_allowlist((kit.ROOT / track["allowlist"]).read_text()) for track in (islets, minute)]
+        self.assertEqual(paths[0], paths[1])
+        for name in ("bot.py", "bot.toml"):
+            self.assertEqual(*((kit.ROOT / track["overlay"] / "submission" / name).read_bytes()
+                               for track in (islets, minute)))
+        # Its task gives the league's clock, and the check as the benchmark runs it.
+        readme = (kit.ROOT / minute["overlay"] / "README.md").read_text(encoding="utf-8")
+        self.assertIn("\n" + " ".join(check_command(minute)) + "\n", readme)
+        self.assertIn("60 seconds for every turn", readme)
+        self.assertIn("--time 60", readme)
+        self.assertNotIn("10 seconds to start with", readme)
+        # The league's own seeds, which no kit names, aren't an arena's.
+        self.assertFalse(kit.seeds_of(minute["maps"][0]["seeds"]) & kit.seeds_of(islets["maps"][0]["seeds"]))
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_the_minute_kit_differs_only_in_its_readme(self):
+        islets, minute = kit.working_files("islets"), kit.working_files("islets-minute")
+        self.assertEqual(sorted(name for name in set(islets) | set(minute) if islets.get(name) != minute.get(name)),
+                         ["README.md"])
+
+    def test_the_check_and_the_practice_games_are_on_the_leagues_clock(self):
+        islets, minute = tracks.load("islets"), tracks.load("islets-minute")
+        self.assertEqual(check_command(minute), ["target/release/bitbath", "check", "submission", "--config",
+                                                 "configs/islets.toml", "--time", "60", "--set", "round_limit=6"])
+        # Long enough for a bot that takes its whole minute, every turn of both sides, after its build.
+        self.assertEqual((check_seconds(islets), check_seconds(minute)), (1800, 900 + 12 * 60))
+        command = practice_command(minute, practice_jobs(minute, 16))
+        self.assertEqual(command[command.index("--time") + 1], "60")
+        # A league game has two CPUs, so half as many games are played at once.
+        self.assertEqual((command[command.index("--jobs") + 1], practice_jobs(islets, 16)), ("8", 16))
+        for other in (islets, tracks.load("micro")):
+            self.assertNotIn("--time", check_command(other) + practice_command(other, 16))
+            self.assertNotIn("--set", check_command(other))
+
+    def test_the_prompt_is_about_the_league(self):
+        prompt = task(tracks.load("islets-minute"), sitting="", hours="1 hour", remaining="1 hour", deadline="12:00",
+                      session=1, cpus=16, history=FIRST, gpu="")
+        self.assertIn("- When your time is over, your bot is entered in Bitbath's 1 Minute league", prompt)
+        self.assertIn("gives each bot 60 seconds for every turn, with no bank.\n- Nobody is there", prompt)
+        self.assertNotIn("tournament", prompt)
+        self.assertNotIn("{", prompt)
+
+    def test_an_entry_of_a_league_track_says_so_and_plays_in_no_arena(self):
+        runs, records = sys.modules["bench.run"], []
+        image = {"id": "sha256:1", "kit_commit": "c" * 40, "kit_sha256": "k", "track": "islets-minute"}
+
+        def started(track, hours="1"):
+            command = ["benchmark.py", "run", "--track", track, "--harness", "claude", "--model", "claude-opus-5-6",
+                       "--effort", "xhigh", "--hours", hours]
+            with mock.patch.object(sys, "argv", command), contextlib.redirect_stdout(io.StringIO()) as said:
+                cli.main()
+            return records[-1], said.getvalue()
+
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(runs, "ENTRIES", Path(directory)), \
+                mock.patch.object(cli, "load_keys", return_value=([], [])), \
+                mock.patch.object(runs, "credentials_for", side_effect=lambda harness, *rest: (harness, ({}, None, ()))), \
+                mock.patch.object(runs, "sit", side_effect=lambda entry, record, *rest, **more: records.append(record)), \
+                mock.patch.object(sandbox.shutil, "which", return_value="docker"), \
+                mock.patch.object(Docker, "preflight", return_value=image):
+            record, said = started("islets-minute")
+            self.assertEqual((record["track"], record["league"], record["conditions"]["turn_seconds"]),
+                             ("islets-minute", "minute", 60))
+            self.assertEqual((record["name"], record["effort"]), ("claude-opus-5-6-1h", "xhigh"))
+            self.assertIn("the islets-minute track, claude / claude-opus-5-6 at xhigh, 1 hour", said)
+            record, _ = started("islets", "2")    # another name, so another entry in the same second
+            self.assertNotIn("league", record)
+            self.assertNotIn("turn_seconds", record["conditions"])
+        # The arena takes only entries of its own track, and this track has no arena.
+        with self.assertRaisesRegex(SystemExit, "has no arena: its entries play in the 1 Minute league"):
+            tracks.no_league(tracks.load("islets-minute"))
+        tracks.no_league(tracks.load("islets"))
+        for command in (["arena", "--track", "islets-minute"], ["guest", "add", "x", ".", "--track", "islets-minute"]):
+            with mock.patch.object(sys, "argv", ["benchmark.py", *command]), \
+                    mock.patch.object(cli, "load_keys", return_value=([], [])), self.assertRaises(SystemExit) as stop:
+                cli.main()
+            self.assertIn("has no arena", str(stop.exception.code))
+
+    def test_practice_games_that_arent_over_in_time_give_the_table_of_those_that_are(self):
+        islets, minute = tracks.load("islets"), tracks.load("islets-minute")
+        done = PracticeDocker()
+        text = standing(done, b"", 16, minute)
+        self.assertIn(TABLE, text)
+        self.assertIn("with 60 seconds a turn and naval's rating fixed at 1000", text)
+        self.assertNotIn("weren't over", text)
+        self.assertEqual((done.limits, done.removed), ([900], ["practice"]))
+        self.assertIn("--time", done.commands[0])
+        # Some games are over when the time is up: the kit's bots move at once, and "mine" may not.
+        some = PracticeDocker([("naval", "supply")] * 12 + [("mine", "supply"), ("forager", "mine"), ("mine", "forager")])
+        text = standing(some, b"", 16, minute)
+        self.assertIn(TABLE, text)
+        self.assertIn("The benchmark gave these games 15 minutes, and 9 of the 24 weren't over by then, 9 of them "
+                      "your bot's. The table is of the games that were over.", text)
+        self.assertEqual(some.commands[-1][:3], ["target/release/bitbath", "rate", "/tmp/standing/games.jsonl"])
+        self.assertEqual(some.removed, ["practice"])
+        # None of its own games is over, or no game at all: there is no table to read anything from.
+        for over in ([("naval", "supply")] * 12, []):
+            text = standing(PracticeDocker(over), b"", 16, minute)
+            self.assertIn("and couldn't:", text)
+            self.assertIn("None of your bot's 12 games was over after 15 minutes", text)
+            self.assertNotIn("  #  bot", text)
+        # A track on the rules' own clock is told what it always was.
+        late = PracticeDocker([("mine", "naval")])
+        text = standing(late, b"", 16, islets)
+        self.assertIn("and couldn't:", text)
+        self.assertIn("took over 1800 seconds", text)
+        self.assertEqual((len(late.commands), late.removed), (1, ["practice"]))
+
+
+def claude_events(*events):
+    return "".join(json.dumps(event) + "\n" for event in events)
+
+
+def plan_event(used=0.4, **more):
+    info = {"status": "allowed", "rateLimitType": "five_hour", "utilization": used, "resetsAt": 1766700000,
+            "isUsingOverage": False, "unifiedWindows": {"five_hour": {"utilization": used, "resetsAt": 1766700000},
+                                                         "seven_day": {"utilization": 0.33, "resetsAt": 1767000000},
+                                                         "seven_day_sonnet": {"utilization": 0.9, "resetsAt": 1}}}
+    return {"type": "rate_limit_event", "rate_limit_info": {**info, **more}}
+
+
+def said(text, model="claude-opus-5-6"):
+    return {"type": "assistant", "message": {"model": model, "content": [{"type": "text", "text": text}]}}
+
+
+def scripted(batches, returncode=0):
+    """A stand-in for run_process: writes each batch of events, with a look
+    at the session after each, as the real one gives every half minute."""
+    def run(command, *, stdout, stderr, progress, **more):
+        Path(stderr).write_text("", encoding="utf-8")
+        with open(stdout, "wb") as file:
+            for number, batch in enumerate(batches, start=1):
+                file.write(claude_events(*batch).encode())
+                file.flush()
+                progress(30.0 * number, 0)
+        return Result(returncode, 30.0 * len(batches))
+    return run
+
+
+class ClaudeOnAPlan(unittest.TestCase):
+    """A build run through Claude Code on an account's sign-in, which draws
+    on the account's plan and must not cost money beyond it."""
+
+    OPUS = Harness("claude", "claude-opus-5-6", "xhigh")
+
+    def start(self, directory, batches, returncode=0, harness=None):
+        runs = sys.modules["bench.run"]
+        with mock.patch.object(runs, "run_process", scripted(batches, returncode)), \
+                mock.patch.object(runs.time, "sleep"), contextlib.redirect_stdout(io.StringIO()) as shown:
+            outcome = session(None, "agent", harness or self.OPUS, "the task", Path(directory), timeout=3600,
+                              secrets=(), version="2.1.325", label="session 1")
+        return outcome, shown.getvalue()
+
+    def test_what_claude_code_says_of_the_plan_is_read(self):
+        limits, credits = plan_told(claude_events(plan_event(), said("rate_limit_event"), {"type": "rate_limit_event"})
+                                    + "not json rate_limit_event\n", "claude-opus-5-6")
+        # Only the limits that are this model's: Sonnet's own isn't.
+        self.assertEqual(sorted(limits), ["five_hour", "seven_day"])
+        self.assertEqual((limits["five_hour"]["used_percent"], limits["seven_day"]["window_minutes"]), (40.0, 10080))
+        self.assertFalse(credits)
+        self.assertEqual(plan_line(limits), "the plan: 40% of the 5-hour limit, 33% of the weekly limit")
+        self.assertEqual(plan_line({}), "")
+        for flag in ("isUsingOverage", "overageInUse"):
+            self.assertTrue(plan_told(claude_events(plan_event(**{flag: True})), "claude-opus-5-6")[1])
+        self.assertEqual(plan_told(claude_events(said("hello")), "claude-opus-5-6"), ({}, False))
+
+    def test_a_session_stops_when_usage_credits_would_pay(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "01"
+            with self.assertRaisesRegex(BenchmarkError, "usage credits, which its plan doesn't cover"):
+                self.start(folder, [[plan_event(), said("Working on the bot.")],
+                                    [said("More work."), plan_event(isUsingOverage=True)],
+                                    [said("This is never written.")]])
+            kept = (folder / "attempt-1.events.jsonl").read_text(encoding="utf-8")
+            # What was said of the plan isn't kept with the entry, and the rest is.
+            self.assertNotIn("rate_limit_event", kept)
+            self.assertIn("Working on the bot.", kept)
+            self.assertIn("More work.", kept)
+            self.assertNotIn("never written", kept)
+
+    def test_a_session_that_stays_on_the_plan_goes_on(self):
+        with tempfile.TemporaryDirectory() as directory:
+            batches = [[plan_event(0.1), said("Reading the kit.")]] + [[said(f"Step {n}.")] for n in range(9)] \
+                + [[plan_event(0.2), said("Done."), {"type": "result", "subtype": "success", "is_error": False}]]
+            outcome, shown = self.start(Path(directory) / "01", batches)
+            self.assertEqual((outcome["failure"], outcome["attempts"], outcome["models"]),
+                             (None, 1, ["claude-opus-5-6"]))
+            self.assertNotIn("plan", outcome)
+            self.assertNotIn("limits", outcome)
+            # Progress is said every five minutes, with how the plan stands, and not at every look.
+            self.assertEqual(shown.count("[session 1]"), 1)
+            self.assertIn("5 minutes in", shown)
+            self.assertIn("the plan: 10% of the 5-hour limit, 33% of the weekly limit", shown)
+            self.assertNotIn("WARNING", shown)
+            self.assertNotIn("rate_limit_event", (Path(directory) / "01" / "attempt-1.events.jsonl").read_text())
+
+    def test_a_plan_that_runs_out_ends_the_sitting_and_not_the_entry(self):
+        gone = {"type": "result", "subtype": "error_during_execution", "is_error": True,
+                "result": "You\u2019ve hit your session limit \u00b7 resets 3am"}
+        events = claude_events(said("Working."), gone)
+        # In Claude Code's words it is trouble that trying again won't end. Other harnesses' words are their own.
+        self.assertEqual(failure_kind(events, "", 1, permanent=CLAUDE_PLAN_ERRORS), "configuration")
+        self.assertEqual(failure_kind(events, "", 1), "harness")
+        self.assertEqual(error_message(events), "You\u2019ve hit your session limit \u00b7 resets 3am")
+        with tempfile.TemporaryDirectory() as directory:
+            outcome, _ = self.start(Path(directory) / "01", [[said("Working."), plan_event(1.0, status="rejected")], [gone]],
+                                    returncode=1)
+            self.assertEqual((outcome["failure"], outcome["attempts"]), ("configuration", 1))
+            self.assertIn("hit your session limit", outcome["error"])
+            # Codex's own sentence for the same isn't Claude's to retry either, and a passing fault still is.
+            outcome, _ = self.start(Path(directory) / "02", [[{"type": "result", "is_error": True,
+                                                             "result": "API Error: 529 overloaded"}]], returncode=1)
+            self.assertEqual((outcome["failure"], outcome["attempts"]), ("transient", 5))
+
+    def test_another_model_that_answers_is_named(self):
+        self.assertTrue(all(same_model(name, "claude-opus-5-6") for name in
+                            ("claude-opus-5-6", "claude-opus-5-6-20261101", "claude-opus-5-6[1m]")))
+        self.assertFalse(any(same_model(name, "claude-opus-5-6") for name in
+                             ("claude-opus-5-5", "claude-sonnet-5-6", "claude-opus-5-6-fast", "x-claude-opus-5-6")))
+        events = claude_events(said("a"), said("limit", "<synthetic>"), said("b", "claude-sonnet-5-6"), {"type": "user"})
+        self.assertEqual(answered(events), ["claude-opus-5-6", "claude-sonnet-5-6"])
+        with tempfile.TemporaryDirectory() as directory:
+            outcome, shown = self.start(Path(directory) / "01", [[said("a"), said("b", "claude-sonnet-5-6")]])
+            self.assertEqual(outcome["models"], ["claude-opus-5-6", "claude-sonnet-5-6"])
+            self.assertIn("WARNING: claude-sonnet-5-6 answered in this session, where claude-opus-5-6 was asked for",
+                          shown)
+            # Another harness's events aren't read for any of this.
+            outcome, shown = self.start(Path(directory) / "02", [[plan_event(isUsingOverage=True)]],
+                                        harness=Harness("codex", "gpt-6.3-astra"))
+            self.assertNotIn("models", outcome)
+            self.assertIn("rate_limit_event", (Path(directory) / "02" / "attempt-1.events.jsonl").read_text())
+
+    def test_what_a_run_on_the_sign_in_is_told(self):
+        note = signin_note(self.OPUS, {"CLAUDE_CODE_OAUTH_TOKEN": "t"}, None)
+        self.assertIn("runs on the account's saved sign-in, and so on its plan, not on an API key", note)
+        # Claude Code takes a key if it has one, and then nothing is said, as before.
+        self.assertIsNone(signin_note(self.OPUS, {"ANTHROPIC_API_KEY": "k", "CLAUDE_CODE_OAUTH_TOKEN": "t"}, None))
+
+    def test_forgetting_the_plan_keeps_everything_else(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events.jsonl"
+            text = claude_events(said("the words rate_limit_event are the model's here"), plan_event(), said("b"))
+            path.write_bytes((text + "rate_limit_event, and not json\n").encode())
+            forget_plan(path)
+            kept = path.read_text(encoding="utf-8")
+            self.assertEqual(kept, claude_events(said("the words rate_limit_event are the model's here"), said("b"))
+                             + "rate_limit_event, and not json\n")
+            forget_plan(Path(directory) / "missing.jsonl")
 
 
 class Gpu(unittest.TestCase):

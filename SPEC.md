@@ -526,6 +526,7 @@ The clock is Fischer-style with partial banking.
 - **`TIME`** gives that seat its time for the turn and a bank of 0.
 - **Missed deadlines** are handled as above. The seat's time is its deadline.
 - **The replay** records it as `turn_ms` in the header's entry for that player, and a Redo of the game gives the seat the same time again.
+- **Every seat.** `--time <seconds>` gives it to both players at once, and `bitbath tournament` and `bitbath check` take that option too. A league whose bots get a fixed time for each turn is played this way. The rules a bot is sent at the start still hold the constants of the clock above, so such a bot goes by `TIME`.
 
 ## 8. Debugging and replays
 
