@@ -29,6 +29,9 @@ def commands(parser):
     parser.add_argument("--port", type=int, default=watch.PORT, help="local spectator port (default: 8791)")
     parser.add_argument("--no-viewer", action="store_true", help="play without serving the spectator page")
     parser.add_argument("--max-games", "--games", type=int, help="stop after N new games (default: keep going)")
+    parser.add_argument("--prefer", metavar="PLAYER",
+                        help="always include this player when available (name or ID, e.g. neon), "
+                             "otherwise use normal matchmaking")
     parser.add_argument("--code-only", action="store_true", help="use pinned Code players and references only")
     parser.add_argument("--max-plan", type=float, default=80, help="skip models at this percent used (default: 80)")
     parser.set_defaults(run=command)
@@ -200,7 +203,7 @@ class Session:
                         continue
                 self.deliver(path.parent, recovered=True)
 
-    def play(self, args):
+    def play(self, args, *, prefer=None):
         self.report("Checking the 1 Minute site and pending results")
         self.site.call(minute.RUNNER_GAMES)
         destination = self.root / "destination.json"
@@ -213,13 +216,16 @@ class Session:
         if args.sync or self.stop.exists():
             return
         pool, builds = available(args.code_only)
+        # A failed plan check skips the preferred player for one game. Retry
+        # only after a fallback completes, so a persistent failure can't spin.
+        retry = {prefer: pool[prefer]} if prefer in pool else {}
         new = 0
         failed = set()
         while not self.stop.exists() and (args.max_games is None or new < args.max_games):
             # Both players stay reserved through delivery and postgame reviews.
             with ExitStack() as seats:
                 with autoruns.coordinate():
-                    matches = schedule(self.site, pool, self.root, announce=not new and not failed)
+                    matches = schedule(self.site, pool, self.root, prefer=prefer, announce=not new and not failed)
                     if self.stop.exists():
                         break
                     match = next((m for m in matches if frozenset(m.ids) not in failed
@@ -237,6 +243,7 @@ class Session:
                     if receipt is None:
                         break
                     new += 1
+                    pool.update(retry)
                 except automatch.Unavailable as exc:
                     self.report(str(exc))
                     pool.pop(exc.player.id)
@@ -276,7 +283,7 @@ def pending_players(path):
     return {game["p1"], game["p2"]}
 
 
-def schedule(site, eligible, root, *, announce=False):
+def schedule(site, eligible, root, *, announce=False, prefer=None):
     unavailable = autoruns.legacy_players(root)
     for path in root.glob("*/pending.json"):
         unavailable.update(pending_players(path))
@@ -292,7 +299,14 @@ def schedule(site, eligible, root, *, announce=False):
     reserved = [p.label for p in pool if p.id in unavailable]
     if reserved:
         print("Reserved or awaiting publication: " + ", ".join(reserved), flush=True)
-    return matchmaker.choices(free, online, matchmaker.fixtures(online, records))
+    matches = matchmaker.choices(free, online, matchmaker.fixtures(online, records), prefer=prefer)
+    if prefer and announce:
+        name = board.get(prefer, {}).get("name", prefer)
+        if matches and prefer in matches[0].ids:
+            print(f"Preferring {name} whenever available.", flush=True)
+        else:
+            print(f"{name} is unavailable. Using normal matchmaking.", flush=True)
+    return matches
 
 
 def control(root, stop, slot=None):
@@ -348,14 +362,17 @@ def command(args):
     if (args.max_games is not None and args.max_games < 1) or not 1 <= args.max_plan <= 100:
         raise BenchmarkError("Give a positive game count and a plan percentage from 1 to 100")
     site = rated.site()
+    prefer = None
+    if getattr(args, "prefer", None) is not None and not args.sync:
+        prefer = matchmaker.preferred_id(matchmaker.standings(site), args.prefer)
     if args.dry_run:
         site.call(minute.RUNNER_GAMES)
         pool, _ = available(args.code_only)
         with autoruns.coordinate():
-            matches = schedule(site, pool, root, announce=True)
+            matches = schedule(site, pool, root, announce=True, prefer=prefer)
         if not matches:
             raise BenchmarkError("No free eligible pairs. Check --status for active games")
-        print(f"Preview only. {len(matches)} possible pairings, most interesting first:")
+        print(f"Preview only. {len(matches)} possible pairings in selection order:")
         for m in matches[:5]:
             print(" ", m.describe())
         return
@@ -372,7 +389,7 @@ def command(args):
         try:
             print(f"Run {number} | Islets 1 Minute | rated | stop with "
                   f"python benchmark.py autoplay --stop --run {number}", flush=True)
-            session.play(args)
+            session.play(args, prefer=prefer)
             if session.stop.exists():
                 message = "Stopped on request"
         except (BenchmarkError, OSError, ValueError) as exc:

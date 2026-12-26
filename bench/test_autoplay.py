@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from bench import automatch, autoplay, autoruns, manual, matchmaker, minute, play, rated, sandbox, watch
+from bench import automatch, autoplay, autoruns, cli, manual, matchmaker, minute, play, rated, sandbox, watch
 from bench.matchmaker import Match, Player
 from bench.run import write_json
 from bench.sandbox import BenchmarkError
@@ -87,6 +87,29 @@ with autoruns.slot_lock() as number, ExitStack() as seats:
             second, = matchmaker.choices([a, b], online, matchmaker.fixtures(online, [prior]))
         self.assertEqual(second.seed, 908172635)
         self.assertNotEqual(first.name, second.name)
+
+    def test_prefer_prioritizes_every_eligible_opponent_without_changing_scores(self):
+        pairings = [player("a"), player("b"), player("c", 1600), player("neon", 400)]
+        online = {"last": ("neon", "a", 8411)}
+        seen = set(online.values())
+        normal = matchmaker.choices(pairings, online, seen)
+        preferred = matchmaker.choices(pairings, online, seen, prefer="neon")
+        self.assertNotIn("neon", normal[0].ids)
+        self.assertEqual(["neon" in m.ids for m in preferred], [True] * 3 + [False] * 3)
+        expected = sorted(normal, key=lambda m: "neon" not in m.ids)
+        self.assertEqual([(set(m.ids), m.score) for m in preferred], [(set(m.ids), m.score) for m in expected])
+        rematch, = (m for m in preferred if set(m.ids) == {"a", "neon"})
+        self.assertEqual((rematch.ids, rematch.seed), (("a", "neon"), 8411))
+
+    def test_preference_accepts_names_or_ids_and_rejects_typos_and_ambiguity(self):
+        board = {"one": dict(name="Neon", disabled=True)}
+        self.assertEqual(matchmaker.preferred_id(board, "neON"), "one")
+        with self.assertRaisesRegex(BenchmarkError, "Unknown"):
+            matchmaker.preferred_id(board, "neo")
+        board["two"] = dict(name="Neon")
+        with self.assertRaisesRegex(BenchmarkError, "Ambiguous"):
+            matchmaker.preferred_id(board, "Neon")
+        self.assertEqual(matchmaker.preferred_id(board, "two"), "two")
 
     def test_random_maps_avoid_history_and_collisions_between_pairings(self):
         a, b, c = (player(x) for x in "abc")
@@ -565,6 +588,33 @@ class Runner(unittest.TestCase):
         self.assertIn("->", self.output.getvalue())
         autoplay.control(self.run, False)
         self.assertIn("Last replay:", self.output.getvalue())
+
+    def test_prefer_neon_respects_reservations_and_retries_after_a_fallback_game(self):
+        neon = Player("gemini-4-neon-agy-hand", "Neon", "reasoning-eval", 700, 110)
+        site = Site(self.a, self.b, neon)
+        pool = dict.fromkeys(site.rows)
+        pool[neon.id] = dict(agent=None, provider="agy", model="gemini-4-neon", effort="medium")
+        attempts = []
+
+        def run(match, directory, builds, limit, stopping, report, deliver):
+            attempts.append(neon.id in match.ids)
+            if len(attempts) == 1:
+                raise automatch.Unavailable(neon, "at plan cap")
+            game_file(directory, match)
+            return deliver(directory)
+
+        command = ["benchmark.py", "autoplay", "--prefer", "neon", "--no-viewer", "--games", "2"]
+        with mock.patch.object(rated, "site", return_value=site), \
+                mock.patch.object(autoplay, "available", return_value=(pool, {})), \
+                mock.patch.object(automatch, "run", side_effect=run):
+            with rated.hold(neon.id), mock.patch.object(sys, "argv", command + ["--dry-run"]):
+                cli.main()
+                self.assertIn("Neon is unavailable", self.output.getvalue())
+                self.assertFalse(attempts or site.sent)
+            with mock.patch.object(sys, "argv", command):
+                cli.main()
+        self.assertEqual(attempts, [True, False, True])
+        self.assertEqual(len(site.sent), 2)
 
     def test_unavailable_player_does_not_consume_game_limit(self):
         c = player("fathom")

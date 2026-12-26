@@ -75,6 +75,19 @@ def standings(site):
     return {p["id"]: p for p in board["players"] if not p.get("account")}
 
 
+def preferred_id(board, name):
+    """Resolve the preference before filtering out disabled or busy players."""
+    key = name.strip().casefold()
+    if key in board:
+        return key
+    matches = [bot for bot, row in board.items() if row["name"].casefold() == key]
+    if not matches:
+        raise BenchmarkError(f"Unknown --prefer player {name!r}. Use a 1 Minute bot name or ID")
+    if len(matches) > 1:
+        raise BenchmarkError(f"Ambiguous --prefer player {name!r}. Use one of: " + ", ".join(matches))
+    return matches[0]
+
+
 def history(site):
     """Newest first. Get seats from the feed, never by splitting names on dashes."""
     result = {}
@@ -142,8 +155,8 @@ def fixtures(online, records):
     return seen
 
 
-def choices(pool, online, seen):
-    """Rank close, uncertain games above mismatches, with a break between repeats."""
+def choices(pool, online, seen, *, prefer=None):
+    """Rank the preferred player's games first, preserving normal scores and fallbacks."""
     pool = list(pool)
     lead = max((p.elo for p in pool), default=0)
     balance = Counter()
@@ -188,4 +201,4 @@ def choices(pool, online, seen):
         if any({x, y} == {l, r} for l, r, _ in recent[:3]):
             score *= .15
         matches.append(Match((a, b), seed, count, score))
-    return sorted(matches, key=lambda m: m.score, reverse=True)
+    return sorted(matches, key=lambda m: (prefer in m.ids, m.score), reverse=True)

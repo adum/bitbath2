@@ -422,6 +422,8 @@ Run this from the repository to keep playing **Islets · 1 Minute** on the live 
 python benchmark.py autoplay
 ```
 
+**Prefer one player.** Run `python benchmark.py autoplay --prefer neon` to include Neon whenever possible. The usual ranking picks the opponent and the usual seat and map rules apply. If Neon is busy, disabled or unavailable on this machine, the run can play other matches. If a plan check fails, it tries Neon again after a completed game. Add `--dry-run` to preview the choice. This preference applies only to the run you start.
+
 **Play several games at once.** Run the same command in another terminal using the same results checkout. Each run prints its number and viewer link. Autoplay reserves both bots, including Code bots and references, from preparation through publication and any postgame reviews. Other runs pick from the remaining players. If no free pair is available, the new run exits. Use `--dry-run` to see who's reserved and preview the available matchups.
 
 **Watch in a browser.** Open the viewer link printed at startup, normally [http://127.0.0.1:8791/](http://127.0.0.1:8791/). The tab checks for completed turns every two seconds, keeps your zoom and follows the next game automatically. The viewer and terminal show each bot’s type in parentheses. The highlighted player is the bot currently thinking. **Last turn** names the bot whose moves the summary describes.
@@ -446,6 +448,7 @@ python benchmark.py autoplay --stop --run 2
 | --- | --- |
 | `--dry-run` | Show the leading pairings without model calls, games or publication. |
 | `--max-games 4` | Stop after four new rated games. |
+| `--prefer PLAYER` | Prioritize a player by exact name or ID, ignoring case. Fall back to normal matchmaking when unavailable. |
 | `--code-only` | Use only pinned Code bots and references. |
 | `--port 8792` | Choose the local viewer port. Use `--port 0` for a free port. |
 | `--no-viewer` | Play without starting a local server. |
