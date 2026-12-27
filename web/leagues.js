@@ -75,7 +75,36 @@ const BitbathLeagues = (() => {
     if (!response.ok) throw new Error("Standings unavailable");
     return (await response.json()).players;
   }
+  // Check again while choosing a game. Heartbeats alone shouldn't redraw
+  // the picker or steal keyboard focus.
+  function watchHosted(league, visible, render) {
+    const url = "/api/hosted" + (league ? "?league=" + league : "");
+    let previous, busy = false;
+    async function check() {
+      if (busy) return;
+      busy = true;
+      let data = null;
+      try {
+        const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(15000) });
+        if (res.ok) data = await res.json();
+      } catch {
+        // A failed request isn't evidence that a previously listed host stopped.
+      } finally {
+        busy = false;
+      }
+      if (!data && previous) return;
+      const signature = JSON.stringify([data?.bots, data?.offlineBots, data?.fastEvalRatings]);
+      if (signature !== previous) {
+        previous = signature;
+        render(data);
+      }
+    }
+    const refresh = () => { if (!document.hidden && visible()) check(); };
+    window.addEventListener("focus", refresh);
+    setInterval(refresh, 60000);
+    return check();
+  }
   return { names, pageLeague, luna, profileId, groups, types, botType, isEval, fixed, locked, matches, validFilter,
-    recordFormat, field, rank, link, load };
+    recordFormat, field, rank, link, load, watchHosted };
 })();
 if (typeof module !== "undefined") module.exports = BitbathLeagues;

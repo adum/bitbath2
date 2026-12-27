@@ -30,24 +30,35 @@ const MAX_ORDERS = 2000, MAX_LINE = 1024;
 // What a hosted bot that stops playing loses by, as the arena says it.
 const FORFEITS = new Set(["crash", "hang", "init", "resignation"]);
 
+const ratedBuild = b => typeof b?.id === "string" && Object.hasOwn(builds, b.id) &&
+  b.build === builds[b.id] && b.threads === 2;
+
 export async function host(db, league) {
-  const [row, evals] = await Promise.all([
+  const [row, evals, roster] = await Promise.all([
     db.prepare("SELECT bots, seen_at FROM hosts WHERE id = ?").bind(hosts[league]).first(),
     league === "fast" ? fastEvalRatings(db) : null,
+    league === "minute" ? db.prepare(`SELECT bot AS id, name, rating, rating_low, rating_high
+      FROM league_players WHERE league='minute' AND type='code' ORDER BY bot`).all() : null,
   ]);
   let bots = row ? JSON.parse(row.bots) : [];
-  if (league === "minute" && bots.length) {
-    // The runner supplies availability and the build. Only the league can
-    // supply a name and Elo, including when a player starts from an old tab.
-    const rated = await db.prepare(`SELECT name, rating, rating_low, rating_high FROM league_players
-      WHERE league='minute' AND type='code' AND bot='riptide'`).first();
-    bots = rated ? bots.filter(b => b.id === "riptide" && b.build === builds.riptide).map(b => ({
-      ...b, league, label: rated.name, elo: Math.round(rated.rating), interval: [rated.rating_low, rated.rating_high],
-    })) : [];
+  const fresh = !!row && Date.now() - row.seen_at < ONLINE_MS;
+  const offlineBots = [];
+  if (roster) {
+    // A heartbeat advertises availability, never a name or rating. Recheck
+    // revisions on read too, in case the pinned build changed after the beat.
+    const ready = new Set(bots.filter(ratedBuild).map(b => b.id));
+    bots = [];
+    for (const p of roster.results) {
+      if (!Object.hasOwn(builds, p.id)) continue;
+      const bot = { id: p.id, league, kind: "code", language: "rust", label: p.name,
+        elo: Math.round(p.rating), interval: [p.rating_low, p.rating_high] };
+      if (fresh && ready.has(p.id)) bots.push({ ...bot, build: builds[p.id], threads: 2 });
+      else offlineBots.push(bot);
+    }
   } else {
     bots = bots.map(bot => ({ ...bot, league, elo: evals?.get(bot.id) ?? eloOf(bot) }));
   }
-  return { online: !!row && bots.length > 0 && Date.now() - row.seen_at < ONLINE_MS, seenAt: row?.seen_at ?? null, bots, evals };
+  return { online: fresh && bots.length > 0, seenAt: row?.seen_at ?? null, bots, offlineBots, evals };
 }
 
 /**
@@ -65,10 +76,11 @@ export async function hostedBots(env, league = null) {
   if (league !== null && !Object.hasOwn(hosts, league)) return error("Invalid league.", 400);
   const rows = await Promise.all((league ? [league] : Object.keys(hosts)).map(key => host(env.DB, key)));
   const bots = rows.flatMap(row => row.online ? row.bots : []);
+  const offlineBots = rows.flatMap(row => row.offlineBots);
   // The browser can run some entries locally even while the PC is offline.
   const evals = rows.find(row => row.evals?.size)?.evals;
   return json({ online: bots.length > 0, seenAt: Math.max(...rows.map(row => row.seenAt ?? 0)) || null, bots,
-    ...(evals && { fastEvalRatings: Object.fromEntries(evals) }) });
+    ...(offlineBots.length && { offlineBots }), ...(evals && { fastEvalRatings: Object.fromEntries(evals) }) });
 }
 
 /**
@@ -82,7 +94,9 @@ export async function startHosted(env, user, data) {
       !Number.isInteger(seed) || seed < 0 || seed > 0xffffffff)
     return error("Send the bot's name, your seat (1, 2, or 0 for either), whether the game is rated, and if you like, the map's seed.", 400);
   const db = env.DB;
-  const { online, bots } = await host(db, league);
+  const { online, bots, offlineBots } = await host(db, league);
+  const offline = offlineBots.find(b => b.id === name);
+  if (offline) return error(`${offline.label} is offline. Choose another opponent or try again later.`, 503);
   const bot = bots.find(b => b.id === name);
   if (!bot) return error("No bot of that name is hosted.", 404);
   if (!online) return error(`The PC that runs ${bot.label} is off, so it can't play just now.`, 503);
@@ -184,8 +198,8 @@ export async function hostRunner(env, request, parts, body) {
     if (!Array.isArray(data?.bots) || data.bots.length > 200) return error("Send the bots the PC can play, as a list.", 400);
     let bots;
     if (league === "minute") {
-      if (data.bots.length > 1 || data.bots.some(b => b?.id !== "riptide" || b.build !== builds.riptide || b.threads !== 2))
-        return error("Host the rated 1 Minute build of Riptide with two threads.", 400);
+      if (!data.bots.every(ratedBuild) || new Set(data.bots.map(b => b.id)).size !== data.bots.length)
+        return error("Host each rated 1 Minute Code build once, with two threads.", 400);
       bots = data.bots.map(b => ({ id: b.id, build: b.build, threads: b.threads, kind: "code", language: "rust" }));
     } else bots = data.bots.map(hostedBot);
     if (bots.some(b => !b)) return error("Each bot needs a name: letters, digits, '-' and '_'.", 400);

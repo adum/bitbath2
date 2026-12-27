@@ -1901,15 +1901,23 @@ class Hosting(unittest.TestCase):
             clock.spend(0)
         self.assertEqual(clock.bank, 6000)
 
-    def test_minute_hosts_only_the_league_build_and_only_after_compiling(self):
+    def test_minute_hosts_only_pinned_builds_and_only_after_compiling(self):
         from bench import minute
         with mock.patch.object(minute, "CodeBot") as code, \
-                mock.patch.object(host, "manifest", return_value=("target/release/riptide", "cargo build --offline")):
-            code.return_value = types.SimpleNamespace(archive=b"pinned", run_args=("--threads", "2"), threads=2)
+                mock.patch.object(host, "manifest", return_value=("target/release/bot", "cargo build --offline")):
+            def pinned(name):
+                return types.SimpleNamespace(archive=name.encode(), threads=2,
+                    run_args=() if name == "fathom" else ("--threads", "2"),
+                    run_env=("FATHOM_THREADS=2",) if name == "fathom" else ())
+            code.side_effect = pinned
             bots = host.minute_bots([])
-            code.assert_called_once_with("riptide")
-            self.assertEqual(bots["riptide"]["run"], "target/release/riptide --threads 2")
-            self.assertEqual(bots["riptide"]["archive"], b"pinned")
+            self.assertEqual(set(bots), set(minute.BUILDS))
+            self.assertEqual(len({b["group"] for b in bots.values()}), len(bots))
+            self.assertEqual(bots["fathom"]["env"], ("FATHOM_THREADS=2",))
+            self.assertEqual(bots["fathom"]["run"], "target/release/bot")
+            self.assertEqual(bots["riptide"]["run"], "target/release/bot --threads 2")
+            self.assertEqual(bots["riptide"]["archive"], b"riptide")
+            self.assertEqual(set(host.minute_bots(["underflow", "undertow"])), {"underflow", "undertow"})
             with self.assertRaises(sandbox.BenchmarkError):
                 host.minute_bots(["guest"])
         site = mock.Mock()
@@ -1919,6 +1927,10 @@ class Hosting(unittest.TestCase):
         runner.beat()
         site.call.assert_called_once_with("/api/runner/host/minute", {
             "bots": [{"id": "riptide", "build": minute.BUILDS["riptide"], "threads": 2}]})
+        runner.built.update(dict.fromkeys(bots, True))
+        self.assertEqual({b["id"]: b["build"] for b in runner.offered()}, minute.BUILDS)
+        runner.built["fathom"] = "failed"
+        self.assertEqual({b["id"] for b in runner.offered()}, set(bots) - {"fathom"})
 
     def test_minute_keeps_beliefs_and_retries_the_submission_without_thinking_twice(self):
         site = HostedSite()

@@ -675,15 +675,15 @@ python benchmark.py uploads --league fast
 
 ### Hosted bots
 
-Players can choose Riptide on [Islets · 1 Minute](https://bitbath-arena.adum.workers.dev/play.html?map=islets&league=minute&bot=hosted%3Ariptide) or from [Riptide’s profile](https://bitbath-arena.adum.workers.dev/bot.html?map=islets&league=minute&id=riptide) while the host is online. Run this command from the repository with Docker running, the Islets image installed, Node.js on the path and the [private results checkout linked](COMBO.md#private-storage).
+Players can choose the league's Code bots on [Islets · 1 Minute](https://bitbath-arena.adum.workers.dev/play.html?map=islets&league=minute) or from their profiles. The Play page lists offline opponents with their ratings and lets you select them once they come online. Run this command from the repository with Docker running, the Islets image installed, Node.js on the path and the [private results checkout linked](COMBO.md#private-storage).
 
 ```bash
 python benchmark.py host --league minute --jobs 2 --cpus 4
 ```
 
-The runner builds the [pinned Riptide revision](bench/minute-builds.json) offline before listing it. It uses the league runner’s two search threads, with 60 fresh seconds per turn and no bank. The human is untimed. The site reads Riptide’s published 1 Minute Elo when a game starts. A rated result changes only the human’s 1 Minute rating. No upload or calibration run is needed.
+By default the host builds all [pinned Code bots](bench/minute-builds.json) in an offline container. To run a subset, add one `--bot` per opponent, for example `--bot riptide --bot fathom`. Only successful builds go online. The site checks each bot's revision and reads its current 1 Minute Elo when the game starts. Each bot uses its rated two-thread settings and gets 60 fresh seconds per turn with no bank. The human is untimed. A rated result changes only the human’s 1 Minute rating.
 
-Check [1 Minute availability](https://bitbath-arena.adum.workers.dev/api/hosted?league=minute). The host checks in every minute. After three minutes without a check-in, the site stops offering new games. Use Ctrl+C or `python benchmark.py host --league minute --stop` on the host machine to finish active turns and stop serving. After a restart, repeat the start command. Riptide keeps its memory across long human pauses while the process lives. A restart preserves the game on the site but loses the bot’s private estimates of unseen units.
+Check [1 Minute availability](https://bitbath-arena.adum.workers.dev/api/hosted?league=minute). The host checks in every minute. After three minutes without a check-in, the site marks the bots offline and stops accepting new games against them. Use Ctrl+C or `python benchmark.py host --league minute --stop` on the host machine to finish active turns and stop serving. After a restart, repeat the start command. Each bot keeps its memory across long human pauses while its process lives. A restart preserves the game on the site but loses the bot’s private estimates of unseen units.
 
 **Fast hosting** runs separately and uses the arena’s own season and guests. Each league has its own host, queue and limit of three games per player. The authenticated runner uses `/api/runner/host/minute` for 1 Minute and `/api/runner/host` for Fast.
 

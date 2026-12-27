@@ -387,15 +387,12 @@
    * Whether the arena's PC hosts the bot for the Play page just now: then
    * people can play it there while the PC is on (README: Hosted bots).
    */
-  async function hosted() {
-    if (micro) return false;
-    try {
-      const response = await fetch("/api/hosted?league=" + league, { cache: "no-store" });
-      const data = response.ok ? await response.json() : null;
-      return !!data?.online && data.bots.some(b => b.id === id && (b.league ?? "fast") === league);
-    } catch {
-      return false;
-    }
+  function showHosting(data) {
+    const matches = b => b.id === id && (b.league ?? "fast") === league;
+    $("host-offline").hidden = !data?.offlineBots?.some(matches);
+    $("play-bot").hidden = !data?.bots?.some(matches);
+    if (!$("play-bot").hidden)
+      $("play-bot").href = "play.html?" + new URLSearchParams({ bot: "hosted:" + id, map: "islets", league });
   }
 
   async function load() {
@@ -406,7 +403,6 @@
     const indexed = indexedBot(id);
     const request = games(indexed);
     request.catch(() => {});
-    const hosting = hosted();
     const bots = await leaderboard();
     const bot = model ?? bots.get(id);
     // Older bookmarks for Fast-only bots and historical trials had no league.
@@ -427,11 +423,9 @@
     }
     header(bot, indexed, bots);
     // A bot the page can't run itself may be one the arena's PC hosts.
-    const playable = !$("play-bot").hidden || await hosting;
-    if (playable && !indexed?.play_page) {
-      $("play-bot").href = "play.html?" + new URLSearchParams({ bot: "hosted:" + id, map: "islets", league });
-      $("play-bot").hidden = false;
-    }
+    if (!micro && $("play-bot").hidden && !model)
+      await L.watchHosted(league, () => bot?.type === "code", showHosting);
+    const playable = !$("play-bot").hidden || !$("host-offline").hidden;
     if (!bot) {
       $("status").textContent = "This bot isn't on the " + mapName + " leaderboard" +
         (elsewhere ? ", but it is on the " + (micro ? "Islets" : "Micro") + " one." : ".");

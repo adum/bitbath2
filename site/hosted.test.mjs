@@ -67,8 +67,10 @@ async function setup() {
 test("games against bots the arena's PC hosts", async () => {
   const { env, call, runner, ana } = await setup();
 
-  // Nothing is offered until the PC says what it hosts.
-  assert.deepEqual((await call("hosted")).data, { online: false, seenAt: null, bots: [] });
+  // Offline Code bots are listed separately from playable opponents.
+  const offline = (await call("hosted")).data;
+  assert.deepEqual([offline.online, offline.seenAt, offline.bots], [false, null, []]);
+  assert.ok(offline.offlineBots.some(b => b.id === "riptide" && b.league === "minute"));
   assert.equal((await call("runner/host", "wrong", { bots: [] })).status, 401);
   assert.equal((await runner("", { bots: [{ id: "has space" }] })).status, 400);
   assert.deepEqual((await runner("", { bots: [
@@ -236,6 +238,50 @@ test("admin queue follows both hosts and only shows outstanding bot turns, oldes
   assert.deepEqual((await queue()).games.map(g => g.id), [minute]);
   assert.equal((await call("matches/" + minute + "/resign", ana.token, { revision: 0 })).status, 200);
   assert.deepEqual((await queue()).games, []);
+});
+
+test("1 Minute advertises each rated Code build independently and refuses offline starts", async () => {
+  const { env, call, runner, ana } = await setup();
+  const ids = Object.keys(builds).sort();
+  const bots = ids.map(id => ({ id, build: builds[id], threads: 2 }));
+  const register = env.DB.raw.prepare(`INSERT OR REPLACE INTO league_players (league,bot,type,name,rating)
+      VALUES ('minute',?,'code',?,1700)`);
+  for (const id of [...ids, "unlisted"]) register.run(id, id.toUpperCase());
+  const beat = bots => runner("/minute", { bots });
+  const list = async () => (await call("hosted?league=minute")).data;
+  const start = bot => call("hosted/games", ana.token, { league: "minute", bot, seat: 1, rated: true });
+  assert.deepEqual((await list()).offlineBots.map(b => b.id), ids);
+  assert.equal((await start(ids[0])).status, 503);
+  assert.equal((await start("unlisted")).status, 404);
+  assert.equal((await beat([bots[0], bots[0]])).status, 400);
+  assert.equal((await beat([...bots, { id: "unlisted", threads: 2 }])).status, 400);
+  assert.equal((await beat([bots[0]])).status, 200);
+  assert.deepEqual((await list()).offlineBots.map(b => b.id), ids.slice(1));
+  assert.equal((await start(ids[1])).status, 503);
+  // A deployment can change a pin while an earlier heartbeat is still fresh.
+  env.DB.raw.prepare("UPDATE hosts SET bots=? WHERE id='pc-minute'").run(JSON.stringify([
+    { ...bots[0], build: "prior revision" }, bots[1],
+  ]));
+  assert.deepEqual((await list()).bots.map(b => b.id), [ids[1]]);
+  assert.equal((await start(ids[0])).status, 503);
+  assert.equal((await beat(bots)).data.hosted, ids.length);
+  const all = await list();
+  assert.deepEqual(all.bots.map(b => b.id), ids);
+  for (const bot of all.bots) {
+    assert.deepEqual([bot.label, bot.elo, bot.build, bot.threads], [bot.id.toUpperCase(), 1700, builds[bot.id], 2]);
+    const game = await start(bot.id);
+    assert.equal(game.status, 201);
+    const stored = env.DB.raw.prepare("SELECT hosted_bot, header FROM games WHERE id=?").get(game.data.id);
+    const seat = JSON.parse(stored.header).players[1];
+    assert.deepEqual([stored.hosted_bot, seat.turn_ms, seat.build], [bot.id, 60000, bot.build]);
+    assert.equal((await call("matches/" + game.data.id + "/resign", ana.token, { revision: 0 })).status, 200);
+  }
+  env.DB.raw.exec("UPDATE hosts SET seen_at=seen_at-600000 WHERE id='pc-minute'");
+  assert.deepEqual((await list()).bots, []);
+  assert.deepEqual((await list()).offlineBots.map(b => b.id), ids);
+  assert.equal((await start(ids[0])).status, 503);
+  await beat([]);
+  assert.deepEqual((await list()).offlineBots.map(b => b.id), ids);
 });
 
 test("rated 1 Minute Riptide uses its league build, clock and Elo independently of Fast", async () => {

@@ -4,15 +4,15 @@
 window of its own, beside `python benchmark.py uploads` if that runs too:
 
 1. Every minute it tells the site which bots it can play: the Fast season's
-   own bots and guests, or the 1 Minute league's rated Riptide build with
+   own bots and guests, or the 1 Minute league's rated Code builds with
    `--league minute`. Each league has its own host. The Play page offers them
    while it keeps saying so (site/hosted.mjs), and stops when it stops.
 2. Every few seconds it asks the site for the games people have started
    against them, and plays each bot's turn as it comes: in the track's image,
-   with no network, as the arena runs bots. Riptide builds before going
+   with no network, as the arena runs bots. 1 Minute bots build before going
    online. Fast bots build on demand. Each game has a program of its own.
-   Fast programs expire after ten minutes idle. Riptide keeps its fog-of-war
-   memory across pauses as long as the program lives.
+   Fast programs expire after ten minutes idle. Each 1 Minute bot keeps its
+   fog-of-war memory across pauses as long as the program lives.
 3. It plays the turn against its own copy of the site's engine
    (bench/referee.mjs), so the bot has each order's reply at once, then sends
    the orders, which the site plays again and keeps. The bot has the arena's
@@ -223,15 +223,28 @@ def minute_bots(only):
     """Use the exact sources and arguments of the rated player, never a guest
     with the same name or a newer experiment from the results checkout."""
     from .minute import BUILDS, CodeBot
-    if only and set(only) != {"riptide"}:
-        raise BenchmarkError("1 Minute hosts Riptide only")
-    player = CodeBot("riptide")
-    run, build = manifest(player.archive)
-    return {"riptide": {
-        "name": "riptide", "label": "Riptide", "archive": player.archive, "build": build,
-        "run": shlex.join([*shlex.split(run), *player.run_args]), "group": FIRST_GROUP,
-        "directory": f"{BOTS}/riptide", "revision": BUILDS["riptide"], "threads": player.threads,
-    }}
+    selected = set(only or BUILDS)
+    if selected - BUILDS.keys():
+        raise BenchmarkError("Choose a 1 Minute Code bot with --bot: " + ", ".join(BUILDS))
+    bots = {}
+    for group, name in enumerate(BUILDS, FIRST_GROUP):
+        if name not in selected:
+            continue
+        try:
+            player = CodeBot(name)
+            run, build = manifest(player.archive)
+            command = shlex.join([*shlex.split(run), *player.run_args])
+        except (BenchmarkError, tarfile.TarError, UnicodeDecodeError, ValueError) as exc:
+            say(f"{name} will stay offline: {exc}")
+            continue
+        bots[name] = {
+            "name": name, "label": label(name), "archive": player.archive, "build": build,
+            "run": command, "env": player.run_env,
+            "group": group, "directory": f"{BOTS}/{name}", "revision": BUILDS[name], "threads": player.threads,
+        }
+    if not bots:
+        raise BenchmarkError("No requested 1 Minute Code builds are available. Check the linked results checkout.")
+    return bots
 
 
 def engine_file(site, path=None):
@@ -454,7 +467,8 @@ class Host:
                         game.work, str(game.user), str(bot["group"]))
         game.program = Program([
             "docker", "exec", "-i", "--user", f"{game.user}:{bot['group']}", "--workdir", game.work,
-            "--env", "PYTHONUNBUFFERED=1", self.container, "sh", "-c", COMMAND, "sh", bot["directory"],
+            "--env", "PYTHONUNBUFFERED=1", *[arg for var in bot.get("env", ()) for arg in ("--env", var)],
+            self.container, "sh", "-c", COMMAND, "sh", bot["directory"],
             *shlex.split(bot["run"])])
         game.program.send(game.referee.init(game.seat))
         wait = rules.get("init_ms", 10000) / 1000 + INIT_SLACK
@@ -771,14 +785,22 @@ def serve(args, directory, stop):
             f"and {kinds[2]} guests. Each is built the first time a game needs it. Ctrl+C stops it, and the site stops "
             "offering them.")
     else:
-        bot = bots["riptide"]
-        say(f"1 Minute Riptide at {bot['revision']} for {site.url}, {bot['threads']} threads, {args.jobs} jobs")
+        say(f"1 Minute on {site.url}, {args.jobs} jobs: " + ", ".join(bots))
     with docker:
         container = docker.offline("host", user="0:0", caps=CAPABILITIES, pids=4096)
         docker.run(container, "mkdir", "-p", BOTS, GAMES)
         host = Host(args, site, bots, docker, container, engine)
         if args.league == "minute":
-            host.build(bots["riptide"])
+            for name, bot in list(bots.items()):
+                if stop.exists():
+                    return
+                try:
+                    host.build(bot)
+                except BenchmarkError:
+                    # An existing game must wait for a working build, never forfeit.
+                    del bots[name]
+            if not bots:
+                raise BenchmarkError("None of the requested 1 Minute bots built successfully")
         pool = ThreadPoolExecutor(args.jobs)
         last_beat, trouble = None, None
         try:

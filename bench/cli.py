@@ -305,7 +305,7 @@ def main():
 
     p = commands.add_parser("host", help="host Islets opponents for people on the site's Play page")
     p.add_argument("--league", choices=("fast", "minute"), default="fast",
-                   help="Fast season and guests (default), or the rated 1 Minute Riptide build")
+                   help="Fast season and guests (default), or the rated 1 Minute Code bots")
     p.add_argument("--stop", action="store_true", help="stop this league's local host after its current turns")
     p.add_argument("--site", help="the site (default: the one used last, or the hosted site)")
     p.add_argument("--season", help="the Islets season whose bots to host (default: the one web/islets-standings.js shows)")

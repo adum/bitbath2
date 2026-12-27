@@ -2,6 +2,9 @@
 .bot-page h1 { display: flex; align-items: center; gap: 10px; }
 .bot-page h1 .bot-mark { flex: 0 0 28px; height: 28px; }
 .bot-page h1 .bot-mark svg { width: 19px; height: 19px; }
+#host-offline { padding: 5px 9px; border-radius: 6px; font-size: .84rem; font-weight: 600; color: var(--muted); background: #edf1f3; }
+#host-offline::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; margin-right: 6px; vertical-align: .08em; }
+.bot-page .profile-head { flex-wrap: wrap; gap: 6px 12px; }
 #origin { margin: 6px 0 0; color: var(--muted); font-size: .9rem; }
 #origin a, .bot-page .human-table a { text-underline-offset: 3px; }
 #origin .disabled-badge { display: inline-block; margin-left: 10px; padding: 2px 8px; border-radius: 5px; background: #fff2dc; color: #81440a; font-size: .85rem; font-weight: 600; }
