@@ -19,11 +19,12 @@ from bench.sandbox import BenchmarkError, archive_of
 NAME = "Claude Opus 5.6 \u00b7 xhigh \u00b7 1h"
 
 ELO = {"trident": 1735, "breakwater": 1668, "armada": 1582, "brigantine": 1277, "naval": 1000, "forager": 605,
-       "supply": 138, "fathom": 1793, "deepwater": 1769, "riptide": 2135, "undertow": 2396, "underflow": 2100}
+       "supply": 138, "fathom": 1793, "deepwater": 1769, "riptide": 2135, "undertow": 2396, "underflow": 2100,
+       "ripple": 1900}
 REFERENCES = [name for name in minute.ORDER if name not in minute.BUILDS]
 # The seconds a turn that the site has for the Code builds. It has none for a reference bot.
-SECONDS = {"underflow": 2.3, "fathom": 14.4, "riptide": 21.3, "deepwater": 41.4, "undertow": 41.6}
-QUICKEST_FIRST = REFERENCES + ["underflow", "fathom", "riptide", "deepwater", "undertow"]
+SECONDS = {"ripple": 1.8, "underflow": 2.3, "fathom": 14.4, "riptide": 21.3, "deepwater": 41.4, "undertow": 41.6}
+CODE_BY_SPEED = ["ripple", "underflow", "fathom", "riptide", "deepwater", "undertow"]
 
 
 def site_players(names=None, url=None):
@@ -164,26 +165,26 @@ class League(unittest.TestCase):
         self.assertEqual(sorted(games.played), sorted((bot, side, minute.FIRST_SEED, "claude-opus-5-6-1h",
                                                        "Claude Opus 5.6 \u00b7 xhigh \u00b7 1h")
                                                       for bot in minute.ORDER for side in (1, 2)))
-        self.assertIn("24 games to play, 0 already played, 1 at a time", said)
-        self.assertIn("game 24 of 24:", said)
+        self.assertIn("26 games to play, 0 already played, 1 at a time", said)
+        self.assertIn("game 26 of 26:", said)
         # The opponents that answer soonest come first, and the slowest Code builds last.
         self.assertEqual([(bot, side) for bot, side, *_ in games.played],
                          [(bot, side) for side in (1, 2) for bot in REFERENCES]
-                         + [(bot, side) for bot in ("underflow", "fathom", "riptide", "deepwater", "undertow") for side in (1, 2)])
+                         + [(bot, side) for bot in CODE_BY_SPEED for side in (1, 2)])
         self.assertIn("The quickest opponents first: Trident, Breakwater, Armada, Brigantine, Naval, Forager, Supply, "
-                      "Underflow (2 s a turn), Fathom (14 s a turn), Riptide (21 s a turn), Deepwater (41 s a turn), "
-                      "Undertow (42 s a turn).", said)
+                      "Ripple (2 s a turn), Underflow (2 s a turn), Fathom (14 s a turn), Riptide (21 s a turn), "
+                      "Deepwater (41 s a turn), Undertow (42 s a turn).", said)
         self.assertLess(said.index("started: against Trident, moving first"),
                         said.index("started: against Trident, moving second"))
         self.assertLess(said.index("started: against Supply, moving second"),
-                        said.index("started: against Underflow, moving first"))
+                        said.index("started: against Ripple, moving first"))
         self.assertEqual(games.builds, {Path("results")})    # the linked checkout
         self.assertIn("won against Naval by elimination in round 40, 30.0 s a turn", said)
         self.assertNotIn("Left out", said)
         self.assertNotIn("hasn't played", said)
         # The games are kept with the entry, each with its replay and the opponent's rating then.
         kept = self.games(entry_id)
-        self.assertEqual(len(kept), 25)
+        self.assertEqual(len(kept), 27)
         self.assertIn(f"eval-{entry_id}-trident-2-8411.json", kept)
         game = json.loads((self.entries / entry_id / "league" / f"eval-{entry_id}-trident-2-8411.json").read_text())
         self.assertEqual((game["p1"], game["p2"], game["opponent"], game["side"], game["elo"], game["replay"]),
@@ -194,11 +195,11 @@ class League(unittest.TestCase):
         rating = json.loads((self.entries / entry_id / "league" / "rating.json").read_text())
         self.assertEqual({key: rating[key] for key in expected}, expected)
         self.assertEqual((rating["id"], rating["name"], rating["type"], rating["games"], rating["seconds"]),
-                         ("claude-opus-5-6-1h", "Claude Opus 5.6 \u00b7 xhigh \u00b7 1h", "coding-eval", 24, 30.0))
+                         ("claude-opus-5-6-1h", "Claude Opus 5.6 \u00b7 xhigh \u00b7 1h", "coding-eval", 26, 30.0))
         self.assertEqual(rating["against"]["naval"], {"elo": 1000, "won": 2, "drawn": 0, "lost": 0})
         self.assertTrue(1000 < rating["rating"] < 1277)   # it beat the kit's three bots and nothing else
         self.assertIn(f"Claude Opus 5.6 \u00b7 xhigh \u00b7 1h: {rating['rating']}", said)
-        self.assertIn(f"(90% range {rating['interval'][0]} to {rating['interval'][1]}), from 24 games, "
+        self.assertIn(f"(90% range {rating['interval'][0]} to {rating['interval'][1]}), from 26 games, "
                       "30 seconds a turn on average.", said)
         self.assertIn("  naval          1000     2      0     0", said)
 
@@ -212,25 +213,24 @@ class League(unittest.TestCase):
     def test_without_the_results_checkout_it_plays_the_reference_bots(self):
         entry_id, games = entry(self.entries), Games()
         said = run(entry_id, games=games)
-        self.assertIn("Left out: fathom, deepwater, riptide, undertow, underflow. They are kept in the private results checkout: "
-                      "name it with --results, or link it (.bitbath-results).", said)
+        self.assertIn("Left out: fathom, deepwater, riptide, undertow, underflow, ripple. They are kept in the "
+                      "private results checkout: name it with --results, or link it (.bitbath-results).", said)
         self.assertEqual(sorted({bot for bot, *_ in games.played}), sorted(REFERENCES))
         self.assertIn("14 games to play", said)
-        self.assertIn("It hasn't played fathom, deepwater, riptide, undertow, underflow, so this isn't its rating against the "
-                      "league's whole field.", said)
+        self.assertIn("It hasn't played fathom, deepwater, riptide, undertow, underflow, ripple, so this isn't its "
+                      "rating against the league's whole field.", said)
         # With a results checkout named, the builds are taken from it, and only the missing games are played.
         results = self.entries / "results"
         (results / "bots").mkdir(parents=True)
         more = Games()
         said = run(entry_id, "--results", str(results), games=more)
         self.assertEqual([bot for bot, *_ in more.played],
-                         ["underflow", "underflow", "fathom", "fathom", "riptide", "riptide", "deepwater", "deepwater",
-                          "undertow", "undertow"])
+                         [bot for bot in CODE_BY_SPEED for _ in (1, 2)])
         self.assertEqual(more.builds, {results.resolve()})
-        self.assertIn("10 games to play, 14 already played", said)
-        self.assertIn("The quickest opponents first: Underflow (2 s a turn), Fathom (14 s a turn), Riptide (21 s a turn), "
+        self.assertIn("12 games to play, 14 already played", said)
+        self.assertIn("The quickest opponents first: Ripple (2 s a turn), Underflow (2 s a turn), Fathom (14 s a turn), Riptide (21 s a turn), "
                       "Deepwater (41 s a turn), Undertow (42 s a turn).", said)
-        self.assertIn("from 24 games", said)
+        self.assertIn("from 26 games", said)
         self.assertNotIn("hasn't played", said)
         self.assertNotIn("Left out", said)
 
@@ -255,8 +255,8 @@ class League(unittest.TestCase):
                                                       for seed in (8411, 8412)))
         self.assertIn("8 games to play, 0 already played, 3 at a time", said)
         self.assertIn("from 8 games", said)
-        self.assertIn("It hasn't played fathom, breakwater, deepwater, armada, riptide, undertow, underflow, brigantine, "
-                      "forager, supply", said)
+        self.assertIn("It hasn't played fathom, breakwater, deepwater, armada, riptide, undertow, underflow, ripple, "
+                      "brigantine, forager, supply", said)
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             run(entry_id, "--against", "naval,nobody")
 
@@ -302,16 +302,16 @@ class League(unittest.TestCase):
         self.assertIn({"name": f"eval-{entry_id}-naval-2-8411", "seed": 8411, "p1": "naval", "p2": "claude-opus-5-6-1h",
                        "winner": 2, "round": 40, "reason": "elimination", "replay": replay(8411, 2)}, sent["games"])
         self.assertIn(f"{NAME} is listed on https://site.test as a Coding Eval of the 1 Minute league: "
-                      f"{rating['rating']}{mark} (deviation {rating['deviation']}), with 24 games, 24 of them sent now. "
+                      f"{rating['rating']}{mark} (deviation {rating['deviation']}), with 26 games, 26 of them sent now. "
                       "https://site.test/bot.html?id=claude-opus-5-6-1h&league=minute", said)
 
         # Published again, nothing goes: the site has all of it.
         said = run(entry_id, "--publish", site=site)
         self.assertEqual(len(site.sent), 1)
-        self.assertIn(f"https://site.test already lists {NAME} as it stands here: {rating['rating']}{mark}, with all 24 "
+        self.assertIn(f"https://site.test already lists {NAME} as it stands here: {rating['rating']}{mark}, with all 26 "
                       "of its games.", said)
 
-        # After a second map only its games go, in batches, each with the standing from all 48.
+        # After a second map only its games go, in batches, each with the standing from all 52.
         run(entry_id, "--seeds", "2", games=Games(beats={"naval", "forager", "supply", "brigantine", "armada"}),
             linked=Path("results/plays"))
         later = self.rating(entry_id)
@@ -319,27 +319,27 @@ class League(unittest.TestCase):
         with mock.patch.object(league.uploads, "PUBLISH_GAMES", 10):
             said = run(entry_id, "--publish", site=site)
         batches = site.sent[1:]
-        self.assertEqual([len(batch["games"]) for batch in batches], [10, 10, 4])
+        self.assertEqual([len(batch["games"]) for batch in batches], [10, 10, 6])
         self.assertEqual({game["seed"] for batch in batches for game in batch["games"]}, {8412})
         self.assertEqual({batch["players"][0]["rating"] for batch in batches}, {later["rating"]})
-        self.assertIn("with 48 games, 24 of them sent now.", said)
+        self.assertIn("with 52 games, 26 of them sent now.", said)
 
     def test_only_whole_maps_against_the_whole_field_are_published(self):
         entry_id, site = entry(self.entries), Site()
         self.assertIn("has played no league game yet", run(entry_id, "--publish", site=site))
         # Some of the field.
         run(entry_id, "--against", "naval,trident")
-        with self.assertRaisesRegex(SystemExit, "claude-opus-5-6-1h has 20 league games still to play on the maps it "
+        with self.assertRaisesRegex(SystemExit, "claude-opus-5-6-1h has 22 league games still to play on the maps it "
                                                 "began"):
             run(entry_id, "--publish", site=site)
         # The reference bots and no Code build, as without the results checkout.
         run(entry_id)
-        with self.assertRaisesRegex(SystemExit, "has 10 league games still to play"):
+        with self.assertRaisesRegex(SystemExit, "has 12 league games still to play"):
             run(entry_id, "--publish", site=site)
         # A second map that was begun and not finished.
         run(entry_id, linked=Path("results/plays"))
         run(entry_id, "--against", "naval", "--seeds", "2")
-        with self.assertRaisesRegex(SystemExit, "has 22 league games still to play"):
+        with self.assertRaisesRegex(SystemExit, "has 24 league games still to play"):
             run(entry_id, "--publish", site=site)
         self.assertEqual(site.sent, [])
 

@@ -354,10 +354,12 @@ class TheSchedule(unittest.TestCase):
         plain, own = b"[package]\nname = 'undertow'\n", b"[package]\nname = 'riptide'\n\n[workspace]\n"
         with mock.patch.object(minute.play_store, "LINKED", Path("private/plays")), \
                 mock.patch.object(subprocess, "check_output") as archive:
-            for name, cargo in (("undertow", plain), ("riptide", own)):
+            for name, cargo in (("undertow", plain), ("riptide", own),
+                                ("ripple", own.replace(b"riptide", b"ripple"))):
                 archive.return_value = archive_of({"Cargo.toml": cargo, "bot.toml": b"pinned"})
                 bot = minute.CodeBot(name)
                 self.assertIn(minute.BUILDS[name] + ":bots/" + name, archive.call_args.args[0])
+                self.assertEqual("vendor/fathom" in archive.call_args.args[0], name in ("riptide", "ripple"))
                 with tarfile.open(fileobj=io.BytesIO(bot.archive)) as tar:
                     self.assertEqual(tar.extractfile("Cargo.toml").read().count(b"[workspace]"), 1)
                 self.assertEqual((bot.run_args, name in minute.ORDER), (("--threads", "2"), True))

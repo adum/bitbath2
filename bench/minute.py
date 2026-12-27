@@ -31,7 +31,7 @@ FIRST_SEED = 8411  # the opening Code games used 8401 through 8410
 RUNNER_GAMES = "/api/runner/games?league=minute"
 PROFILE_NAMES = json.loads(Path(__file__).with_name("minute-names.json").read_text(encoding="utf-8"))
 ORDER = ("trident", "fathom", "breakwater", "deepwater", "armada", "riptide", "undertow",
-         "underflow", "brigantine", "naval", "forager", "supply")
+         "underflow", "ripple", "brigantine", "naval", "forager", "supply")
 
 # The revisions that earned the Code ratings. Never play an uncommitted
 # experiment from the working tree under a published bot's name.
@@ -269,7 +269,7 @@ class CodeBot(Entrant):
             raise BenchmarkError(f"Link the private results checkout in .bitbath-results to play {name}")
         source = BUILDS[name] + ":bots/" + name
         paths = ["Cargo.toml", "bot.toml", "src"]
-        if name == "riptide":
+        if name in ("riptide", "ripple"):
             paths.append("vendor/fathom")
         try:
             data = subprocess.check_output([play_store.git_executable(), "-C", str(repo), "archive",
