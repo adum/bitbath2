@@ -245,7 +245,7 @@ def main():
     p.add_argument("entry", help="the entry's id, as `list` shows it")
     p.add_argument("--against", metavar="BOTS",
                    help="the opponents, by name with commas between (default: the league's seven reference bots and "
-                        "its four Code builds)")
+                        "its five Code builds)")
     p.add_argument("--seeds", type=int, default=1, metavar="N",
                    help="maps to meet each opponent on, once from each side (default: 1, as an upload plays)")
     p.add_argument("--jobs", type=int, default=1,

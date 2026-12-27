@@ -41,6 +41,7 @@ test("the 1 Minute Code profiles credit their builders without attributing other
   const profile = (id, kind = "code") => description({ id, kind }, minute);
   assert.match(profile("undertow"), /Claude Opus 5\.6.*neural network/);
   assert.equal(profile("undertow", "agent"), undefined);
+  assert.match(profile("underflow"), /Undertow limited to 3 seconds/);
   assert.match(profile("riptide"), /Riptide was made by Astra 6\.3/);
   assert.match(profile("deepwater"), /Neon/);
   assert.match(profile("fathom"), /Claude Opus 5\.5/);

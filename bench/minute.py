@@ -31,7 +31,7 @@ FIRST_SEED = 8411  # the opening Code games used 8401 through 8410
 RUNNER_GAMES = "/api/runner/games?league=minute"
 PROFILE_NAMES = json.loads(Path(__file__).with_name("minute-names.json").read_text(encoding="utf-8"))
 ORDER = ("trident", "fathom", "breakwater", "deepwater", "armada", "riptide", "undertow",
-         "brigantine", "naval", "forager", "supply")
+         "underflow", "brigantine", "naval", "forager", "supply")
 
 # The revisions that earned the Code ratings. Never play an uncommitted
 # experiment from the working tree under a published bot's name.

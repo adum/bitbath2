@@ -12,6 +12,8 @@ var BitbathBots = (() => {
 
   // The league's Code builds aren't part of the browser's playable bot index.
   const minuteCode = {
+    underflow: "Underflow is Undertow limited to 3 seconds a turn. The same neural network proposes a plan for the " +
+      "whole turn, and a shorter search tests variations of it.",
     undertow: "Undertow was built with Claude Opus 5.6. A neural network proposes a plan for the whole turn. " +
       "Undertow tests variations by simulating both sides from different guesses about where enemy units are hiding.",
     riptide: "Riptide was made by Astra 6.3. It uses Fathom’s simulator to play out both sides of a battle, " +

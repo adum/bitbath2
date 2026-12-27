@@ -60,12 +60,12 @@
   ],
   "anchor": "naval=1000",
   "prompt": {
-    "result": "When your time is over, your bot is entered in Bitbath's 1 Minute league, where every bot gets 60 seconds for each turn. It plays rated games there against the league's seven reference bots and against four stronger programs. Your bot's rating in that league is the only result of this work.",
+    "result": "When your time is over, your bot is entered in Bitbath's 1 Minute league, where every bot gets 60 seconds for each turn. It plays rated games there against the league's seven reference bots and against five stronger programs. Your bot's rating in that league is the only result of this work.",
     "games": "Every league game is on a map like those of {config}, on a seed you haven't seen, and gives each bot 60 seconds for every turn, with no bank.",
     "opposition": [
       "The kit's bots/ directory holds three of the league's seven reference bots: naval, supply, and forager. Naval is by far the best of them: it won 78 of its 80 games against the other two.",
       "Four more reference bots are held back, so you can't see them. Each of them won at least 38 of its 40 games against naval, and the strongest three won 105 of their 120 games against the fourth. All seven are hand-written heuristics that move in a fraction of a second, and none is close to perfect play.",
-      "Four other programs of the league are held back too. When this kit was made, each of them was rated above every reference bot, and on average they thought for 14 to 41 seconds a turn. Your bot plays them as well.",
+      "Five other programs of the league are held back too. When this kit was made, each of them was rated above every reference bot. On average four of them thought for 14 to 41 seconds a turn, and the fifth takes at most about 3. Your bot plays them as well.",
       "So a bot that only beats naval finishes near the bottom. Beating naval in every game is the first real milestone, and doing well means going well beyond that, with the time a turn gives."
     ],
     "practice": "the kit's three bots on Islets maps, with 60 seconds a turn and naval's rating fixed at 1000",

@@ -28,7 +28,7 @@ This builds your bot and plays it against itself on an Islets map, on the league
 
 ## The league
 
-- **Opponents.** Your bot plays the league's seven reference bots: the three in `bots/` that play this map, and four stronger ones that aren't in the kit. It also plays four programs of this league that aren't reference bots. Each of those four is rated above every reference bot. Apart from the bots in `bots/`, you can't see any of these, and none of them can see yours.
+- **Opponents.** Your bot plays the league's seven reference bots: the three in `bots/` that play this map, and four stronger ones that aren't in the kit. It also plays five programs of this league that aren't reference bots. Each of those five is rated above every reference bot. Apart from the bots in `bots/`, you can't see any of these, and none of them can see yours.
 - **Games.** Your bot meets each opponent on a map twice, once from each side.
 - **Maps.** Every game is on a map like those of `configs/islets.toml`: 24 by 18 hexes, mostly sea, with a 300-round limit. Each player starts on an island in its own corner, with a resource site near its home city and a neutral port on its coast. Only a port builds ships. A third island in the middle has no city and the two richest sites. The map seeds are ones you haven't seen.
 - **Rules.** The rules are those of `configs/islets.toml`, except for the clock. The engine sends the rules at the start of each game, so read them from that message instead of writing them into your bot.
@@ -38,7 +38,7 @@ This builds your bot and plays it against itself on an Islets map, on the league
   - A turn that runs past its 60 seconds is a missed deadline, which SPEC §7 covers: orders that arrive late aren't applied, and a bot that ends three turns in a row without its `END` forfeits.
   - A bot that crashes, hangs, or runs out of memory forfeits the game.
 - **What your bot runs on.** In a league game your bot runs in a container of its own, made from this image: 2 CPUs, at most 2 GB of memory, no GPU, and no network. It starts each game in an empty working directory, so nothing it writes carries over from one game to the next.
-- **Scoring.** Your bot's rating is an Elo estimate from the results of its games, on the league's scale. A draw counts as half a win. The reference bots' ratings are fixed on that scale: supply's is 138, forager's 605, and naval's 1000, and the four you can't see have 1277, 1582, 1668, and 1735. The four other programs were rated between about 1750 and 2400 when this was written.
+- **Scoring.** Your bot's rating is an Elo estimate from the results of its games, on the league's scale. A draw counts as half a win. The reference bots' ratings are fixed on that scale: supply's is 138, forager's 605, and naval's 1000, and the four you can't see have 1277, 1582, 1668, and 1735. The five other programs were rated between about 1750 and 2400 when this was written.
 
 ## Working here
 
@@ -119,8 +119,8 @@ Naval, supply, and forager all play in the league, and so do the four reference 
 
 - **Results on this map are lopsided.** In 12 of the 21 pairs among these seven bots, one bot won all 40 games.
 - **The reference bots don't use the clock.** All seven are hand-written heuristics. In 720 games each, none took a tenth of a second over any turn, so more time changes nothing about how they play.
-- **The bots in `bots/` are for practice.** Beating them is where the work starts: a bot that beats only them is rated below its other eight opponents.
+- **The bots in `bots/` are for practice.** Beating them is where the work starts: a bot that beats only them is rated below its other nine opponents.
 - **Beating naval in every game is the first real milestone.** Three of the hidden reference bots do that, and the fourth loses 2 games in 40.
 - **A copy of naval scores what naval scores:** 2 wins in 160 games against the four hidden reference bots.
 - **The hidden reference bots can be beaten.** None is close to perfect play.
-- **The four other programs do use the clock.** On average they think for 14 to 41 seconds a turn, and each of them is rated above every reference bot.
+- **The five other programs do use the clock.** On average four of them think for 14 to 41 seconds a turn. The fifth takes at most about 3. Each of the five is rated above every reference bot.
