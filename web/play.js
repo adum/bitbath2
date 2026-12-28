@@ -3361,7 +3361,12 @@
         const line = el("div", "", "passenger-row" + (active ? " chosen" : ""));
         const name = el("button", "");
         name.setAttribute("aria-pressed", String(active));
-        name.append(this.token(u), el("span", this.unitName(u.id)), el("small", status));
+        const text = el("span", this.unitName(u.id));
+        if (this.kit.unitType(u).carry) {
+          text.className = "unit-text";
+          text.append(el("small", u.wheat || u.bread ? cargoWords(u) : "Empty"));
+        }
+        name.append(this.token(u), text, el("small", status));
         name.onclick = e => e.shiftKey && toggle ? toggle() : this.inspect(u.hex, u.id);
         line.append(name);
         return line;

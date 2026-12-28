@@ -319,13 +319,43 @@ async function test() {
   await finishOrders();
   check(game.turn.orders.length === 2 && [1, 2].every(id => !unit(id).carrier && unit(id).hex.join() === shore.join()), "Box landing should move both passengers");
   check(game.selectedIds().join() === "1,2" && !game.routes.size && unit(9).hex.join() === ship.hex.join(), "Ship should stay behind after a group landing");
+
+  // In a live match, keep the cargo under the passenger's name as the
+  // board refreshes, without replacing movement or the landing control.
+  game.showRoster();
+  const board = game.position = structuredClone(state.state);
+  const wagon = board.units.find(u => u[0] === 4);
+  [wagon[3], wagon[4]] = ship.hex;
+  wagon[12] = ship.id;
+  viewer.setPos(0);
+  game.inspect(ship.hex, ship.id);
+  for (const [wheat, bread, label] of [[0, 0, "Empty"], [0, 80, "80 bread"], [42, 0, "42 wheat"], [350, 200, "350 wheat and 200 bread"]]) {
+    wagon[9] = wheat;
+    wagon[10] = bread;
+    viewer.setPos(0);
+    const [row] = passengerRows();
+    check(row.querySelector(".unit-text small")?.textContent === label, "Missing wagon cargo: " + label);
+    check(row.textContent.includes("Wagon 4") && row.textContent.includes("4 MP") && !row.querySelector("input").disabled,
+      "Cargo should leave the wagon's movement and landing control visible");
+  }
+  passengerRows()[0].querySelector("input").click();
+  expect(4, "Select the loaded wagon for landing");
+  buttons("Select ship").click();
+  const frame = document.querySelector("iframe");
+  frame.width = 320;
+  frame.height = 568;
+  await new Promise(resolve => page.requestAnimationFrame(() => page.requestAnimationFrame(resolve)));
+  doc.querySelector(".quick-detail").click();
+  const [row] = passengerRows();
+  check(row.querySelector(".unit-text small").offsetHeight && row.scrollWidth <= row.clientWidth,
+    "Mixed cargo should fit in the phone passenger list");
 }
 
 window.addEventListener("load", async () => {
   const result = document.getElementById("result");
   try {
     await test();
-    result.textContent = "PASS — Board selection and movement ranges";
+    result.textContent = "PASS — Board selection, movement ranges and wagon cargo";
   } catch (error) {
     result.textContent = "FAIL — " + error.message;
     throw error;

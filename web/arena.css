@@ -641,7 +641,7 @@ body { margin: 0; }
     flex: 1; display: grid; grid-template-columns: auto 1fr auto; gap: 7px; align-items: center;
     text-align: left; border: 0; padding: 5px 2px 5px 9px; min-height: 38px;
   }
-  .passenger-row small { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .passenger-row > button > small { color: var(--muted); font-size: 12px; white-space: nowrap; }
   .passenger-row.waiting:not(.chosen) button { color: var(--muted); }
   .passenger-row.waiting .piece-icon { opacity: .6; }
   .passenger-row.chosen button span { font-weight: 600; }
