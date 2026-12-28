@@ -972,20 +972,25 @@
     }
 
     /**
-     * Whether a city of the human's was taken this turn: it had another owner
-     * as the turn began. The engine counts a capture as the city's build for
-     * the turn, so it can't build until the next.
+     * The referee marks both captures and builds as used. Live matches
+     * supply the seat's starting ownership since they have no local replay.
      * @param {any} city
      */
-    takenThisTurn(city) {
+    cityUse(city) {
+      if (!city.built) return null;
       const start = v.base.state?.cities?.[city.id];
-      return !!start && start[0] !== city.owner;
+      const owned = start ? start[0] === this.human : v.state.ownedAtStart?.[city.id];
+      if (owned == null) return { label: "Unavailable", reason: "You can build here next turn." };
+      return owned
+        ? { label: "Built", reason: "This city has built its unit for this turn." }
+        : { label: "Captured", reason: "You just captured this city. You can build here next turn." };
     }
 
     /** Why a city of the human's can't build a unit type right now, or "" if it can. @param {any} city @param {any} type */
     cantBuild(city, type) {
       const view = this.kit.view;
-      if (city.built) return this.takenThisTurn(city) ? "A city can't build on the turn it is captured." : "This city has built its unit for this turn.";
+      const use = this.cityUse(city);
+      if (use) return use.reason;
       if (type.naval) {
         // A ship goes onto the water next to a port (STRATEGIC.md §6).
         if (!this.world.isPort(city.hex)) return "Only a port, a city next to water, builds ships.";
@@ -3564,7 +3569,7 @@
       for (const city of cities) {
         const row = el("button", "", "sel-unit");
         const label = "City " + city.id + (this.world.supply && this.world.isPort(city.hex) ? " · Port" : "");
-        const stock = this.world.supply ? city.bread.toLocaleString() + " bread" : city.built ? "Built" : "Inspect";
+        const stock = this.world.supply ? city.bread.toLocaleString() + " bread" : this.cityUse(city)?.label || "Inspect";
         row.append(this.cityIcon(this.human), el("span", label), el("span", stock, "muted"));
         row.onclick = () => this.inspect(city.hex, null);
         towns.append(row);

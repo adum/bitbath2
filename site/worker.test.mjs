@@ -207,6 +207,47 @@ test("a private report contains only committed hits, even across restores and un
   assert.equal(report.after.find(u=>u[0]===1)[5], 67);
 });
 
+test("a capture and a build stay distinct through a mid-turn reload and undo", () => {
+  const module = new WebAssembly.Module(readFileSync(new URL("../dist/server/engine.wasm", import.meta.url)));
+  const configs = {micro: readFileSync(new URL("../configs/micro.toml", import.meta.url), "utf8")};
+  const runtime = {engine: () => new Engine(new WebAssembly.Instance(module).exports), configs, bots};
+  const match = new Match(runtime);
+  const header = match.start("micro", null, 42, "Alpha", "Bravo");
+  for (let i = 0; i < 2; i++) {
+    match.play(["M 1 5", "M 2 5"], true);
+    match.play([], true);
+  }
+  match.play(["M 1 5", "M 2 5", "C 1"], false);
+  match.snapshot();
+  const orders = ["C 2", "B 0 I"];
+  assert.deepEqual(match.play(orders, false, true).map(r => r.reply.at(-1)), ["OK captured", "OK 7"]);
+  const saved = JSON.parse(match.snapshot());
+  for (const legacy of [false, true]) {
+    const state = structuredClone(saved);
+    if (legacy) delete state.ownedAtStart;
+    const resumed = new Match(runtime);
+    resumed.restore(header, state);
+    const cities = resumed.engine.seek(0).cities;
+    assert.deepEqual(cities[0], cities[3]); // Same owner, progress and used flag.
+    assert.equal(resumed.state.ownedAtStart[0], true);
+    assert.equal(resumed.state.ownedAtStart[3], false);
+    assert.ok(resumed.undo(2));
+    assert.equal(resumed.engine.seek(resumed.steps).cities[3][0], 0);
+    resumed.play(orders, true);
+    resumed.play([], true);
+    assert.equal(resumed.state.ownedAtStart[3], true);
+    assert.equal(resumed.engine.seek(resumed.steps).cities[3][3], 0);
+  }
+  // A rejected build in a captured city must never count as a purchase.
+  match.play(["B 3 I"], false);
+  const rejected = JSON.parse(match.snapshot());
+  assert.equal(rejected.ownedAtStart[3], false);
+  delete rejected.ownedAtStart;
+  const legacy = new Match(runtime);
+  legacy.restore(header, rejected);
+  assert.equal(legacy.state.ownedAtStart[3], null);
+});
+
 test("only the active browser seat can undo its own non-revealing orders", async () => {
   const module = new WebAssembly.Module(readFileSync(new URL("../dist/server/engine.wasm", import.meta.url)));
   const configs = {micro: readFileSync(new URL("../configs/micro.toml", import.meta.url), "utf8")};
@@ -224,10 +265,13 @@ test("only the active browser seat can undo its own non-revealing orders", async
   const get = async who => (await req(path, who.token)).json();
   const [first, second] = (await get(a)).game.yourTurn ? [a, b] : [b, a];
   const before = await get(first), other = await get(second);
+  assert.deepEqual(before.board.ownedAtStart, before.board.cities.map(c => c[0] === 1));
+  assert.equal(other.board.ownedAtStart, undefined);
   const city = before.board.cities.findIndex(c => c[0] === 1);
   const move = await (await req(path+"/turns", first.token,
     {revision:0, orders:["B "+city+" I"], endTurn:false, manual:true})).json();
   assert.equal(move.board.units.length, before.board.units.length + 1);
+  assert.deepEqual(move.board.ownedAtStart, before.board.ownedAtStart);
   assert.deepEqual((await get(second)).board, other.board);
   const undo = (who, revision, count=1) => req(path+"/undo", who.token, {revision, count});
   assert.equal((await undo(second, 1)).status, 409);

@@ -47,6 +47,44 @@ async function test() {
     check(untouched() && build("A") && !game.kit.view.units.has(7), "Undo should refund gold and reopen the city");
   }
 
+  // March both infantry south to neutral City 3, take it, and build at
+  // home in the same turn. Both cities now carry the referee's used flag.
+  const viewer = page.bitbathViewer, v = viewer.state;
+  for (let round = 1; round <= 2; round++) {
+    game.send("M 1 5");
+    game.send("M 2 5");
+    game.end();
+    game.begin(2);
+    game.end();
+    game.begin(1);
+  }
+  for (const order of ["M 1 5", "M 2 5", "C 1", "C 2", "B 0 I"]) game.send(order);
+  viewer.setPos(v.steps);
+  const checkCities = () => {
+    game.inspect(game.kit.view.cities[0].hex, null);
+    const reason = () => doc.querySelector(".sel-build summary").textContent;
+    check(reason().includes("built its unit"), "Home city should report a build");
+    game.inspect(game.kit.view.cities[3].hex, null);
+    check(/captured/i.test(reason()) && /next turn/i.test(reason()), "Wrong capture explanation: " + reason());
+    check(!build("I"), "Capture should still prevent building");
+    game.showRoster();
+    const list = $("selection").textContent;
+    check(list.includes("City 0Built") && list.includes("City 3Captured"), "Roster should distinguish built and captured cities");
+  };
+  // Reopen the same position as a live match with no local replay.
+  const ownedAtStart = v.base.state.cities.map(c => c[0] === game.human);
+  game.position = { ...v.state, ownedAtStart };
+  v.base = { ti: -1, state: null };
+  viewer.setPos(0);
+  checkCities();
+  ownedAtStart[3] = null;
+  game.inspect(game.kit.view.cities[3].hex, null);
+  const unknown = doc.querySelector(".sel-build summary").textContent;
+  check(unknown.includes("next turn") && !/built|captured/i.test(unknown), "An older save should not guess the reason");
+  delete game.position;
+  viewer.setPos(v.steps);
+  checkCities();
+
   const islands = await page.bitbathPlay.start({ map: "islets", bot: "naval", human: 1, seed: 42, rated: false });
   const home = () => islands.kit.view.myCities()[0];
   islands.inspect(home().hex, null);
@@ -65,7 +103,7 @@ window.addEventListener("load", async () => {
   const result = document.getElementById("result");
   try {
     await test();
-    result.textContent = "PASS — immediate builds by click and key, city limits and Undo for gold and bread";
+    result.textContent = "PASS — immediate builds, capture and build messages, city limits and Undo for gold and bread";
   } catch (error) {
     result.textContent = "FAIL — " + error.message;
     throw error;

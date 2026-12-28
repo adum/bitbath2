@@ -43,6 +43,14 @@ class Match:
                 self.header, _ = play.replay_ends(self.path)
                 self.header["players"] = [dict(name=name, command="") for name in self.names]
                 self.header["rated"] = False
+            # As in the hosted match API, distinguish a capture from a build
+            # even if the player reloads midway through the turn.
+            board = frame["board"]
+            if board["player"] == self.seat:
+                if "logs" in frame or not self.frame:
+                    board["ownedAtStart"] = [c[0] == self.seat for c in board["cities"]]
+                else:
+                    board["ownedAtStart"] = self.frame["board"]["ownedAtStart"]
             if "logs" in frame and self.frame:
                 # Both frames already have this seat's fog of war applied by the referee.
                 old, new = self.frame["board"]["units"], frame["board"]["units"]

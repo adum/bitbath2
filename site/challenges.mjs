@@ -28,6 +28,7 @@ function visibleBoard(match, seat) {
   board.gold[2-seat] = 0;
   if (board.bread) board.bread[2-seat] = 0;
   board.cities = board.cities.map((c,i) => sees(world.cities[i].q,world.cities[i].r) ? c : [c[0],0,0,0,0]);
+  if (board.player === seat) board.ownedAtStart = match.state.ownedAtStart;
   if (board.sites) board.sites = board.sites.map((s,i) => sees(world.sites[i].q,world.sites[i].r) ? s : [0,0,0,0]);
   board.reply = [];
   return board;

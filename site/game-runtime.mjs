@@ -10,6 +10,22 @@ const blankTurn = (round, player) => ({
 export const opponents = { greedy: "Greedy", random: "Random" };
 export const maps = { islets: "Islets", micro: "Micro" };
 
+// A saved match from before we kept the starting cities can be mid-turn.
+// A used city with no build order must have been captured. If a build may
+// have been rejected, leave the reason unknown until the next turn.
+function restoreCityOwnership(board, turn) {
+  const builds = new Set();
+  for (const line of turn.orders) {
+    const [op, id] = line.trim().split(/\s+/);
+    if (op === "B") builds.add(Number(id));
+  }
+  return board.cities.map(([owner, , , used], id) => {
+    if (!used) return owner === turn.player;
+    if (!builds.has(id)) return false;
+    return turn.rejected ? null : true;
+  });
+}
+
 export class Match {
   constructor(runtime) {
     this.engine = runtime.engine();
@@ -34,6 +50,8 @@ export class Match {
     this.world = new Kit.World(header.setup);
     this.engine.call("bb_restore", state.checkpoint);
     this.state = state;
+    if (state.bot === null && !state.ownedAtStart)
+      state.ownedAtStart = restoreCityOwnership(this.engine.seek(0), state.turn);
     // A game saved before reports were introduced can still be at the
     // beginning of the opponent's turn, with a reliable starting position.
     if (state.bot === null && !state.waiting && !state.turn.orders.length)
@@ -51,6 +69,9 @@ export class Match {
     // and reversible orders during the turn leave both reports untouched.
     if (this.state.bot === null) {
       const board = this.engine.seek(this.steps);
+      // Both a build and a capture set the same flag on the live city.
+      // Keep the original ownership through orders, saves and undo.
+      this.state.ownedAtStart = board.cities.map(([owner]) => owner === player);
       if (this.state.seq > 1) {
         const after = TurnReport.snapshot(this.world, player, board);
         (this.state.reports ??= {})[player] = TurnReport.report(this.state.waiting, after, lines);
