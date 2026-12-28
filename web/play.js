@@ -495,15 +495,18 @@
       const lines = this.begin(this.human);
       this.readLocalReport(lines);
       this.busy = false;
-      const struck = this.recap.events.some(e => e.kind === "hit");
-      if (struck) BitbathSounds.play("hit");
-      BitbathSounds.play("turn", struck ? 0.3 : 0);
       V.setPos(v.steps);
       this.freshTurn();
     }
 
     /** The autopilot starts a turn of the human's afresh, and plays it if it is running, or else the units with tasks, if they act at the start. */
     freshTurn() {
+      // Use only this seat's visible report, whether local or from the server.
+      if (!document.hidden) {
+        const struck = this.recap.events.some(e => e.kind === "hit");
+        if (struck) BitbathSounds.play("hit");
+        BitbathSounds.play("turn", struck ? 0.3 : 0);
+      }
       this.clearUndo();
       this.plan = null;
       $("inspector").scrollTop = 0;
@@ -623,6 +626,7 @@
      * @param {string} label @param {() => any} run */
     manual(label, run) {
       if (this.pendingUndo || this.auto || !this.myTurn()) return run();
+      BitbathSounds.prepare();
       const point = this.pendingUndo = this.undoPoint(label);
       const sight = v.state.vis;
       const finish = () => {
@@ -859,10 +863,33 @@
       const reply = this.send(move);
       const t = (reply[reply.length - 1] || "").split(/\s+/);
       if (t[0] !== "OK" || Number(t[1]) !== plan.from[0] || Number(t[2]) !== plan.from[1]) return this.show(move, reply);
-      BitbathSounds.play("move");
+      BitbathSounds.play(this.soundOf(move, t));
       // Shown from before the move, so the unit slides there and then strikes.
       const attack = "A " + unit.id + " " + plan.t.id;
       this.show(attack, this.send(attack), 0.1);
+    }
+
+    /** Choose the sound from the order and the final reply tokens (SPEC §6.4).
+     * @param {string} line @param {string[]} reply */
+    soundOf(line, reply) {
+      if (reply[0] === "ERR") return "error";
+      const op = line[0];
+      if (op === "M" || op === "A") {
+        const unit = this.kit.view.units.get(Number(line.split(" ")[1]));
+        const type = unit && this.kit.unitType(unit);
+        if (op === "A") {
+          // OK <target's hp> <attacker's hp>.
+          if (reply[1] === "0") return "kill";
+          return type?.range_min > 1 ? "arrow" : "attack";
+        }
+        if (reply[0] === "PART" && reply[3] === "ambush") return "hit";
+        if (type?.naval || this.world.navigable([Number(reply[1]), Number(reply[2])])) return "sail";
+        if (type?.name === "cavalry") return "gallop";
+        return type?.carry ? "wagon" : "move";
+      }
+      if (op === "C") return reply[1] === "captured" ? "captured" : "capture";
+      if (op === "B") return "build";
+      return op === "L" ? "carry" : op === "U" ? "unload" : "";
     }
 
     /**
@@ -875,7 +902,7 @@
       this.problem = "";
       if (t[0] === "ERR") this.problem = V.capitalize(t.slice(2).join(" ")) + ".";
       else if (t[0] === "PART") this.problem = t[3] === "ambush" ? "Ambush! A hidden enemy blocked the way." : "Stopped next to a hidden enemy.";
-      BitbathSounds.play(soundOf(line[0], t), delay);
+      BitbathSounds.play(this.soundOf(line, t), delay);
       V.animateTo(v.steps, V.STEP_MS, true);
       if (v.state.outcome) {
         this.end();
@@ -1141,11 +1168,14 @@
         const reply = await this.give(line);
         if (this.closed || this.over || !reply) return false;
         const last = reply.at(-1) || "";
+        const cue = this.soundOf(line, last.split(/\s+/));
         if (!last.startsWith("OK")) {
+          sound = cue;
           this.problem = last.startsWith("PART") ? "A hidden enemy interrupted the route. Review your orders." : "Order stopped. " + last;
           return false;
         }
-        sound = line[0] === "A" ? soundOf("A", last.split(/\s+/)) : sound || "move";
+        // One sound for the group, with a finishing blow taking precedence.
+        if (!sound || (line[0] === "A" && sound !== "kill")) sound = cue;
         return true;
       };
       try {
@@ -2006,7 +2036,7 @@
         // server ends its games itself, and the game is over by now.
         const ended = !this.over && last === "OK captured" && !!v.engine.seek(v.steps).outcome;
         if (speed.order || ended) {
-          BitbathSounds.play(soundOf(step.op, last.split(/\s+/)));
+          BitbathSounds.play(this.soundOf(step.line, last.split(/\s+/)));
           V.animateTo(v.steps, V.STEP_MS, true);
         }
         if (ended) {
@@ -3897,22 +3927,6 @@
   // The tokens in the side panel follow the style picked in the settings.
   BitbathPieces.onChange(() => current && current.render());
 
-  /**
-   * The sound of one of the human's orders (sounds.js), from its letter and
-   * the tokens of its reply (SPEC §6.4).
-   * @param {string} op @param {string[]} reply
-   */
-  function soundOf(op, reply) {
-    if (reply[0] === "ERR") return "error";
-    // An ambush stops the move with a blow that never lands.
-    if (op === "M") return reply[0] === "PART" && reply[3] === "ambush" ? "hit" : "move";
-    // OK <target's hp> <attacker's hp>.
-    if (op === "A") return reply[1] === "0" ? "kill" : "attack";
-    if (op === "C") return reply[1] === "captured" ? "captured" : "capture";
-    if (op === "B") return "build";
-    return op === "L" || op === "U" ? "carry" : "";
-  }
-
   /** What is typed in the wagon's amount field, kept while the side panel is redrawn. */
   let carryAmount = "";
 
@@ -4108,11 +4122,15 @@
         this.update();
       }
     }
-    playOrder(line) {
-      return this.submit([line], false);
+    async playOrder(line) {
+      const replies = await this.submit([line], false);
+      const last = replies?.[0]?.reply.at(-1);
+      if (last && !this.closed && !this.over) BitbathSounds.play(this.soundOf(line, last.split(/\s+/)));
+      return replies;
     }
     endTurn() {
       if (!this.myTurn()) return;
+      BitbathSounds.prepare();
       this.plan = null;
       this.clearUndo();
       return this.submit([], true);
@@ -4284,6 +4302,7 @@
         const data = await this.request("/"+action,body);
         if (action === "turns") for (const r of data.replies || []) this.trackReply(r.reply);
         this.apply(data);
+        if (endTurn && !this.closed && !data.game.yourTurn) BitbathSounds.play("end");
         return data.replies;
       } catch(e) {
         if (!this.closed) { this.problem=e.message; this.recovering=true; this.update(); }
@@ -4745,9 +4764,9 @@
    * @param {boolean} [sound] whether to play the end's sound too
    */
   function endShow(human, winner, reason, game, sound) {
-    if (!winner) return;
     const kind = winner === human ? "win" : "lose";
-    if (sound) BitbathSounds.play(kind, 0.25);
+    if (sound) BitbathSounds.play(winner ? kind : "draw", 0.25);
+    if (!winner) return;
     setTimeout(() => {
       if (game && (game.closed || current !== game)) return;
       const st = v.engine.seek(v.steps);

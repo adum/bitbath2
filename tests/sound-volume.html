@@ -24,10 +24,11 @@ window.AudioContext = function () {
 <script src="../web/sounds.js"></script>
 <script>
 // One second per sound. Start with the slider preview, then each effect at
-// both levels, simultaneous orders, and a sound queued before muting.
+// both levels, a repeated move, simultaneous orders and a sound queued before muting.
 const names = BitbathSounds.names;
 const loudAt = 1 + names.length;
-const mixAt = loudAt + names.length;
+const repeatAt = loudAt + names.length;
+const mixAt = repeatAt + 1;
 const mutedAt = mixAt + 1;
 
 async function test() {
@@ -45,6 +46,7 @@ async function test() {
   }
   check(slider.value === "50" && label.textContent === "50%", "Expected a 50% default");
   setVolume(0);
+  BitbathSounds.prepare();
   slider.dispatchEvent(new Event("change"));
   check(!output, "Mute started audio");
   setVolume(50);
@@ -53,6 +55,7 @@ async function test() {
     BitbathSounds.play(name, 1 + i);
     BitbathSounds.play(name, loudAt + i);
   });
+  BitbathSounds.play("move", repeatAt);
   for (let i = 0; i < 6; i++) BitbathSounds.play("move", mixAt);
   BitbathSounds.play("capture", mutedAt);
   async function changeAt(second, n) {
@@ -87,13 +90,22 @@ async function test() {
     check(quiet.peak > 0 && quiet.peak < 0.1, name + " should be quiet at 50%");
     check(loud.peak > 0.35 && loud.peak < 1 && db > 21, name + " has the wrong range");
   }
+  // A second step should vary in timbre or pitch without jumping in volume.
+  const first = loudAt + names.indexOf("move");
+  const repeated = measure(repeatAt);
+  const ratio = repeated.energy / measure(first).energy;
+  let difference = 0;
+  for (let i = 0; i < buffer.sampleRate; i++) {
+    difference += (samples[first * buffer.sampleRate + i] - samples[repeatAt * buffer.sampleRate + i]) ** 2;
+  }
+  check(ratio > 0.8 && ratio < 1.25 && difference > repeated.energy * 0.05, "Repeated steps should vary at a consistent volume");
   check(mix.peak > 0.85 && mix.peak < 1, "Overlapping sounds exceeded the output range");
   check(measure(mutedAt).peak === 0, "Mute didn't silence queued audio");
 }
 
 const result = document.getElementById("result");
 test().then(() => {
-  result.textContent = "PASS — Sound levels, mute, and overlapping effects";
+  result.textContent = "PASS — Sound levels, mute, repeated steps and overlapping effects";
 }).catch(error => {
   result.textContent = "FAIL — " + error.message;
   throw error;
