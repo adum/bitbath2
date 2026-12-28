@@ -293,6 +293,8 @@
   /** The stats a replay's result keeps for each player. */
   const newStats = () => ({ turns: 0, orders: 0, invalid: 0, late: 0, timeouts: 0, missed_turns: 0, think_ms: 0, max_think_ms: 0, debug_dropped: 0 });
 
+  const OCCUPIED_CITY = { label: "Occupied", reason: "Clear the city of enemy units to build." };
+
   /** @type {Game | null} */
   let current = null;
 
@@ -318,6 +320,7 @@
       this.undoing = false;
       this.undoReason = "";
       /** The human's view of the state shown, and the helpers on it. @type {any} */ this.kit = null;
+      /** Our cities with an enemy on the city hex. @type {Set<number>} */ this.occupiedCities = new Set();
       /** The first unit anchors the selection when several are picked.
        * @type {{hex: number[], unit: number | null, group?: number[]} | null} */ this.sel = null;
       /** The selected transport, its passengers and their immediate landing orders.
@@ -972,11 +975,13 @@
     }
 
     /**
-     * The referee marks both captures and builds as used. Live matches
+     * A city-wide block applies to ships as well as land units. The
+     * referee marks both captures and builds as used. Live matches
      * supply the seat's starting ownership since they have no local replay.
      * @param {any} city
      */
     cityUse(city) {
+      if (this.occupiedCities.has(city.id)) return OCCUPIED_CITY;
       if (!city.built) return null;
       const start = v.base.state?.cities?.[city.id];
       const owned = start ? start[0] === this.human : v.state.ownedAtStart?.[city.id];
@@ -2429,6 +2434,12 @@
       this.loadTasks();
       if (!this.over) {
         const kit = (this.kit = new Kit.Kit(this.world, Kit.View.fromState(this.world, v.state, this.human)));
+        // Check once per position so map redraws can reuse the result.
+        // An adjacent enemy can stop bread production but still allows builds.
+        this.occupiedCities.clear();
+        for (const city of kit.view.myCities()) {
+          if (kit.view.enemyAt(city.hex)) this.occupiedCities.add(city.id);
+        }
         this.zoc = kit.zocHexes();
         this.paths = new BitbathRoutes.Planner(kit, this.zoc);
         const mine = this.myTurn() && v.state.player === this.human;
@@ -3553,24 +3564,28 @@
       const summary = mine ? ready.size + " ready" + (busy ? " · " + busy + (busy === 1 ? " on a task" : " on tasks") : "") : units.length + " total";
       const title = el("div", "", "sel-title");
       title.append(el("strong", "Units"), el("span", summary, "muted"));
+      const cities = /** @type {any[]} */ (view.myCities());
       const list = el("div", "", "sel-list");
       for (const u of units) list.append(this.unitRow(u));
-      if (!units.length) list.append(el("div", "Select a city to build a unit.", "sel-hint"));
+      if (!units.length && cities.some(city => !this.cityUse(city)))
+        list.append(el("div", "Select a city to build a unit.", "sel-hint"));
       box.append(title);
       if (units.length > 1 && !this.routes.size && mine)
         box.append(el("div", V.compact.matches ? "Hold a unit on the map to add it to a group." : "Drag to select a group. Alt-drag to pan.", "sel-hint"));
       this.fillRoutes(box, [...this.routes.keys()]);
       box.append(list);
       // City shortcuts also work for a garrison hidden under a stack.
-      const cities = view.myCities();
       if (!cities.length) return;
       const towns = el("div", "", "sel-sec sel-list");
       towns.append(el("b", "Cities"));
       for (const city of cities) {
         const row = el("button", "", "sel-unit");
         const label = "City " + city.id + (this.world.supply && this.world.isPort(city.hex) ? " · Port" : "");
+        const name = el("span", label, "unit-text");
+        const occupied = this.occupiedCities.has(city.id);
+        if (occupied && this.world.supply) name.append(el("small", OCCUPIED_CITY.label, "hungry"));
         const stock = this.world.supply ? city.bread.toLocaleString() + " bread" : this.cityUse(city)?.label || "Inspect";
-        row.append(this.cityIcon(this.human), el("span", label), el("span", stock, "muted"));
+        row.append(this.cityIcon(this.human), name, el("span", stock, occupied && !this.world.supply ? "hungry" : "muted"));
         row.onclick = () => this.inspect(city.hex, null);
         towns.append(row);
       }
@@ -3637,6 +3652,7 @@
       };
       const facts = [];
       const own = city?.owner === this.human;
+      const occupied = own && this.occupiedCities.has(city.id);
       if (unit) {
         const type = kit.unitType(unit);
         metric(unit.hp, "HP");
@@ -3660,7 +3676,8 @@
         if (supply && seen) metric(city.bread, "Bread");
         else if (!supply && own) metric(view.gold, "Gold");
         if (seen) metric(here.length, "Units");
-        if (own && mine) metric(city.built ? 0 : 1, "Build left");
+        if (occupied) metric(OCCUPIED_CITY.label, "Status", true);
+        else if (own && mine) metric(city.built ? 0 : 1, "Build left");
         if (seen && city.progress) facts.push("Capture " + city.progress + " / " + c.capture_points);
       } else if (site && seen) {
         metric(site.wheat, "Wheat");
@@ -3669,6 +3686,7 @@
       }
       if (metrics.childElementCount) box.append(metrics);
       if (facts.length) box.append(el("div", facts.join(" · "), "sel-hint"));
+      if (occupied) box.append(el("div", OCCUPIED_CITY.reason, "city-occupied"));
 
       // What the unit picked can do here besides moving and attacking, which are clicks on the map.
       if (unit && mine) {
@@ -3745,7 +3763,7 @@
           if (passenger !== unit) context.append(this.unitRow(passenger, true));
         }
       }
-      if (!unit && own && mine) this.fillBuild(part("sel-build"), city);
+      if (!unit && own && mine && !occupied) this.fillBuild(part("sel-build"), city);
     }
 
     /** Put affordable builds first and keep the rest available with their reasons.
@@ -3776,7 +3794,7 @@
         button.append(el("span", name), el("span", String(type.cost)), el("kbd", type.code));
         button.onclick = () => {
           const live = this.kit.view.cityAt(city.hex);
-          if (live?.owner === this.human) this.build(live, type.code);
+          if (live?.owner === this.human && !this.cityUse(live)) this.build(live, type.code);
         };
         available.append(button);
       }
@@ -4001,8 +4019,10 @@
         b.onclick = () => game.inspect(hex, id);
         quick.append(b);
       };
-      for (const city of view.myCities())
-        shortcut(game.cityIcon(game.human), "City " + city.id, city.hex, null, !city.built);
+      for (const city of view.myCities()) {
+        const label = "City " + city.id + (game.occupiedCities.has(city.id) ? " · " + OCCUPIED_CITY.label : "");
+        shortcut(game.cityIcon(game.human), label, city.hex, null, !game.cityUse(city));
+      }
       for (const u of view.myUnits())
         shortcut(game.token(u, 30), game.unitName(u.id), u.hex, u.id, game.ready.includes(u.id));
       return;
@@ -4014,9 +4034,10 @@
     if (unit) detail.append(game.token(unit, 34));
     else if (city) detail.append(game.cityIcon(city.owner));
     const text = el("span", "");
+    const cityStatus = city?.owner === game.human && (game.occupiedCities.has(city.id) ? OCCUPIED_CITY.label : "Your city");
     const facts = group ? group.filter(id => game.ready.includes(id)).length + " ready" :
       unit ? unit.hp + " HP · " + unit.mp + " MP" + (game.world.supply ? " · " + unit.rations + " rations" : "") :
-      "Hex " + hex.join(", ") + (city?.owner === game.human ? " · Your city" : "");
+      "Hex " + hex.join(", ") + (cityStatus ? " · " + cityStatus : "");
     text.append(el("strong", title), el("small", game.touchMove ? "Tap a destination or friendly ship" : facts));
     detail.append(text);
     detail.onclick = () => setTray("units");

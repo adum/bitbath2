@@ -596,6 +596,10 @@ body { margin: 0; }
   .sel-sec:not(:first-child) { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 8px; }
   .sel-hint { color: var(--muted); margin-top: 4px; font-size: 12.5px; overflow-wrap: anywhere; }
   .sel-hint.sel-warn { color: var(--p1); }
+  .city-occupied {
+    margin-top: 10px; padding: 8px 10px; border-left: 3px solid var(--warn-border); border-radius: 4px;
+    background: var(--warn-bg); color: light-dark(#754007, #ffda8f); font-weight: 500;
+  }
   .range-key { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; font-size: 12px; color: var(--muted); }
   .range-key span { display: inline-flex; align-items: center; gap: 5px; color: var(--text); }
   .range-key span::before { content: ""; width: 22px; border-top: 2px solid var(--selection); }
