@@ -17,13 +17,8 @@
   const { strategic } = BitbathRules;
 
   /**
-   * The maps a game can be played on, as config lines like those in configs/.
-   * Small is configs/small.toml. The ones with `rules: "strategic"` play the
-   * strategic ruleset, and need an opponent that knows it. Islets is
-   * configs/islets.toml, with its sites growing and holding half as much,
-   * its clock giving 1 second a turn, rations at 2 bread, captures at 250
-   * points, cavalry at 150, and transports moving 5. Islands is
-   * configs/islands.toml, and Strategic is configs/strategic.toml.
+   * Maps offered in New game, as config lines like those in configs/.
+   * Islets and Strategic need an opponent that knows the strategic rules.
    */
   const MAPS = [
     {
@@ -32,19 +27,7 @@
       config: BitbathRules.islets,
     },
     { id: "micro", name: "Micro", about: "12 × 8 hexes, 2 neutral cities, 80 rounds: a quick skirmish.", config: "map_width = 12\nmap_height = 8\nneutral_cities = 2\nround_limit = 80" },
-    { id: "small", name: "Small", about: "20 × 14 hexes, 4 neutral cities, 80 rounds.", config: "map_width = 20\nmap_height = 14\nneutral_cities = 4\nround_limit = 80" },
-    { id: "medium", name: "Medium", about: "28 × 20 hexes, 6 neutral cities, 120 rounds.", config: "map_width = 28\nmap_height = 20\nneutral_cities = 6\nround_limit = 120" },
     { id: "standard", name: "Standard", about: "40 × 30 hexes, 10 neutral cities, 200 rounds: what bots play, and a lot to run by hand.", config: "" },
-    {
-      id: "islands", name: "Islands", label: "Islands · ships and food", rules: "strategic",
-      about: "The same islands at 40 × 30 hexes, with longer coasts and more sea to cross. 500 rounds.",
-      config: strategic('map_layout = "islands"\nmap_width = 40\nmap_height = 30\nneutral_cities = 2\nsites = 4\nround_limit = 500'),
-    },
-    {
-      id: "seas", name: "Seas", label: "Seas · ships and food", rules: "strategic",
-      about: "The strategic rules on 30 × 22 hexes of land and sea: 8 neutral cities and 8 sites, some of them across the water. 400 rounds.",
-      config: strategic("map_width = 30\nmap_height = 22\nneutral_cities = 8\nsites = 8\nwater_pct = 45\nround_limit = 400"),
-    },
     {
       id: "strategic", name: "Strategic", label: "Strategic · ships and food", rules: "strategic",
       about: "The strategic ruleset in full: 80 × 60 hexes, 46 neutral cities, 32 sites, and up to 5,000 rounds. A very long game by hand.",
@@ -4453,6 +4436,8 @@
     const seed = opponent?.id === "random" ? lastBot?.botMemory ?? header.seed : header.seed;
     const bot = server ? {} : await opponent.create(seed);
     const game = server ? new ServerGame(seat, bot, saved.opponent) : new Game(seat, bot, saved.opponent);
+    // A saved game can use a map no longer offered in New game.
+    game.mapName = saved.map;
     try {
       if (PlayerAccount.session?.token !== session.token) throw new Error("Your account has changed.");
       game.world = new Kit.World(header.setup);

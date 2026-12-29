@@ -177,11 +177,9 @@ body { margin: 0; }
   .new-game-head h1 { font-size: 20px; margin: 0; }
   .new-game-head h1:focus { outline: none; }
   #new-game-close { margin-left: auto; }
-  /* The maps across the top; under them, the opponents, and beside those the
-     rest of the game's settings with the Start button, which stay in view as
-     the page scrolls. Narrow, the settings go under the opponents. */
+  /* Keep settings and Start beside the maps and opponents on wide screens. */
   #new-game-body {
-    display: grid; grid-template-columns: minmax(0, 1fr) 320px; grid-template-areas: "maps maps" "opponents game";
+    display: grid; grid-template: "maps game" auto "opponents game" 1fr / minmax(0, 1fr) 320px;
     gap: 20px 28px; align-items: start;
   }
   #new-game-body h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 8px; }
@@ -192,7 +190,7 @@ body { margin: 0; }
     background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
   }
   /* The maps, as cards with a picture of each (play.js). */
-  #map-size { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
+  #map-size { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 8px; }
   .map-card {
     position: relative; display: grid; align-content: start; gap: 2px; padding: 5px 5px 6px; background: var(--panel);
     border: 1px solid var(--border); border-radius: 8px; cursor: pointer; font-size: 13px; line-height: 1.25;
@@ -265,9 +263,8 @@ body { margin: 0; }
   #start { width: 100%; padding: 8px 12px; font-size: 15px; font-weight: 600; }
   @media (max-width: 860px) {
     .new-game-page { padding: 12px 12px 24px; }
-    #new-game-body { grid-template-columns: minmax(0, 1fr); grid-template-areas: "maps" "opponents" "game"; gap: 16px; }
+    #new-game-body { grid-template: "maps" "opponents" "game" / minmax(0, 1fr); gap: 16px; }
     #new-game-main { position: static; }
-    #map-size { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); }
     /* The list scrolls by itself, so that the settings and Start under it are near. */
     #opponent { max-height: 60vh; overflow-y: auto; }
     .opp-head { position: sticky; top: 0; z-index: 1; border-bottom: 1px solid var(--border); }

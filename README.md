@@ -125,7 +125,7 @@ The tasks and markers the autopilot offers come from its `MANIFEST`, and the pag
 
 A unit that is dug in carries a white block on its top edge for each fortification level, yours and the opponent's alike, in games and in replays.
 
-The maps marked **ships and food** play the strategic ruleset ([STRATEGIC.md](STRATEGIC.md)): bread in place of gold, sites, wagons, rations, and ships. Islets is the small one to learn on, the islands map at 24 × 18 ([configs/islets.toml](configs/islets.toml)), Islands is [configs/islands.toml](configs/islands.toml), Seas is a mid-sized map of land and sea, and Strategic is [configs/strategic.toml](configs/strategic.toml) in full. The built-in opponent for them is Naval, which is [bots/naval_bot.py](bots/naval_bot.py) in a browser worker; the bots on disk are offered too. What these rules add to the controls:
+**New game** offers Micro and Standard with the classic rules, and [Islets](configs/islets.toml) and [Strategic](configs/strategic.toml) with the [strategic rules](STRATEGIC.md). The two maps marked **ships and food** use bread in place of gold and add sites, wagons, rations, and ships. Islets is the smaller one to learn on at 24 × 18 hexes. Strategic spans 80 × 60 hexes. Both support [Naval](bots/naval_bot.py) in a browser worker and bots on disk.
 
 - **Bread** is kept by each city. The number at the foot of a city's hex is its bread, and a site's is its wheat, for every city and site you can see. Selecting a city shows what it can build with its own bread; only a port, a city next to water, builds ships.
 - **Sites** have no owners, so nothing captures them. Any wagon on a site can load its wheat, and a unit standing on one keeps the enemy's wagons off it.
