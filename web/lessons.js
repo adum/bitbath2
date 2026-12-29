@@ -109,7 +109,7 @@ const BitbathLessons = (() => {
         const [city] = kit.view.myCities();
         const cost = kit.world.unitTypes.I.cost;
         return {
-          goal: "Your city has " + city.bread + " bread. Spend " + cost + " to build an infantry unit.",
+          goal: "A yellow plus sign means a city can build a unit this turn. Spend " + cost + " of your city’s " + city.bread + " bread on infantry.",
           button: "Infantry", key: "I", order: "B " + city.id + " I",
           result() {
             return { label: "Infantry built", title: "Your army grew!",
