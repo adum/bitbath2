@@ -110,6 +110,12 @@ window.openTutorial = async function ({ Game, quickOrders, setTray, activate }) 
       return super.order(line);
     }
 
+    // Other tiles still describe the terrain, but suggesting a route to
+    // them would advertise an order the lesson won't accept.
+    hoverLines(q, r) {
+      return same([q, r], this.task?.target) ? super.hoverLines(q, r) : [];
+    }
+
     key(event) {
       if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.repeat || !this.myTurn()) return;
       if (event.key === "Escape" || event.key.toUpperCase() === this.task.key) return super.key(event);

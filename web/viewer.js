@@ -2217,36 +2217,68 @@
 
   /**
    * Puts the hover card beside the pointer: on the side away from the unit
-   * picked in a game, so it doesn't lie over the way there. While a fight is
-   * forecast, it sits under that card instead, so the two read as one.
+   * picked in a game, so it doesn't lie over the way there. During combat
+   * the forecast stays put when the delayed terrain card appears.
    */
   function placeHover() {
-    if (hoverCard.hidden) return;
+    if (hoverCard.hidden || !v.hover) return;
     const menu = document.getElementById("menu");
     if (menu && !menu.hidden) return hideHover();
     const board = $("board");
     const [bw, bh] = [board.clientWidth, board.clientHeight];
     const [w, h] = [hoverCard.offsetWidth, hoverCard.offsetHeight];
     const fc = document.getElementById("forecast");
-    let [x, y] = [0, 0];
+    const [cx, cy] = center(v.hover[0], v.hover[1]);
+    const unit = v.play?.unit();
+    const picked = unit && center(unit.hex[0], unit.hex[1]);
+    const hexes = [[cx, cy]];
+    if (picked) hexes.push(picked);
+    const gap = v.geo.size + 6;
+    const cue = document.getElementById("cue");
+    const prompt = cue && !cue.hidden ? cue.getBoundingClientRect() : null;
+    const bounds = prompt && board.getBoundingClientRect();
+    /** @param {number[]} point */
+    const fits = ([x, y]) => {
+      if (x < 4 || x + w > bw - 4 || y < 4 || y + h > bh - 4) return false;
+      if (prompt && bounds && x + bounds.left < prompt.right && x + bounds.left + w > prompt.left &&
+          y + bounds.top < prompt.bottom + 6 && y + bounds.top + h > prompt.top) return false;
+      return hexes.every(([qx, qy]) => x >= qx + gap || x + w <= qx - gap || y >= qy + gap || y + h <= qy - gap);
+    };
+    let place;
     if (fc && !fc.hidden) {
-      x = fc.offsetLeft;
-      y = fc.offsetTop + fc.offsetHeight + 6;
-      if (y + h > bh - 4) y = fc.offsetTop - h - 6;
+      const left = fc.offsetLeft, top = fc.offsetTop;
+      const right = left + fc.offsetWidth, bottom = top + fc.offsetHeight;
+      // Try both ends of each edge. Clamping a card that doesn't fit
+      // would push it back over the forecast or one of the combatants.
+      place = [
+        [left, bottom + 6], [left, top - h - 6],
+        [left - w - 6, top], [right + 6, top],
+        [right - w, bottom + 6], [right - w, top - h - 6],
+        [left - w - 6, bottom - h], [right + 6, bottom - h],
+      ].find(fits);
     } else {
-      const unit = v.play?.unit();
-      const picked = unit && v.unitPos.get(unit.carrier || unit.id);
+      // Keep the attack markers in view while moving the pointer to a foe.
+      if (picked) for (const t of v.play.targets) hexes.push(center(t.q, t.r));
       const right = !picked || pointer[0] >= picked[0];
       const below = !picked || pointer[1] >= picked[1];
-      x = right ? pointer[0] + 18 : pointer[0] - 18 - w;
-      y = below ? pointer[1] + 20 : pointer[1] - 20 - h;
+      let x = right ? pointer[0] + 18 : pointer[0] - 18 - w;
+      let y = below ? pointer[1] + 20 : pointer[1] - 20 - h;
       if (x + w > bw - 4) x = pointer[0] - 18 - w;
       if (x < 4) x = pointer[0] + 18;
       if (y + h > bh - 4) y = pointer[1] - 20 - h;
       if (y < 4) y = pointer[1] + 20;
+      x = Math.max(4, Math.min(bw - w - 4, x));
+      y = Math.max(4, Math.min(bh - h - 4, y));
+      place = [[x, y], [x, cy + gap], [x, cy - gap - h], [cx + gap, y], [cx - gap - w, y],
+        [x, bh - h - 4], [x, 4], [bw - w - 4, y], [4, y]].find(fits);
+      // An ordinary hover is the only source of details in a crowded game.
+      if (!place && !prompt) place = [x, y];
     }
-    hoverCard.style.left = Math.max(4, Math.min(bw - w - 4, x)) + "px";
-    hoverCard.style.top = Math.max(4, Math.min(bh - h - 4, y)) + "px";
+    // The attack forecast and lesson prompt take priority on small boards.
+    hoverCard.style.visibility = place ? "" : "hidden";
+    if (!place) return;
+    hoverCard.style.left = place[0] + "px";
+    hoverCard.style.top = place[1] + "px";
   }
 
   // The army chart over the slider: each player's army value at the start
