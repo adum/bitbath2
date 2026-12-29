@@ -2840,8 +2840,12 @@
       ctx.restore();
     }
 
-    /** Under the units: where the picked unit can go, and the way to the hex under the pointer. @param {CanvasRenderingContext2D} ctx */
-    drawUnder(ctx) {
+    /** Where the picked unit can go and the route to the previewed hex.
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number[] | null} [destination] Defaults to the hex under the pointer.
+     * @param {number} [inset] Fraction of the final step reserved for a destination marker.
+     */
+    drawUnder(ctx, destination = v.hover, inset = 0) {
       this.ringIds.clear();
       if (!this.over) for (const id of this.selectedIds()) {
         const u = this.kit.view.units.get(id);
@@ -2866,7 +2870,7 @@
         }
         ctx.restore();
       }
-      const hover = unit && !this.marking && v.hover && !this.blockedLanding(v.hover) ? v.hover : null;
+      const hover = unit && !this.marking && destination && !this.blockedLanding(destination) ? destination : null;
       const direct = hover && !this.sel?.group && this.reach.has(this.world.index(hover));
       const preview = hover && !direct && !this.kit.view.enemyAt(hover) ?
         this.manifest?.sites.get(this.world.index(hover)) || this.moveOptions(hover).moves : [];
@@ -2885,7 +2889,13 @@
         ctx.lineWidth = Math.max(2, s * 0.11);
         ctx.lineCap = ctx.lineJoin = "round";
         ctx.setLineDash([s * 0.22, s * 0.24]);
-        V.arrow(ctx, V.centers(Kit.walk(unit.hex, dirs)));
+        const path = V.centers(Kit.walk(unit.hex, dirs));
+        if (inset && path.length > 1) {
+          const [from, to] = path.slice(-2);
+          to[0] += (from[0] - to[0]) * inset;
+          to[1] += (from[1] - to[1]) * inset;
+        }
+        V.arrow(ctx, path);
         ctx.setLineDash([]);
       }
       ctx.restore();

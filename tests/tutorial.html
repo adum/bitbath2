@@ -54,6 +54,17 @@ async function run() {
     check(!$("unit-ring").hidden && style.maskImage.includes("conic-gradient"), "Missing game selection ring");
     if (!page.matchMedia("(prefers-reduced-motion: reduce)").matches)
       check(style.animationName.includes("unit-spin"), "Ring is not spinning");
+    if (game().manifest?.sailing) {
+      // The selected ship previews one crossing without needing a mouse.
+      // The next lesson starts with the ship stationary, awaiting a passenger.
+      const ctx = page.document.createElement("canvas").getContext("2d");
+      let routes = 0;
+      ctx.stroke = () => { if (ctx.getLineDash().length) routes++; };
+      game().drawUnder(ctx);
+      check(game().reach.size && !game().reachPaths, "Ship range outlined the practice islands");
+      check(routes === (game().lesson.id === "sail" ? 1 : 0), "Wrong transport route preview");
+      check(!game().turn.orders.length, "Preview moved the ship");
+    }
   }
   async function complete() {
     await waitFor(() => !!game().result, "Did not complete " + game().lesson.id);
@@ -104,7 +115,7 @@ async function run() {
   target("order");
   check(!game().turn.orders.length, "Order before selection");
   select();
-  check(game().inRange.size && $("selection").textContent.includes("Infantry"), "Movement range or inspector missing");
+  check(game().reachPaths && game().inRange.size && $("selection").textContent.includes("Infantry"), "Movement range or inspector missing");
   frame.width = 390;
   frame.height = 844;
   await waitFor(() => $("instruction").textContent.includes("Tap"), "Phone guidance after resizing");

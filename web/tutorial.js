@@ -64,6 +64,7 @@ window.openTutorial = async function ({ Game, quickOrders, setTray, activate }) 
     }
 
     myTurn() { return !this.result && super.myTurn(); }
+    get hasFlag() { return this.lesson.id === "move" || this.lesson.id === "sail"; }
 
     // Give the normal selection logic only the subject of this lesson.
     // Passenger selection still goes through the ship's manifest.
@@ -189,7 +190,7 @@ window.openTutorial = async function ({ Game, quickOrders, setTray, activate }) 
       }
       $("cue").hidden = !done && !!this.sel && (needsButton || picked);
       $("cue").textContent = this.result?.label || (this.sel ? verb : "Select");
-      $("destination").toggleAttribute("hidden", done || !["move", "sail"].includes(this.lesson.id));
+      $("destination").toggleAttribute("hidden", done || !this.hasFlag);
       next.hidden = last;
       next.classList.toggle("primary", done);
       next.textContent = done ? "Next lesson →" : "Skip →";
@@ -202,6 +203,21 @@ window.openTutorial = async function ({ Game, quickOrders, setTray, activate }) 
         button.firstElementChild.textContent = complete ? "✓" : i + 1;
       });
       if (done && document.activeElement === $("canvas")) (last ? $("lesson-play") : next).focus({ preventScroll: true });
+    }
+
+    // The ship can reach nearly the whole practice sea, so the perimeter
+    // would outline the islands. Keep the ship's normal selection ring.
+    drawReach(ctx, t) {
+      if (!this.manifest?.sailing) super.drawReach(ctx, t);
+    }
+
+    drawUnder(ctx) {
+      // Preview the one crossing even on touch screens. When landing,
+      // the passenger picker supplies the shore marker instead.
+      const target = this.task?.target;
+      let destination = same(v.hover, target) ? target : null;
+      if (this.manifest?.sailing) destination = this.task.landing ? null : target;
+      super.drawUnder(ctx, destination, this.hasFlag ? .3 : 0);
     }
 
     drawOver(ctx) {
