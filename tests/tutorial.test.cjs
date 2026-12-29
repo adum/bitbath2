@@ -68,3 +68,44 @@ test("the wagon carries the field's wheat to the city, and building spends bread
   assert.equal(build.view.myUnits()[0].type, "I");
   assert.equal(build.view.myCities()[0].bread, stock - build.world.unitTypes.I.cost);
 });
+
+test("board, sail and land are independent orders on the same crossing", async () => {
+  const start = await tutorial();
+  const ship = game => game.view.myUnits().find(u => u.type === "T");
+  const infantry = game => game.view.myUnits().find(u => u.type === "I");
+  const aboard = game => {
+    assert.equal(infantry(game).carrier, ship(game).id);
+    assert.deepEqual(infantry(game).hex, ship(game).hex);
+    assert.equal(game.view.passengers(ship(game)).length, 1);
+  };
+
+  const board = start("board");
+  assert.equal(board.unitId, infantry(board).id);
+  assert.equal(infantry(board).carrier, 0);
+  assert.deepEqual(board.target, ship(board).hex);
+  board.act();
+  aboard(board);
+  assert.equal(infantry(board).mp, 0);
+
+  const sail = start("sail");
+  aboard(sail);
+  assert.equal(sail.unitId, ship(sail).id);
+  assert.deepEqual(sail.origin, board.target);
+  assert.ok(sail.world.navigable(sail.target));
+  assert.notDeepEqual(sail.origin, sail.target);
+  sail.act();
+  assert.deepEqual(ship(sail).hex, sail.target);
+  aboard(sail);
+
+  const land = start("land");
+  aboard(land);
+  assert.equal(land.unitId, ship(land).id);
+  assert.deepEqual(land.origin, sail.target);
+  assert.ok(infantry(land).mp > 0 && land.world.passable(land.target));
+  assert.notDeepEqual(land.target, board.origin);
+  land.act();
+  assert.deepEqual(ship(land).hex, land.origin);
+  assert.equal(infantry(land).carrier, 0);
+  assert.deepEqual(infantry(land).hex, land.target);
+  aboard(start("land"));
+});

@@ -16,7 +16,7 @@ main { padding-block: clamp(20px, 5vh, 64px); }
 #lessons { display: flex; align-items: center; margin: 0 6px clamp(18px, 3vh, 34px); }
 #lessons button { display: flex; align-items: center; gap: 9px; min-height: 44px; font-size: .94rem;
   font-weight: 560; color: var(--muted); }
-#lessons button:not(:last-child) { flex: 1; }
+#lessons button:not(:last-child) { flex-grow: 1; }
 #lessons button:not(:last-child)::after { content: ""; height: 2px; flex: 1; background: #dbded9; margin: 0 16px 0 7px; }
 #lessons b { display: grid; place-items: center; width: 31px; aspect-ratio: 1; border-radius: 50%; background: white;
   box-shadow: inset 0 0 0 1px #cdd1cd; font-size: .87rem; font-weight: 650; }
@@ -40,8 +40,14 @@ main { padding-block: clamp(20px, 5vh, 64px); }
 .tile:disabled { cursor: default; }
 .tile:focus-visible { outline: 3px solid #1c405b; outline-offset: -2px; }
 .tile > * { grid-area: 1/1; pointer-events: none; }
-.tile canvas { width: 62% !important; height: auto !important; border-radius: 50%; background: white;
+.tile > canvas { width: 62% !important; height: auto !important; border-radius: 50%; background: white;
   box-shadow: 0 2px 4px #342f2640, 0 0 0 1.5px white; }
+.tile.ship, .tile.ship > canvas, .tile.ship::before { border-radius: 23%; }
+.tile.aboard { opacity: 0; }
+.landing-marker { display: flex; align-items: center; justify-content: center; gap: 3px; flex-direction: column;
+  color: white; background: #1958bc; border-radius: 50%; width: 70%; height: 70%; font-size: clamp(.63rem, 2.3cqw, .94rem);
+  font-weight: 650; line-height: 1; }
+.landing-marker .glyph { width: 1.35em; height: 1.35em; stroke-width: 2.5; }
 .tile > svg { width: 56%; filter: drop-shadow(0 2px 1px #55492735); }
 .tile::before { grid-area: 1/1; width: 71%; height: 71%; border-radius: 50%; }
 #lesson:not(.selected,.done) #origin::before, .selected #target::before {
@@ -72,26 +78,32 @@ h1 { font: 690 clamp(1.65rem, 2.8vw, 2rem)/1.15 var(--display); letter-spacing: 
 #steps li::before { display: grid; place-items: center; flex: 0 0 25px; height: 25px; border-radius: 50%;
   background: var(--selected); color: var(--action); font-size: .8rem; font-weight: 700; }
 #select::before { content: "1"; }
-#order { margin-top: 14px; }
+#order, #landing { margin-top: 14px; }
 #order::before { content: "2"; }
-#lesson:not(.selected) #order, .selected #select { color: var(--muted); font-weight: 400; }
+#landing::before { content: "3"; }
+#lesson:not(.selected) #order, .selected #select, .landing #order { color: var(--muted); font-weight: 400; }
 #lesson:not(.selected) #order::before { color: var(--muted); background: var(--bg); }
-.selected #select::before { content: "✓"; background: #def1e6; color: var(--green); }
+.selected #select::before, .landing #order::before { content: "✓"; background: #def1e6; color: var(--green); }
 #lesson .primary { padding: 10px 18px; color: white; background: var(--action); border-radius: 8px; font-weight: 600; }
 #lesson .primary:hover { background: #194996; }
 #action { flex: 1; font-size: 1rem; }
 kbd { font: 600 .78rem/1 var(--mono); border: 1px solid #ffffff80; border-radius: 4px; padding: 4px 6px; margin-left: 4px; }
 .controls { display: flex; justify-content: space-between; align-items: center; margin-top: auto; padding-top: 24px; }
 
-@media (max-width: 900px) {
+@media (max-width: 1080px) {
   #lessons button:not(:last-child)::after { margin: 0 8px 0 0; }
   #lessons button { font-size: .82rem; }
 }
-@media (max-width: 740px) {
+@media (max-width: 915px) {
   #lessons { margin: 0 0 10px; }
   #lessons button { position: relative; flex: 1; flex-direction: column; gap: 3px; font-size: .7rem; }
   #lessons button:not(:last-child)::after { position: absolute; top: 14px; left: calc(50% + 18px); width: calc(100% - 36px); }
   #lessons b { width: 29px; }
+}
+@media (max-width: 440px) {
+  #lessons button { min-width: 0; font-size: clamp(.6rem, 2.9vw, .7rem); letter-spacing: -.015em; }
+  #lessons b { width: 25px; font-size: .78rem; }
+  #lessons button:not(:last-child)::after { top: 12px; left: calc(50% + 15px); width: calc(100% - 30px); }
 }
 @media (max-width: 740px) and (min-height: 501px), (max-width: 610px) {
   main.site-width { max-width: 510px; padding-block: 9px; }
@@ -101,7 +113,7 @@ kbd { font: 600 .78rem/1 var(--mono); border: 1px solid #ffffff80; border-radius
   h1 { margin: 5px 0; font-size: 1.55rem; }
   #goal { font-size: .94rem; }
   #steps { margin-top: 15px; padding-top: 14px; }
-  #order { margin-top: 9px; }
+  #order, #landing { margin-top: 9px; }
   .controls { padding-top: 12px; }
   #exit { margin-left: 3px; font-size: .82rem; }
   .section-name { padding-left: 10px; margin-left: 10px; font-size: .81rem; }
@@ -111,7 +123,7 @@ kbd { font: 600 .78rem/1 var(--mono); border: 1px solid #ffffff80; border-radius
   main.site-width { padding-block: 6px; }
   #lessons { margin-bottom: 6px; }
   #steps { padding-top: 8px; margin-top: 8px; }
-  #order { margin-top: 6px; }
+  #order, #landing { margin-top: 6px; }
   .controls { padding-top: 6px; }
 }
 @media (max-height: 500px) and (min-width: 611px) {
@@ -128,7 +140,9 @@ kbd { font: 600 .78rem/1 var(--mono); border: 1px solid #ffffff80; border-radius
 }
 @media (pointer: coarse) { kbd { display: none; } }
 @media (prefers-reduced-motion: no-preference) {
-  .done #origin { transition: left .35s ease-out; }
+  .done #origin { transition: left .35s ease-out, opacity .18s .16s; }
+  .done.landing #target { animation: ashore .35s ease-out; }
+  @keyframes ashore { from { translate: -105% 0; opacity: 0; } }
   .done #cue { animation: appear .25s .25s both; }
   @keyframes appear { from { opacity: 0; translate: 0 5px; } }
 }

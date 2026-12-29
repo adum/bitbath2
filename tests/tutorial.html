@@ -2,7 +2,7 @@
 <meta charset="utf-8">
 <title>Bitbath tutorial controls</title>
 <p id="result">Testing tutorial…</p>
-<iframe title="Practice" width="1024" height="720" src="../web/tutorial.html?league=fast"></iframe>
+<iframe title="Practice" width="1024" height="720" src="../web/tutorial.html?league=fast&amp;lesson=board"></iframe>
 <script>
 "use strict";
 
@@ -20,7 +20,9 @@ async function run() {
   for (let i = 0; i < 120 && $("lesson").hidden; i++) await paint();
   check(!$("lesson").hidden, $("status").textContent);
   if (!$("sound").hidden) $("sound").click();
-  check($("lessons").children.length === 6, "Missing lessons");
+  check($("lessons").children.length === 9, "Missing lessons");
+  check($("title").textContent === "Board a transport", "Direct link to boarding");
+  $("lessons").children[0].click();
   click("target", "contextmenu");
   check(!done(), "Order before selection");
   click("origin");
@@ -39,16 +41,45 @@ async function run() {
   click("target", "contextmenu");
   check(done() && $("target").textContent.includes("HP"), "Attack feedback");
 
+  $("lessons").children[5].click();
+  click("origin");
+  key("i");
+  check(done() && $("play").hidden && !$("next").hidden, "Build should lead to boarding");
+  $("next").click();
+  check($("target").classList.contains("ship"), "Missing transport");
+  click("origin");
+  click("target", "contextmenu");
+  check(done() && $("target").textContent.includes("1 aboard"), "Boarding feedback");
+  $("next").click();
+  check($("origin").textContent.includes("1 aboard"), "Sailing without passenger");
+  click("origin");
+  click("target", "contextmenu");
+  check(done() && $("origin").textContent.includes("1 aboard"), "Passenger left behind");
+  $("next").click();
+  click("origin");
+  check($("target").hidden && $("action").textContent === "Land passengers (1)", "Passenger selection");
+  $("action").click();
+  check(!done() && !$("target").hidden && $("target").textContent.includes("Land"), "Missing landing arrow");
+  click("target");
+  check(done() && !$("target").hidden && !$("origin").textContent.includes("aboard"), "Landing feedback");
+  $("retry").click();
+  check(!done() && $("target").hidden && $("origin").textContent.includes("1 aboard"), "Landing retry");
+
   frame.width = 320;
   frame.height = 568;
   await paint();
-  for (const [i, button] of ["", "", "C", "L", "U", "I"].entries()) {
+  for (const [i, button] of ["", "", "C", "L", "U", "I", "", "", "land"].entries()) {
     $("lessons").children[i].click();
     check(!done() && $("action").hidden, "Unselected lesson " + i);
     click("origin");
     await paint();
     check(page.document.documentElement.scrollWidth <= 320, "Horizontal overflow in lesson " + i);
-    if (button) {
+    if (button === "land") {
+      check(!$("action").hidden && $("action").getBoundingClientRect().bottom <= 568, "Land passengers offscreen");
+      click("action");
+      check($("landing").textContent.includes("Tap") && !done(), "Landing guidance");
+      click("target");
+    } else if (button) {
       check(!$("action").hidden && $("action").getAttribute("aria-keyshortcuts") === button, "Missing action " + button);
       check($("action").getBoundingClientRect().bottom <= 568, "Action offscreen " + button);
       if (i % 2) $("action").click();
@@ -59,7 +90,7 @@ async function run() {
     }
     check(done(), "Phone lesson " + i);
   }
-  check($("lessons").querySelectorAll(".complete").length === 6, "Missing progress");
+  check($("lessons").querySelectorAll(".complete").length === 9, "Missing progress");
   check(!$("play").hidden && $("play").href.endsWith("play.html?map=islets&league=fast"), "League lost");
 }
 
@@ -68,7 +99,7 @@ window.addEventListener("load", async () => {
   const previous = localStorage.getItem("bitbath.tutorial");
   try {
     await run();
-    result.textContent = "PASS — Six lessons, mouse, touch layout, shortcuts, retry, skip and league";
+    result.textContent = "PASS — Nine lessons, transports, mouse, touch layout, shortcuts, retry, skip and league";
   } catch (error) {
     result.textContent = "FAIL — " + error.message;
     throw error;

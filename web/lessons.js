@@ -7,16 +7,27 @@ const BitbathLessons = (() => {
   // exactly one action away from the goal, using ordinary Islets turns.
   const farm = ["~~f..~~", "~~H.R~~", "~h..~~~"];
   const toField = ["T 1", "O M 1 00", "T 2"];
+  const crossing = ["~f~~.~~", "~H~~~.~", "~.~~h~~"];
+  // The two starting infantry have IDs 1 and 2. Launching the first ship
+  // gives it ID 3. Give the passenger a fresh turn after boarding.
+  const docked = ["T 1", "O B 0 T", "T 2"];
+  const boarded = [...docked, "T 1", "O M 1 0", "T 2"];
+  const across = [...boarded, "T 1", "O M 3 00", "T 2"];
+
+  function move(kit, unit, target, aim) {
+    const route = kit.reachable(unit).get(kit.world.index(target));
+    if (!route) throw new Error("Unreachable tutorial destination for " + unit.type);
+    return { target, aim, order: "M " + unit.id + " " + route };
+  }
+
   const lessons = [
     {
       id: "move", name: "Move", title: "Move a unit", sound: "move",
       rows: ["~~.f~~~", "~~H..~~", "~~h.~~~"], start: "I",
       task(kit, unit) {
-        const target = [3, 2];
-        const route = kit.reachable(unit, kit.zocHexes()).get(kit.world.index(target));
         return {
           goal: "Get your infantry to the flag in one move.",
-          target, aim: "the flag", order: "M " + unit.id + " " + route,
+          ...move(kit, unit, [3, 2], "the flag"),
           result(view) {
             const moved = view.units.get(unit.id);
             return { label: "Flag reached", title: "You made it!",
@@ -107,6 +118,51 @@ const BitbathLessons = (() => {
         };
       },
     },
+    {
+      id: "board", name: "Board", title: "Board a transport", sound: "move",
+      rows: crossing, start: "I", opening: docked,
+      task(kit, unit) {
+        const ship = kit.view.myUnits().find(u => kit.unitType(u).transport);
+        return {
+          goal: "Move your infantry onto the ship beside your city.",
+          ...move(kit, unit, ship.hex, "the transport"),
+          result() {
+            return { label: "Aboard", title: "All aboard!",
+              tip: "A transport carries up to " + kit.world.c.passengers_max + " units, including wagons. A unit that boards must wait until next turn to land." };
+          },
+        };
+      },
+    },
+    {
+      id: "sail", name: "Sail", title: "Sail to the island", sound: "sail",
+      rows: crossing, start: "I", select: "T", opening: boarded,
+      task(kit, ship) {
+        return {
+          goal: "Sail to the flag beside the other island with your infantry aboard.",
+          ...move(kit, ship, [3, 2], "the flag"),
+          result() {
+            return { label: "Arrived", title: "Across the water!",
+              tip: "Your ship is next to land. Passengers who boarded on a previous turn can go ashore immediately." };
+          },
+        };
+      },
+    },
+    {
+      id: "land", name: "Land", title: "Land your infantry", sound: "move",
+      rows: crossing, start: "I", select: "T", opening: across,
+      task(kit, ship) {
+        const passengers = kit.view.passengers(ship);
+        return {
+          goal: "Send the infantry ashore on the new island.",
+          landing: true, button: "Land passengers (" + passengers.length + ")",
+          ...move(kit, passengers[0], [4, 2], "the blue landing arrow"),
+          result() {
+            return { label: "Ashore", title: "On dry land!",
+              tip: "Your infantry is on the new island. Landing uses its remaining movement, but it can still attack or capture a city." };
+          },
+        };
+      },
+    },
   ];
 
   function setup(lesson, rules) {
@@ -139,10 +195,10 @@ const BitbathLessons = (() => {
       const world = new BitbathKit.World(engine.initMessage(1));
       const read = step => BitbathKit.View.fromState(world, engine.seek(step), 1);
       const view = read(steps);
-      const [unit] = view.myUnits();
+      const unit = view.myUnits().find(u => u.type === (lesson.select || lesson.start));
       const task = lesson.task(new BitbathKit.Kit(world, view), unit);
       return {
-        ...task, world, view, origin: (unit || view.myCities()[0]).hex,
+        ...task, world, view, unitId: unit?.id, origin: (unit || view.myCities()[0]).hex,
         piece: unit ? world.unitTypes[unit.type].name : "city",
         act() {
           const reply = engine.push("O " + task.order);

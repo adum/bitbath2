@@ -64,6 +64,12 @@
         </svg>
         <button id="origin" class="tile"></button>
         <button id="target" class="tile" hidden></button>
+        <template id="landing-marker">
+          <span class="landing-marker">
+            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v13m-5-5 5 5 5-5M4 17v4h16v-4"/></svg>
+            Land
+          </span>
+        </template>
         <span id="cue" aria-hidden="true"></span>
       </div>
     </div>
@@ -75,6 +81,7 @@
         <ol id="steps">
           <li id="select"></li>
           <li id="order"><span></span><button id="action" class="primary" hidden></button></li>
+          <li id="landing" hidden></li>
         </ol>
       </div>
       <div class="controls">

@@ -4,7 +4,8 @@
 (() => {
   const $ = id => document.getElementById(id);
   const { lessons } = BitbathLessons;
-  const league = new URLSearchParams(location.search).get("league") === "fast" ? "fast" : "minute";
+  const params = new URLSearchParams(location.search);
+  const league = params.get("league") === "fast" ? "fast" : "minute";
   $("exit").href = document.querySelector(".brand").href = "index.html?league=" + league;
   $("play").href = "play.html?map=islets&league=" + league;
 
@@ -18,7 +19,7 @@
   const terrain = { ".": "#eee6bd", f: "#aacd8e", h: "#debc84", C: "#fff2d7", R: "#f4d170" };
   const compact = matchMedia("(max-width: 800px), (max-width: 960px) and (max-height: 540px)");
   const origin = $("origin"), target = $("target"), action = $("action"), next = $("next");
-  let begin, index, game, selected, result, touch, keyboard;
+  let begin, index, game, selected, passengersPicked, result, touch, keyboard;
 
   function svg(name, attrs) {
     const el = document.createElementNS("http://www.w3.org/2000/svg", name);
@@ -71,13 +72,24 @@
     }
     function token(el, unit) {
       el.replaceChildren();
+      el.classList.toggle("ship", !!unit && world.unitTypes[unit.type].naval);
+      el.classList.toggle("aboard", !!unit?.carrier);
       if (!unit) return;
       const type = world.unitTypes[unit.type];
       el.append(BitbathPieces.icon(type, colors[unit.owner], 84));
+      if (type.transport) {
+        const riders = view.passengers(unit);
+        const badge = document.createElement("span");
+        badge.className = "place";
+        if (riders.length) {
+          badge.append(BitbathPieces.icon(world.unitTypes[riders[0].type], colors[unit.owner], 17), riders.length + " aboard");
+        } else badge.textContent = "Transport";
+        el.append(badge);
+      }
       // A token would cover the field or city symbol. Identify the ground
       // below the piece when it's part of the objective.
       const city = view.cityAt(unit.hex), site = view.siteAt(unit.hex);
-      if (site || (city && lessons[index].id !== "move")) {
+      if (site || (city && game.button)) {
         const place = document.createElement("span");
         place.className = "place";
         const icon = svg("svg", { viewBox: site ? "-28 -28 56 56" : "-20 -20 40 40", "aria-hidden": true });
@@ -92,55 +104,67 @@
         el.append(hp);
       }
     }
-    const [unit] = view.myUnits();
+    const unit = game.unitId ? view.units.get(game.unitId) : view.unitsAt(game.origin)[0];
     position(origin, unit?.hex || game.origin);
     token(origin, unit);
-    const [enemy] = view.enemyUnits();
-    target.hidden = !game.target || (result && !enemy);
-    if (!target.hidden) {
+    // A target can be a friendly ship, an enemy, or the passenger that
+    // just landed. Riders are shown on the ship until they step ashore.
+    const other = game.target && view.unitsAt(game.target).find(u => !u.carrier && u !== unit);
+    target.hidden = !game.target || !!(result && !other);
+    if (game.target) {
       position(target, game.target);
-      token(target, enemy);
-      if (!enemy) {
+      token(target, other);
+      if (game.landing && !result) {
+        target.append($("landing-marker").content.cloneNode(true));
+      } else if (!other && !result) {
         const flag = svg("svg", { viewBox: "0 0 48 48", "aria-hidden": true });
         flag.append(svg("path", { d: "M10 42V6m-5 36h12", stroke: "#253442", "stroke-width": 4, "stroke-linecap": "round" }),
           svg("path", { d: "M12 7Q20 2 26 7T42 7V26Q34 31 26 26T12 26Z", fill: "#255cbb", stroke: "white", "stroke-width": 2 }));
         target.append(flag);
       }
     }
-    $("route").setAttribute("d", game.target && !enemy && !result ? "M" + point(game.origin) + "L" + point(game.target) : "");
+    $("route").setAttribute("d", game.target && !other && !game.landing && !result ? "M" + point(game.origin) + "L" + point(game.target) : "");
   }
 
   function render() {
     const lesson = lessons[index], last = index === lessons.length - 1;
     const done = !!result;
-    const verb = keyboard ? "Activate" : touch || compact.matches ? "Tap" : "Right-click";
+    const verb = keyboard ? "Activate" : touch || compact.matches ? "Tap" : passengersPicked ? "Click" : "Right-click";
+    if (game.landing) target.hidden = !passengersPicked;
     $("lesson").classList.toggle("done", done);
     $("lesson").classList.toggle("selected", selected && !done);
+    $("lesson").classList.toggle("landing", passengersPicked);
     $("counter").textContent = done ? (last && lessons.every(l => completed.has(l.id)) ? "Tutorial complete" : "Lesson complete")
       : "Lesson " + (index + 1) + " of " + lessons.length;
     $("title").textContent = result?.title || lesson.title;
     $("goal").textContent = result?.tip || game.goal;
     $("steps").hidden = done;
     $("select").textContent = "Select your red " + game.piece + ".";
-    action.hidden = done || !selected || !game.button;
+    action.hidden = done || !selected || !game.button || passengersPicked;
     const instruction = $("order").firstElementChild;
     instruction.hidden = !action.hidden;
-    instruction.textContent = game.target ? verb + " " + game.aim + "." : "Choose “" + game.button + "”.";
+    instruction.textContent = passengersPicked ? "Infantry selected." : game.button ? "Choose “" + game.button + "”." : verb + " " + game.aim + ".";
+    $("landing").hidden = !passengersPicked;
+    if (passengersPicked) $("landing").textContent = verb + " " + game.aim + ".";
     if (!action.hidden) {
-      const key = document.createElement("kbd");
-      key.textContent = game.key;
-      key.setAttribute("aria-hidden", "true");
-      action.setAttribute("aria-keyshortcuts", game.key);
-      action.replaceChildren(game.button, key);
+      action.textContent = game.button;
+      action.removeAttribute("aria-keyshortcuts");
+      if (game.key) {
+        const key = document.createElement("kbd");
+        key.textContent = game.key;
+        key.setAttribute("aria-hidden", "true");
+        action.setAttribute("aria-keyshortcuts", game.key);
+        action.append(key);
+      }
     }
     const place = origin.querySelector(".place");
-    origin.setAttribute("aria-label", "Your red " + game.piece + (place && !done ? " · " + place.textContent : ""));
+    origin.setAttribute("aria-label", "Your red " + game.piece + (place ? " · " + place.textContent : ""));
     origin.setAttribute("aria-pressed", String(selected));
-    if (game.target) target.setAttribute("aria-label", game.aim);
+    if (game.target) target.setAttribute("aria-label", done && game.landing ? "Infantry on shore" : game.aim);
     origin.disabled = target.disabled = done;
     const focus = selected && game.target ? target : origin;
     const cue = $("cue");
-    cue.hidden = selected && !game.target && !done;
+    cue.hidden = !action.hidden;
     cue.textContent = result?.label || (selected ? verb : "Select");
     cue.style.left = focus.style.left;
     next.hidden = last;
@@ -160,6 +184,7 @@
     index = i;
     game = begin(lessons[i]);
     selected = false;
+    passengersPicked = false;
     result = null;
     touch = matchMedia("(pointer: coarse)").matches;
     keyboard = false;
@@ -169,7 +194,7 @@
   }
 
   function finish() {
-    if (!selected || result) return;
+    if (!selected || result || (game.landing && !passengersPicked)) return;
     result = game.act();
     completed.add(lessons[index].id);
     try { localStorage.setItem(progressKey, JSON.stringify([...completed])); } catch { /* Private browsing. */ }
@@ -192,12 +217,12 @@
     touch = event.pointerType === "touch" || event.pointerType === "pen" || (!event.pointerType && matchMedia("(pointer: coarse)").matches);
     keyboard = !event.detail;
     render();
-    const control = game.target ? target : action;
+    const control = action.hidden ? target : action;
     if (keyboard) control.focus({ preventScroll: true });
   };
   target.onclick = event => {
     if (!selected) return hint();
-    if (compact.matches || touch || !event.detail || event.metaKey || event.pointerType === "touch" || event.pointerType === "pen") finish();
+    if (passengersPicked || compact.matches || touch || !event.detail || event.metaKey || event.pointerType === "touch" || event.pointerType === "pen") finish();
     else {
       target.focus({ preventScroll: true });
       $("order").firstElementChild.textContent = "Use the right mouse button on " + game.aim + ", or press Enter.";
@@ -210,7 +235,15 @@
     else hint();
   };
   $("board").onclick = event => { if (!event.target.closest("button")) hint(); };
-  action.onclick = finish;
+  action.onclick = event => {
+    if (!game.landing) return finish();
+    // As in Play, "Land passengers" selects the riders. Only choosing a
+    // landing arrow gives them a movement order.
+    passengersPicked = true;
+    keyboard = !event.detail;
+    render();
+    if (keyboard) target.focus({ preventScroll: true });
+  };
   $("retry").onclick = () => start(index);
   next.onclick = () => start(index + 1);
   $("sound").hidden = BitbathSounds.volume() === 0;
@@ -237,7 +270,8 @@
       button.onclick = () => start(i);
       $("lessons").append(button);
     });
-    start(0);
+    const requested = lessons.findIndex(lesson => lesson.id === params.get("lesson"));
+    start(requested < 0 ? 0 : requested);
     $("status").hidden = true;
     $("lesson").hidden = false;
   }).catch(error => {
