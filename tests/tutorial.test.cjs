@@ -128,3 +128,34 @@ test("board, sail and land are independent orders on the same crossing", async (
   assert.deepEqual(infantry(land).hex, land.target);
   aboard(start("land"));
 });
+
+test("a galley bombards adjacent infantry and an archer fires at a ship two hexes away", async () => {
+  const start = await tutorial();
+  for (const [lesson, attacker, defender, distance] of [["galley", "G", "I", 1], ["archer", "A", "G", 2]]) {
+    const game = start(lesson);
+    const [unit] = game.view.myUnits(), [enemy] = game.view.enemyUnits();
+    assert.equal(game.view.units.size, 2);
+    assert.equal(unit.type, attacker);
+    assert.equal(enemy.type, defender);
+    assert.equal(game.world.navigable(unit.hex), attacker === "G");
+    assert.equal(game.world.navigable(enemy.hex), defender === "G");
+    assert.deepEqual(game.target, enemy.hex);
+    assert.equal(enemy.hex[1], unit.hex[1]);
+    assert.equal(enemy.hex[0] - unit.hex[0], distance);
+    assert.equal(game.order, "A " + unit.id + " " + enemy.id);
+    if (lesson === "archer") {
+      const { unitTypes, damage } = game.world;
+      const land = Object.values(unitTypes).filter(type => !type.naval);
+      for (const ship of ["G", "T"]) {
+        assert.deepEqual(land.filter(type => damage[type.code][ship] > 0).map(type => type.code), ["A"]);
+      }
+      assert.equal(unitTypes.A.range_min, 2);
+      assert.equal(unitTypes.A.range_max, 2);
+    }
+    const result = game.act();
+    const damage = enemy.hp - game.view.units.get(enemy.id).hp;
+    assert.ok(damage > 0);
+    assert.equal(result.label, "−" + damage + " HP");
+    assert.equal(game.view.units.get(unit.id).hp, unit.hp);
+  }
+});

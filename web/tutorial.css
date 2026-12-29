@@ -38,13 +38,15 @@
 #arena.tutorial #game[data-panel="units"] #quick-orders { display: none; }
 #arena.tutorial #game:not([data-panel="units"]) #selection { display: none; }
 
-/* The gaps between lesson names form a single progress line. */
-#lessons { width: var(--lesson-width); display: flex; align-items: center; margin: clamp(12px, 4vh, 44px) auto clamp(12px, 3vh, 30px); }
-#lessons button { display: flex; align-items: center; gap: 9px; min-height: 44px; font-size: .94rem;
+/* Keep the step names readable. Narrow screens can swipe along the line. */
+#lessons { --dot: 31px; position: relative; width: var(--lesson-width); display: flex; padding-block: 4px;
+  overflow-x: auto; scrollbar-width: none; margin: clamp(8px, 3vh, 36px) auto clamp(8px, 2vh, 24px); }
+#lessons button { position: relative; flex: 1 0 60px; display: flex; flex-direction: column;
+  align-items: center; gap: 4px; min-height: 44px; font-size: .87rem; line-height: 1.2;
   font-weight: 560; color: var(--muted); border: 0; background: transparent; padding: 0; }
-#lessons button:not(:last-child) { flex-grow: 1; }
-#lessons button:not(:last-child)::after { content: ""; height: 2px; flex: 1; background: var(--border); margin: 0 16px 0 7px; }
-#lessons b { display: grid; place-items: center; width: 31px; aspect-ratio: 1; border-radius: 50%; background: var(--panel);
+#lessons button:not(:last-child)::after { content: ""; position: absolute; height: 2px; background: var(--border);
+  top: calc(var(--dot) / 2 - 1px); left: calc(50% + var(--dot) / 2 + 5px); width: calc(100% - var(--dot) - 10px); }
+#lessons b { display: grid; place-items: center; width: var(--dot); aspect-ratio: 1; border-radius: 50%; background: var(--panel);
   box-shadow: inset 0 0 0 1px var(--border); font-size: .87rem; font-weight: 650; }
 #lessons .complete b { background: #def1e6; color: #246c50; box-shadow: none; }
 #lessons :is([aria-current=step],button:hover) { color: var(--accent); }
@@ -72,20 +74,15 @@
 #cue::after { content: ""; width: 10px; height: 10px; background: inherit; position: absolute; bottom: -4px;
   left: 50%; transform: translateX(-50%) rotate(45deg); }
 .lesson-done #cue { background: #246c50; }
-@media (max-width: 1080px) {
-  #lessons button:not(:last-child)::after { margin: 0 8px 0 0; }
-  #lessons button { font-size: .82rem; }
-}
 @media (max-width: 915px) {
-  #lessons { margin: 12px auto; }
-  #lessons button { position: relative; flex: 1; flex-direction: column; gap: 3px; font-size: .7rem; }
-  #lessons button:not(:last-child)::after { position: absolute; top: 14px; left: calc(50% + 18px); width: calc(100% - 36px); }
-  #lessons b { width: 29px; }
+  #lessons { --dot: 28px; margin: 8px auto; }
+  #lessons button { font-size: .75rem; gap: 3px; }
+}
+@media (max-width: 800px) {
+  #lessons button { flex-basis: calc(100% / 7); }
 }
 @media (max-width: 440px) {
-  #lessons button { min-width: 0; font-size: clamp(.6rem, 2.9vw, .7rem); letter-spacing: -.015em; }
-  #lessons b { width: 25px; font-size: .78rem; }
-  #lessons button:not(:last-child)::after { top: 12px; left: calc(50% + 15px); width: calc(100% - 30px); }
+  #lessons button { flex-basis: 20%; }
 }
 
 @media (max-width: 800px) and (min-height: 541px), (max-width: 559px) {
@@ -107,7 +104,7 @@
 }
 @media (max-height: 615px) {
   #arena.tutorial header { min-height: 42px; padding-block: 0; }
-  #lessons { margin-block: 5px; }
+  #lessons { --dot: 25px; margin-block: 2px; }
   #arena.tutorial #side { --pad: 12px; }
   #lesson-copy:has(+ #game:not([hidden])) #counter { display: none; }
   #lesson-title { font-size: 20px; margin: 4px 0; }

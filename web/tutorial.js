@@ -205,10 +205,10 @@ window.openTutorial = async function ({ Game, quickOrders, setTray, activate }) 
       if (done && document.activeElement === $("canvas")) (last ? $("lesson-play") : next).focus({ preventScroll: true });
     }
 
-    // The ship can reach nearly the whole practice sea, so the perimeter
-    // would outline the islands. Keep the ship's normal selection ring.
+    // A ship's range would outline the islands. For attacks the normal
+    // target marker is enough, since the enemy is already in range.
     drawReach(ctx, t) {
-      if (!this.manifest?.sailing) super.drawReach(ctx, t);
+      if (!this.manifest?.sailing && !this.targets.length) super.drawReach(ctx, t);
     }
 
     drawUnder(ctx) {
@@ -240,6 +240,12 @@ window.openTutorial = async function ({ Game, quickOrders, setTray, activate }) 
     }
   }
 
+  function showCurrentStep() {
+    const step = nav.querySelector('[aria-current="step"]');
+    if (step) nav.scrollLeft = step.offsetLeft + (step.offsetWidth - nav.clientWidth) / 2;
+  }
+  new ResizeObserver(showCurrentStep).observe(nav);
+
   let opening = false;
   async function start(index) {
     if (opening) return;
@@ -249,6 +255,7 @@ window.openTutorial = async function ({ Game, quickOrders, setTray, activate }) 
       const game = new PracticeGame(index, header.setup);
       if (!await V.openLive(header, game, turns)) throw new Error($("error").textContent);
       activate(game);
+      showCurrentStep();
       const url = new URL(location.href);
       url.searchParams.set("lesson", game.lesson.id);
       history.replaceState(null, "", url);

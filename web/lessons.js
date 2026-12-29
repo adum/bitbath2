@@ -20,6 +20,19 @@ const BitbathLessons = (() => {
     return { target, aim, order: "M " + unit.id + " " + route };
   }
 
+  function attack(kit, unit, title, tip) {
+    const [enemy] = kit.targetsInRange(unit);
+    return {
+      target: enemy.hex, aim: "the blue " + kit.unitType(enemy).name, order: "A " + unit.id + " " + enemy.id,
+      result(view) {
+        const hit = enemy.hp - (view.units.get(enemy.id)?.hp || 0);
+        const counter = unit.hp - (view.units.get(unit.id)?.hp || 0);
+        const detail = counter ? "The enemy fought back and your " + kit.unitType(unit).name + " lost " + counter + " HP." : tip;
+        return { label: "−" + hit + " HP", title, tip: "You dealt " + hit + " damage. " + detail };
+      },
+    };
+  }
+
   const lessons = [
     {
       id: "move", name: "Move", title: "Move a unit",
@@ -41,16 +54,9 @@ const BitbathLessons = (() => {
       rows: ["~.h.~~~", "~H..E~~", "~f..~~~"], start: "I",
       opening: ["T 1", "O M 1 0", "T 2", "O M 2 3"],
       task(kit, unit) {
-        const [enemy] = kit.targetsInRange(unit);
         return {
           goal: "Attack the blue infantry on the next hex.",
-          target: enemy.hex, aim: "the blue infantry", order: "A " + unit.id + " " + enemy.id,
-          result(view) {
-            const hit = enemy.hp - (view.units.get(enemy.id)?.hp || 0);
-            const counter = unit.hp - view.units.get(unit.id).hp;
-            return { label: "−" + hit + " HP", title: "Hit landed!",
-              tip: "You dealt " + hit + " damage. The enemy fought back and your infantry lost " + counter + " HP." };
-          },
+          ...attack(kit, unit, "Hit landed!", "Your infantry took no damage."),
         };
       },
     },
@@ -160,6 +166,30 @@ const BitbathLessons = (() => {
             return { label: "Ashore", title: "On dry land!",
               tip: "Your infantry is on the new island. Landing uses its remaining movement, but it can still attack or capture a city." };
           },
+        };
+      },
+    },
+    {
+      id: "galley", name: "Galley", title: "Bombard the coast",
+      rows: ["~f~~.h~", "~H~~.E~", "~.~~.f~"], start: "", select: "G",
+      // Each side builds one unit. Bring them to opposite sides of the shoreline.
+      opening: ["T 1", "O B 0 G", "T 2", "O B 1 I", "T 1", "O M 1 0", "T 2", "O M 2 3"],
+      task(kit, ship) {
+        return {
+          goal: "Galleys can attack land units on adjacent hexes. Hit the blue infantry on the shore.",
+          ...attack(kit, ship, "Direct hit!", "Infantry can’t hit ships, so your galley took no damage."),
+        };
+      },
+    },
+    {
+      id: "archer", name: "Archer", title: "Shoot from shore",
+      rows: ["~f~~.h~", "~H.~~E.", "~.~~.f~"], start: "", select: "A",
+      // The blue port launches west. Leave a water hex between the archer and the ship.
+      opening: ["T 1", "O B 0 A", "T 2", "O B 1 G", "T 1", "O M 1 0", "T 2"],
+      task(kit, archer) {
+        return {
+          goal: "Archers are the only land units that can hit ships. Shoot the blue galley two hexes away.",
+          ...attack(kit, archer, "Galley hit!", "Archers can hit galleys and transports exactly two hexes away. Leave one hex between you and the ship."),
         };
       },
     },

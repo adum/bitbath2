@@ -23,13 +23,17 @@ async function run() {
   await waitFor(() => game()?.task, "Tutorial did not open");
   const V = page.bitbathViewer;
   check(game() === V.state.play && !game().recording, "Expected an unrecorded local game");
-  check($("lessons").children.length === 9 && game().lesson.id === "board", "Direct link to boarding");
+  check($("lessons").children.length === 11 && game().lesson.id === "board", "Direct link to boarding");
   const key = key => $("canvas").dispatchEvent(new page.KeyboardEvent("keydown", { key, bubbles: true }));
   async function open(i, button = $("lessons").children[i]) {
     const previous = game();
     button.click();
     await waitFor(() => game() !== previous && game()?.index === i, "Opening lesson " + i);
     check(!game().sel && !game().result && $("game").hidden, "Unexpected initial selection " + i);
+    const nav = $("lessons"), bounds = nav.getBoundingClientRect();
+    const step = nav.children[i].getBoundingClientRect();
+    check(step.left >= bounds.left - 1 && step.right <= bounds.right + 1, "Current lesson offscreen " + i);
+    if (page.innerWidth >= 1024) check(nav.scrollWidth <= nav.clientWidth, "Desktop lessons overflow");
   }
   function click(at, type = "mouse") {
     const rect = $("canvas").getBoundingClientRect();
@@ -161,13 +165,24 @@ async function run() {
   check(find("#landing-layer .passenger-portrait") && find("#landing-layer .landing-marker"), "Missing landing controls");
   find("#landing-layer .landing-marker").click();
   await complete();
-  await open(8, $("retry"));
+  check($("lesson-play").hidden, "Landing should lead to naval combat");
+  for (const [i, type] of [[9, "G"], [10, "A"]]) {
+    await open(i, $("lesson-next"));
+    select();
+    check(game().unit().type === type && game().targets.length === 1, "Naval combat setup " + i);
+    check(!game().reachPaths, "Combat lesson drew the movement perimeter");
+    await previewAttack(1024);
+    target("order");
+    await complete();
+    check($("goal").textContent.includes("damage") && $("cue").textContent.includes("HP"), "Missing combat feedback");
+  }
+  await open(10, $("retry"));
 
   frame.width = 320;
   frame.height = 568;
   await paint();
   await paint();
-  for (const [i, button] of ["", "", "C", "L", "U", "I", "", "", "land"].entries()) {
+  for (const [i, button] of ["", "", "C", "L", "U", "I", "", "", "land", "", ""].entries()) {
     await open(i);
     select("touch");
     await paint();
@@ -198,12 +213,13 @@ async function run() {
     }
     await complete();
   }
-  check($("lessons").querySelectorAll(".complete").length === 9, "Missing progress");
+  check($("lessons").querySelectorAll(".complete").length === 11, "Missing progress");
+  check($("counter").textContent === "Tutorial complete", "Missing final confirmation");
   check(!$("lesson-play").hidden && $("lesson-play").href.endsWith("play.html?map=islets&league=fast"), "League lost");
   frame.width = 568;
   frame.height = 320;
   await paint();
-  await open(8, $("retry"));
+  await open(8);
   select("touch");
   const land = find(".landing-order .primary").getBoundingClientRect();
   check(land.height && land.bottom <= 320, "Land passengers offscreen in landscape at " + land.bottom);
@@ -215,7 +231,7 @@ window.addEventListener("load", async () => {
   const previous = localStorage.getItem("bitbath.tutorial");
   try {
     await run();
-    result.textContent = "PASS — Nine lessons, selection, combat popups, transports, mouse, touch, shortcuts, retry, skip and league";
+    result.textContent = "PASS — Eleven lessons, selection, combat popups, transports, naval combat, mouse, touch, shortcuts, retry, skip and league";
   } catch (error) {
     result.textContent = "FAIL — " + error.message;
     throw error;
