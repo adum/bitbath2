@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#ffffff">
+<title>Islets tutorial | Bitbath</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="home.css">
+<link rel="stylesheet" href="tutorial.css">
+</head>
+<body>
+<header class="site-header">
+  <div class="site-width nav-inner">
+    <a class="brand" href="index.html" aria-label="Bitbath home"><img src="mark.svg" width="32" height="32" alt="">Bitbath</a>
+    <span class="section-name">Islets tutorial</span>
+    <button id="sound" aria-label="Sound effects" aria-pressed="true">
+      <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3z"/><path class="on" d="M16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/><path class="off" d="m16 10 5 5m0-5-5 5"/></svg>
+    </button>
+    <a id="exit" href="index.html">Exit tutorial<svg class="glyph" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M5 15 15 5"/></svg></a>
+  </div>
+</header>
+<main class="site-width">
+  <nav id="lessons" aria-label="Tutorial lessons"></nav>
+  <p id="status" role="status">Loading the practice island…</p>
+  <section id="lesson" aria-labelledby="title" hidden>
+    <div id="board" role="group" aria-label="Practice map">
+      <div id="island">
+        <svg id="map" viewBox="-265 -188 530 376" aria-hidden="true">
+          <defs>
+            <path id="hex" d="M0-57.74 50-28.87V28.87L0 57.74-50 28.87V-28.87Z" stroke-linejoin="round"/>
+            <g id="water">
+              <use href="#hex" fill="none" stroke="#e1f5ff" stroke-width="1.5" opacity=".27"/>
+              <path d="M-14 0Q-7-7 0 0T14 0" fill="none" stroke="#4f99c3" opacity=".45" stroke-width="3" stroke-linecap="round"/>
+            </g>
+            <pattern id="sea" width="100" height="173.205" patternUnits="userSpaceOnUse" overflow="visible">
+              <use href="#water"/><use href="#water" x="100"/>
+              <use href="#water" x="50" y="86.603"/>
+              <use href="#water" y="173.205"/><use href="#water" x="100" y="173.205"/>
+            </pattern>
+            <g id="tree" stroke-linejoin="round" stroke-width="3">
+              <path stroke="#63804b" d="M0 0v10"/>
+              <path fill="#547f53" stroke="#547f53" d="M-9 4 0-13 9 4Z"/>
+              <path fill="#6f995b" stroke="#6f995b" d="M-7-4 0-18 7-4Z"/>
+            </g>
+            <g id="forest">
+              <use href="#tree" x="5" y="-12"/><use href="#tree" x="-15" y="5"/><use href="#tree" x="13" y="13"/>
+            </g>
+            <g id="hill" fill="none" stroke="#a87f47" stroke-linecap="round" stroke-width="4">
+              <path d="M-23 12q12-36 26 0M-5-8q15-24 28 9"/>
+            </g>
+            <path id="grass" d="m-6 1 2 4m5 0 1-8m3 8 4-5" stroke="#a59c63" stroke-width="2.7" stroke-linecap="round" opacity=".5"/>
+            <path id="house" d="M-15 12V-1L0-15 15-1V12Z" fill="none" stroke-width="4.5" stroke-linejoin="round"/>
+            <g id="wheat" fill="#a26616" stroke="#a26616">
+              <path d="M0 26V-14" stroke-width="3" stroke-linecap="round"/>
+              <ellipse cy="-19" rx="3.5" ry="7"/>
+              <path d="M-13-15Q-2-12-2-1Q-13-3-13-15M13-15Q2-12 2-1Q13-3 13-15M-13-3Q-2 0-2 11Q-13 9-13-3M13-3Q2 0 2 11Q13 9 13-3"/>
+            </g>
+          </defs>
+          <rect id="ocean" x="-900" y="-600" width="1800" height="1200" fill="url(#sea)"/>
+          <g id="coast"></g>
+          <g id="land"></g>
+          <path id="route" fill="none" stroke="#496451" stroke-linecap="round" stroke-width="5" stroke-dasharray="2 12"/>
+        </svg>
+        <button id="origin" class="tile"></button>
+        <button id="target" class="tile" hidden></button>
+        <span id="cue" aria-hidden="true"></span>
+      </div>
+    </div>
+    <div class="instructions">
+      <div aria-live="polite" aria-atomic="true">
+        <div id="counter"></div>
+        <h1 id="title"></h1>
+        <p id="goal"></p>
+        <ol id="steps">
+          <li id="select"></li>
+          <li id="order"><span></span><button id="action" class="primary" hidden></button></li>
+        </ol>
+      </div>
+      <div class="controls">
+        <button id="retry"><svg class="glyph" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3v5h5M3 8a7 7 0 1 1 1 6"/></svg>Retry</button>
+        <button id="next"><span></span><svg class="glyph" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h14m-6-6 6 6-6 6"/></svg></button>
+        <a id="play" class="primary" href="play.html?map=islets"><span class="play-icon"></span>Play Islets</a>
+      </div>
+    </div>
+  </section>
+</main>
+<script src="bitbath_wasm.js"></script>
+<script src="engine.js"></script>
+<script src="kit.js"></script>
+<script src="map-rules.js"></script>
+<script src="pieces.js"></script>
+<script src="sounds.js"></script>
+<script src="lessons.js"></script>
+<script src="tutorial.js"></script>
+</body>
+</html>

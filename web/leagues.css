@@ -12,7 +12,7 @@
 #league-terrain { position: absolute; z-index: -1; width: 46%; height: 100%; top: 0; right: 0; object-fit: cover;
   object-position: 41% 53%; transform: scale(1.35); transform-origin: right;
   mask-image: linear-gradient(90deg, transparent 14%, #000 62%); }
-.league-title, #leagues, #leagues button, #league-pages, #league-key, #start-league, .league-action,
+.league-title, #leagues, #leagues button, #league-pages, #league-key, .league-actions a, .league-action,
 .player-identity, .recent-heading, .league-paging, .league-footer { display: flex; align-items: center; }
 .league-title { gap: 22px; }
 .league-title h1 { margin: 0; font: 680 1.95rem/1.15 var(--display); letter-spacing: -.045em; }
@@ -22,9 +22,11 @@
 #leagues button[aria-pressed=true] { background: var(--text); color: var(--panel); }
 #leagues small { padding-left: 7px; font-size: .76rem; border-left: 1px solid; opacity: .8; }
 #clock-rule { margin: 9px 0 0; max-width: 56%; font-size: .85rem; color: var(--muted); }
-#start-league { position: absolute; top: 50%; transform: translateY(-50%); right: 24px; gap: 8px;
-  background: var(--panel); color: var(--text); padding: 9px 16px; font-size: .85rem; font-weight: 650;
+.league-actions { display: grid; gap: 6px; position: absolute; top: 50%; transform: translateY(-50%); right: 24px; }
+.league-actions a { gap: 8px; justify-content: center;
+  background: var(--panel); color: var(--text); padding: 8px 16px; font-size: .85rem; font-weight: 650;
   box-shadow: 0 2px 7px #12171533; border-radius: 7px; }
+#start-tutorial { color: var(--action); }
 #league-pages { min-height: 54px; gap: 26px; border-bottom: 1px solid var(--border); }
 #league-pages button { color: var(--muted); font-weight: 550; align-self: stretch; border-bottom: 2px solid transparent; margin-bottom: -1px; }
 #league-pages button:hover, #league-pages button[aria-pressed=true] { color: var(--action); }
@@ -143,7 +145,9 @@
   #league-terrain, .league-table :is(.category,.metric,.rounds), .league-action .glyph { display: none; }
   .league-table .inline-type { display: block; }
   #clock-rule { max-width: none; font-size: .81rem; }
-  #start-league { display: none; }
+  .league-actions { position: static; transform: none; margin-top: 12px; }
+  .league-actions a { min-height: 42px; border: 1px solid var(--border); box-shadow: none; }
+  #start-league { background: var(--action); border-color: var(--action); color: white; }
   #league-pages { gap: 14px; min-height: 46px; font-size: .85rem; }
   #league-key { gap: 4px; font-size: .75rem; }
   .league-table .entry { width: 45%; }

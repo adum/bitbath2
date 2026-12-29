@@ -3,7 +3,7 @@
 // (bots.js). The game runs in the viewer's engine and is shown by the viewer
 // (viewer.js) as a replay that grows, through the human's fog of war. This
 // file runs the turns, and turns clicks and keys into the human's orders.
-/* global BitbathEngine, BitbathKit, BitbathBots, BitbathPieces, BitbathSounds, BitbathTurnReport, BitbathRecap, GameRecording, PlayerAccount, ISLETS_STANDINGS, RankedMaps, BitbathLeagues, TypeTips */
+/* global BitbathEngine, BitbathRules, BitbathKit, BitbathBots, BitbathPieces, BitbathSounds, BitbathTurnReport, BitbathRecap, GameRecording, PlayerAccount, ISLETS_STANDINGS, RankedMaps, BitbathLeagues, TypeTips */
 "use strict";
 
 (function () {
@@ -14,30 +14,7 @@
   const $ = V.$;
   const el = V.el;
 
-  /**
-   * The strategic ruleset (STRATEGIC.md): bread in place of gold, sites,
-   * wagons, rations, and ships. These are the rules of
-   * configs/strategic.toml, without its map.
-   */
-  const STRATEGIC = [
-    "time_bank_ms = 10000", "time_increment_ms = 2000", "time_bank_cap_ms = 20000",
-    "supply = 1", "start_bread = 300", "city_bread = 10",
-    "site_output_min = 20", "site_output_max = 100", "site_cap_min = 400", "site_cap_max = 3000",
-    "cargo_max = 1000", "passengers_max = 4",
-    "ration_max = 60", "eat_base = 1", "eat_move = 1", "eat_attack = 1", "ration_cost = 5", "starve_hp = 10",
-    'start_units = "I,I,S,W"',
-    'terrain.R = "site 1 0 0 0"',
-    'unit.W = "wagon 100 100 4 2 1 1 carry"',
-    "damage.I.W = 70", "damage.P.W = 60", "damage.K.W = 90", "damage.A.W = 70", "damage.S.W = 40",
-    "terrain.water.naval_move_cost = 1",
-    'unit.T = "transport 150 100 6 2 1 1 naval,transport"',
-    'unit.G = "galley 200 100 5 3 1 1 naval,zoc"',
-    "damage.A.T = 40", "damage.A.G = 40",
-    "damage.G.I = 25", "damage.G.P = 25", "damage.G.K = 25", "damage.G.A = 30", "damage.G.S = 35", "damage.G.W = 50", "damage.G.T = 80", "damage.G.G = 55",
-  ].join("\n");
-
-  /** A map under the strategic rules. @param {string} map its own config lines */
-  const strategic = (map) => STRATEGIC + "\n" + map;
+  const { strategic } = BitbathRules;
 
   /**
    * The maps a game can be played on, as config lines like those in configs/.
@@ -52,7 +29,7 @@
     {
       id: "islets", name: "Islets", label: "Islets · ships and food", rules: "strategic",
       about: "The strategic rules on 24 × 18 hexes: bread instead of gold, wagons, rations, and ships. Each side has a home island with a port to take, and the richest sites are on the island between. 300 rounds.",
-      config: strategic('map_layout = "islands"\nmap_width = 24\nmap_height = 18\nneutral_cities = 2\nsites = 4\nround_limit = 300\ntime_increment_ms = 1000\nsite_output_min = 10\nsite_output_max = 50\nsite_cap_min = 200\nsite_cap_max = 1500\nration_cost = 2\ncapture_points = 250\nunit.K.cost = 150\nunit.T.move = 5'),
+      config: BitbathRules.islets,
     },
     { id: "micro", name: "Micro", about: "12 × 8 hexes, 2 neutral cities, 80 rounds: a quick skirmish.", config: "map_width = 12\nmap_height = 8\nneutral_cities = 2\nround_limit = 80" },
     { id: "small", name: "Small", about: "20 × 14 hexes, 4 neutral cities, 80 rounds.", config: "map_width = 20\nmap_height = 14\nneutral_cities = 4\nround_limit = 80" },

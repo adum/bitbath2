@@ -1,0 +1,80 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Bitbath tutorial controls</title>
+<p id="result">Testing tutorial…</p>
+<iframe title="Practice" width="1024" height="720" src="../web/tutorial.html?league=fast"></iframe>
+<script>
+"use strict";
+
+async function run() {
+  const frame = document.querySelector("iframe");
+  const page = frame.contentWindow;
+  const $ = id => page.document.getElementById(id);
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  const click = (id, event = "click") => $(id).dispatchEvent(new page.MouseEvent(event, {
+    bubbles: true, cancelable: true, detail: 1, button: event === "contextmenu" ? 2 : 0,
+  }));
+  const key = key => page.document.dispatchEvent(new page.KeyboardEvent("keydown", { key, bubbles: true }));
+  const done = () => $("lesson").classList.contains("done");
+  const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  for (let i = 0; i < 120 && $("lesson").hidden; i++) await paint();
+  check(!$("lesson").hidden, $("status").textContent);
+  if (!$("sound").hidden) $("sound").click();
+  check($("lessons").children.length === 6, "Missing lessons");
+  click("target", "contextmenu");
+  check(!done(), "Order before selection");
+  click("origin");
+  click("target");
+  check(!done() && $("order").textContent.includes("right mouse"), "Desktop order hint");
+  click("target", "contextmenu");
+  check(done(), "Desktop move");
+  $("retry").click();
+  check(!done() && !$("target").hidden, "Retry");
+  $("next").click();
+  check($("title").textContent.includes("Attack"), "Skip");
+  click("origin");
+  key("Escape");
+  check($("origin").getAttribute("aria-pressed") === "false", "Cancel selection");
+  click("origin");
+  click("target", "contextmenu");
+  check(done() && $("target").textContent.includes("HP"), "Attack feedback");
+
+  frame.width = 320;
+  frame.height = 568;
+  await paint();
+  for (const [i, button] of ["", "", "C", "L", "U", "I"].entries()) {
+    $("lessons").children[i].click();
+    check(!done() && $("action").hidden, "Unselected lesson " + i);
+    click("origin");
+    await paint();
+    check(page.document.documentElement.scrollWidth <= 320, "Horizontal overflow in lesson " + i);
+    if (button) {
+      check(!$("action").hidden && $("action").getAttribute("aria-keyshortcuts") === button, "Missing action " + button);
+      check($("action").getBoundingClientRect().bottom <= 568, "Action offscreen " + button);
+      if (i % 2) $("action").click();
+      else key(button.toLowerCase());
+    } else {
+      check($("order").textContent.includes("Tap"), "Touch guidance");
+      click("target");
+    }
+    check(done(), "Phone lesson " + i);
+  }
+  check($("lessons").querySelectorAll(".complete").length === 6, "Missing progress");
+  check(!$("play").hidden && $("play").href.endsWith("play.html?map=islets&league=fast"), "League lost");
+}
+
+window.addEventListener("load", async () => {
+  const result = document.getElementById("result");
+  const previous = localStorage.getItem("bitbath.tutorial");
+  try {
+    await run();
+    result.textContent = "PASS — Six lessons, mouse, touch layout, shortcuts, retry, skip and league";
+  } catch (error) {
+    result.textContent = "FAIL — " + error.message;
+    throw error;
+  } finally {
+    if (previous === null) localStorage.removeItem("bitbath.tutorial");
+    else localStorage.setItem("bitbath.tutorial", previous);
+  }
+});
+</script>

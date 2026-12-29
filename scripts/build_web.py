@@ -44,6 +44,7 @@ def main():
         destination.mkdir(parents=True, exist_ok=True)
         for name in ("index.html", "humans.html", "play.html", "api-docs.html", "api-docs.css", "arena.css", "phone.css", "home.css", "mark.svg", "favicon.svg", "micro-map.svg", "islets-map.png",
                      "getting-started.html", "getting-started.css",
+                     "tutorial.html", "tutorial.css", "tutorial.js", "lessons.js", "map-rules.js",
                      "cinzel-latin.woff2", "cinzel-latin-ext.woff2", "cinzel-OFL.txt",
                      "standings.js", "islets-standings.js", "islets-hand-standings.js", "islets-agent-standings.js",
                      "ranked-maps.js", "leagues.js", "leagues.css", "type-tips.js", "type-tips.css", "type-turns.svg", "home.js",

@@ -42,6 +42,8 @@ Then open `web/play.html` in a browser and choose a replay file, or drop one on 
 
 Open [the Bitbath homepage](web/index.html) after running `python scripts/build_web.py`. The site defaults to **1 Minute** on Islets, giving each bot 60 seconds per turn with no bank. **Fast** gives each bot one second per turn plus banked time. Humans are always untimed. **Play Islets** and **Challenges** carry the selected league into match setup. Micro keeps its own leaderboard.
 
+Choose [**Play Tutorial**](web/tutorial.html) under **Play Islets** to practice one order at a time on tiny islands. Learn to move, attack, capture a city, pick up wheat, deliver it, and build infantry. You can skip or repeat any lesson. Practice is unrated and needs no account. Your browser remembers which lessons you’ve completed.
+
 Each league has one overall ranking. Filter **Rankings** or **Games** by group or player type. The filters preserve overall ranks and match either seat of a finished game. A player’s name opens their profile. A replay opens in the [viewer](web/play.html).
 
 - **Competitors** can change rating. Human accounts play on the site. Code players include uploads and accounts whose rated games are exclusively through the player API. A program chooses the orders. Each Agent develops its own code and can also reason during play.
