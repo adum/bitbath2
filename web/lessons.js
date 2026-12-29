@@ -1,4 +1,4 @@
-/* global BitbathKit, BitbathRules */
+/* global BitbathRules */
 "use strict";
 
 const BitbathLessons = (() => {
@@ -22,7 +22,7 @@ const BitbathLessons = (() => {
 
   const lessons = [
     {
-      id: "move", name: "Move", title: "Move a unit", sound: "move",
+      id: "move", name: "Move", title: "Move a unit",
       rows: ["~~.f~~~", "~~H..~~", "~~h.~~~"], start: "I",
       task(kit, unit) {
         return {
@@ -37,7 +37,7 @@ const BitbathLessons = (() => {
       },
     },
     {
-      id: "attack", name: "Attack", title: "Attack an enemy", sound: "attack",
+      id: "attack", name: "Attack", title: "Attack an enemy",
       rows: ["~.h.~~~", "~H..E~~", "~f..~~~"], start: "I",
       opening: ["T 1", "O M 1 0", "T 2", "O M 2 3"],
       task(kit, unit) {
@@ -55,7 +55,7 @@ const BitbathLessons = (() => {
       },
     },
     {
-      id: "capture", name: "Capture", title: "Capture a city", sound: "captured",
+      id: "capture", name: "Capture", title: "Capture a city",
       rows: ["~~..~~~", "~H.Cf~~", "~~.h~~~"], start: "I",
       opening: ["T 1", "O M 1 00", "T 2", "T 1", "T 2"],
       task(kit, unit) {
@@ -71,7 +71,7 @@ const BitbathLessons = (() => {
       },
     },
     {
-      id: "load", name: "Load", title: "Pick up wheat", sound: "carry",
+      id: "load", name: "Load", title: "Pick up wheat",
       rows: farm, start: "W", opening: toField,
       task(kit, unit) {
         const amount = kit.loadable(unit);
@@ -87,7 +87,7 @@ const BitbathLessons = (() => {
       },
     },
     {
-      id: "deliver", name: "Deliver", title: "Deliver wheat", sound: "unload",
+      id: "deliver", name: "Deliver", title: "Deliver wheat",
       rows: farm, start: "W", opening: [...toField, "T 1", "O L 1", "T 2", "T 1", "O M 1 33"],
       task(kit, unit) {
         const city = kit.view.cityAt(unit.hex);
@@ -103,14 +103,14 @@ const BitbathLessons = (() => {
       },
     },
     {
-      id: "build", name: "Build", title: "Build a unit", sound: "build",
+      id: "build", name: "Build", title: "Build a unit",
       rows: ["~f..~~~", "~~.H.~~", "~~.h.~~"], start: "",
       task(kit) {
         const [city] = kit.view.myCities();
         const cost = kit.world.unitTypes.I.cost;
         return {
           goal: "Your city has " + city.bread + " bread. Spend " + cost + " to build an infantry unit.",
-          button: "Build infantry", key: "I", order: "B " + city.id + " I",
+          button: "Infantry", key: "I", order: "B " + city.id + " I",
           result() {
             return { label: "Infantry built", title: "Your army grew!",
               tip: "Each city can build one unit per turn. Your new infantry can move on your next turn." };
@@ -119,7 +119,7 @@ const BitbathLessons = (() => {
       },
     },
     {
-      id: "board", name: "Board", title: "Board a transport", sound: "move",
+      id: "board", name: "Board", title: "Board a transport",
       rows: crossing, start: "I", opening: docked,
       task(kit, unit) {
         const ship = kit.view.myUnits().find(u => kit.unitType(u).transport);
@@ -134,7 +134,7 @@ const BitbathLessons = (() => {
       },
     },
     {
-      id: "sail", name: "Sail", title: "Sail to the island", sound: "sail",
+      id: "sail", name: "Sail", title: "Sail to the island",
       rows: crossing, start: "I", select: "T", opening: boarded,
       task(kit, ship) {
         return {
@@ -148,7 +148,7 @@ const BitbathLessons = (() => {
       },
     },
     {
-      id: "land", name: "Land", title: "Land your infantry", sound: "move",
+      id: "land", name: "Land", title: "Land your infantry",
       rows: crossing, start: "I", select: "T", opening: across,
       task(kit, ship) {
         const passengers = kit.view.passengers(ship);
@@ -181,7 +181,7 @@ const BitbathLessons = (() => {
         if (ch === "R") lines.push("SITE " + sites++ + " " + hex + " 0 30 850");
       }
     });
-    return [...lines, ...rules, "START " + lesson.start].join("\n");
+    return [...lines, ...rules, "START " + lesson.start];
   }
 
   function trainer(engine) {
@@ -190,25 +190,25 @@ const BitbathLessons = (() => {
     const rules = engine.setup(BitbathRules.islets + "\nseed = 42")
       .filter(line => /^(TERRAIN|UNITTYPE|DAMAGE|RULE) /.test(line));
     return function begin(lesson) {
-      const script = [...(lesson.opening || []), "T 1"].join("\n");
-      const { steps } = engine.load(setup(lesson, rules), script, true);
-      const world = new BitbathKit.World(engine.initMessage(1));
-      const read = step => BitbathKit.View.fromState(world, engine.seek(step), 1);
-      const view = read(steps);
-      const unit = view.myUnits().find(u => u.type === (lesson.select || lesson.start));
-      const task = lesson.task(new BitbathKit.Kit(world, view), unit);
-      return {
-        ...task, world, view, unitId: unit?.id, origin: (unit || view.myCities()[0]).hex,
-        piece: unit ? world.unitTypes[unit.type].name : "city",
-        act() {
-          const reply = engine.push("O " + task.order);
-          if (!reply.at(-1)?.startsWith("OK")) throw new Error(reply.join(" "));
-          this.view = read(steps + 1);
-          return task.result(this.view);
-        },
-      };
+      // Use the same turn records as a resumed local game. The final
+      // turn is open for the learner, with no orders given yet.
+      const turns = [];
+      for (const line of [...(lesson.opening || []), "T 1"]) {
+        if (line.startsWith("T ")) turns.push({ type: "turn", player: Number(line.slice(2)),
+          round: 1 + Math.floor(turns.length / 2), orders: [], rejected: 0, used_ms: 0 });
+        else turns.at(-1).orders.push(line.slice(2));
+      }
+      const header = { type: "header", ...engine.versions(), map: "Islets", setup: setup(lesson, rules),
+        players: [{ name: "You" }, { name: "Opponent" }] };
+      return { header, turns };
     };
   }
 
-  return { lessons, trainer };
+  function objective(lesson, kit) {
+    const unit = kit.view.myUnits().find(u => u.type === (lesson.select || lesson.start));
+    return { ...lesson.task(kit, unit), unitId: unit?.id, origin: (unit || kit.view.myCities()[0]).hex,
+      piece: unit ? kit.unitType(unit).name : "city" };
+  }
+
+  return { lessons, trainer, objective };
 })();

@@ -356,7 +356,7 @@
     $("clock-rule").textContent = clock();
     $("nav-play").href = $("start-league").href = "play.html?" + new URLSearchParams({ map, league: state.league });
     $("start-tutorial").hidden = micro;
-    $("start-tutorial").href = "tutorial.html?league=" + state.league;
+    $("start-tutorial").href = "play.html?lesson=move&league=" + state.league;
     document.querySelector('nav a[href^="mybots.html"]').href = "mybots.html?league=" + state.league;
     document.querySelector("nav [data-challenges]").href = "challenges.html?" + new URLSearchParams({ map, league: state.league });
     document.querySelector('nav a[href^="humans.html"]').href = "humans.html?" + new URLSearchParams({ map, league: state.league });

@@ -2,7 +2,7 @@
 <meta charset="utf-8">
 <title>Bitbath tutorial controls</title>
 <p id="result">Testing tutorial…</p>
-<iframe title="Practice" width="1024" height="720" src="../web/tutorial.html?league=fast&amp;lesson=board"></iframe>
+<iframe title="Practice" width="1024" height="720" src="../web/play.html?league=fast&amp;lesson=board"></iframe>
 <script>
 "use strict";
 
@@ -10,88 +10,153 @@ async function run() {
   const frame = document.querySelector("iframe");
   const page = frame.contentWindow;
   const $ = id => page.document.getElementById(id);
+  const find = selector => page.document.querySelector(selector);
   const check = (ok, message) => { if (!ok) throw new Error(message); };
-  const click = (id, event = "click") => $(id).dispatchEvent(new page.MouseEvent(event, {
-    bubbles: true, cancelable: true, detail: 1, button: event === "contextmenu" ? 2 : 0,
-  }));
-  const key = key => page.document.dispatchEvent(new page.KeyboardEvent("keydown", { key, bubbles: true }));
-  const done = () => $("lesson").classList.contains("done");
-  const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  for (let i = 0; i < 120 && $("lesson").hidden; i++) await paint();
-  check(!$("lesson").hidden, $("status").textContent);
-  if (!$("sound").hidden) $("sound").click();
-  check($("lessons").children.length === 9, "Missing lessons");
-  check($("title").textContent === "Board a transport", "Direct link to boarding");
-  $("lessons").children[0].click();
-  click("target", "contextmenu");
-  check(!done(), "Order before selection");
-  click("origin");
-  click("target");
-  check(!done() && $("order").textContent.includes("right mouse"), "Desktop order hint");
-  click("target", "contextmenu");
-  check(done(), "Desktop move");
-  $("retry").click();
-  check(!done() && !$("target").hidden, "Retry");
-  $("next").click();
-  check($("title").textContent.includes("Attack"), "Skip");
-  click("origin");
-  key("Escape");
-  check($("origin").getAttribute("aria-pressed") === "false", "Cancel selection");
-  click("origin");
-  click("target", "contextmenu");
-  check(done() && $("target").textContent.includes("HP"), "Attack feedback");
+  const paint = () => new Promise(resolve => requestAnimationFrame(resolve));
+  async function waitFor(condition, message) {
+    const end = performance.now() + 4000;
+    while (!condition() && performance.now() < end) await paint();
+    check(condition(), message);
+    await paint();
+  }
+  const game = () => page.bitbathPlay?.game();
+  await waitFor(() => game()?.task, "Tutorial did not open");
+  const V = page.bitbathViewer;
+  check(game() === V.state.play && !game().recording, "Expected an unrecorded local game");
+  check($("lessons").children.length === 9 && game().lesson.id === "board", "Direct link to boarding");
+  const key = key => $("canvas").dispatchEvent(new page.KeyboardEvent("keydown", { key, bubbles: true }));
+  async function open(i, button = $("lessons").children[i]) {
+    const previous = game();
+    button.click();
+    await waitFor(() => game() !== previous && game()?.index === i, "Opening lesson " + i);
+    check(!game().sel && !game().result && $("game").hidden, "Unexpected initial selection " + i);
+  }
+  function click(at, type = "mouse") {
+    const rect = $("canvas").getBoundingClientRect();
+    const button = type === "order" ? 2 : 0;
+    const init = {
+      clientX: rect.left + at[0], clientY: rect.top + at[1], button, pointerId: 1,
+      pointerType: type === "touch" ? "touch" : "mouse", bubbles: true, cancelable: true,
+    };
+    for (const event of ["pointerdown", "pointerup", button ? "contextmenu" : "click"]) {
+      $("canvas").dispatchEvent(new page.PointerEvent(event, {
+        ...init, buttons: event === "pointerdown" ? (button ? 2 : 1) : 0,
+      }));
+    }
+  }
+  const target = type => click(V.center(...game().task.target), type);
+  function select(type) {
+    const { unitId, origin } = game().task;
+    click(unitId ? V.state.unitPos.get(unitId) : V.center(...origin), type);
+    check(game().sel && !$("game").hidden, "Selection in " + game().lesson.id);
+    if (!unitId) return;
+    const style = page.getComputedStyle($("unit-ring"), "::before");
+    check(!$("unit-ring").hidden && style.maskImage.includes("conic-gradient"), "Missing game selection ring");
+    if (!page.matchMedia("(prefers-reduced-motion: reduce)").matches)
+      check(style.animationName.includes("unit-spin"), "Ring is not spinning");
+  }
+  async function complete() {
+    await waitFor(() => !!game().result, "Did not complete " + game().lesson.id);
+    check(game().turn.orders.length === 1 && game().turn.orders[0] === game().task.order, "Unexpected orders");
+  }
 
-  $("lessons").children[5].click();
-  click("origin");
+  await open(0);
+  check($("destination").getBoundingClientRect().width, "Missing flag");
+  target("order");
+  check(!game().turn.orders.length, "Order before selection");
+  select();
+  check(game().inRange.size && $("selection").textContent.includes("Infantry"), "Movement range or inspector missing");
+  frame.width = 390;
+  frame.height = 844;
+  await waitFor(() => $("instruction").textContent.includes("Tap"), "Phone guidance after resizing");
+  check(!$("unit-ring").hidden && find(".quick-move").getBoundingClientRect().height, "Selection lost on phone");
+  frame.width = 1024;
+  frame.height = 720;
+  await waitFor(() => $("instruction").textContent.includes("Right-click"), "Desktop guidance after resizing");
+  check(!$("unit-ring").hidden && $("selection").getBoundingClientRect().height, "Desktop selection lost");
+  key("e");
+  click(V.center(2, 1), "order");
+  target();
+  check(!game().turn.orders.length && game().sel, "Wrong click canceled selection or issued an order");
+  target("order");
+  await complete();
+  await open(0, $("retry"));
+  await open(1, $("lesson-next"));
+  select();
+  key("Escape");
+  check(!game().sel && $("unit-ring").hidden, "Cancel selection");
+  select();
+  check(game().targets.length === 1, "Missing attack target");
+  target("order");
+  await complete();
+  check($("cue").textContent.includes("HP"), "Attack feedback");
+  await open(5);
+  key("Enter");
   key("i");
-  check(done() && $("play").hidden && !$("next").hidden, "Build should lead to boarding");
-  $("next").click();
-  check($("target").classList.contains("ship"), "Missing transport");
-  click("origin");
-  click("target", "contextmenu");
-  check(done() && $("target").textContent.includes("1 aboard"), "Boarding feedback");
-  $("next").click();
-  check($("origin").textContent.includes("1 aboard"), "Sailing without passenger");
-  click("origin");
-  click("target", "contextmenu");
-  check(done() && $("origin").textContent.includes("1 aboard"), "Passenger left behind");
-  $("next").click();
-  click("origin");
-  check($("target").hidden && $("action").textContent === "Land passengers (1)", "Passenger selection");
-  $("action").click();
-  check(!done() && !$("target").hidden && $("target").textContent.includes("Land"), "Missing landing arrow");
-  click("target");
-  check(done() && !$("target").hidden && !$("origin").textContent.includes("aboard"), "Landing feedback");
-  $("retry").click();
-  check(!done() && $("target").hidden && $("origin").textContent.includes("1 aboard"), "Landing retry");
+  await complete();
+  check($("lesson-play").hidden && !$("lesson-next").hidden, "Build should lead to boarding");
+  await open(6, $("lesson-next"));
+  select();
+  target("order");
+  await complete();
+  await open(7, $("lesson-next"));
+  select();
+  check(game().manifest.aboard.length === 1 && $("destination").getBoundingClientRect().width, "Sailing setup");
+  target("order");
+  await complete();
+  await open(8, $("lesson-next"));
+  select();
+  find(".landing-order .primary").click();
+  check(find("#landing-layer .passenger-portrait") && find("#landing-layer .landing-marker"), "Missing landing controls");
+  find("#landing-layer .landing-marker").click();
+  await complete();
+  await open(8, $("retry"));
 
   frame.width = 320;
   frame.height = 568;
   await paint();
+  await paint();
   for (const [i, button] of ["", "", "C", "L", "U", "I", "", "", "land"].entries()) {
-    $("lessons").children[i].click();
-    check(!done() && $("action").hidden, "Unselected lesson " + i);
-    click("origin");
+    await open(i);
+    select("touch");
     await paint();
-    check(page.document.documentElement.scrollWidth <= 320, "Horizontal overflow in lesson " + i);
-    if (button === "land") {
-      check(!$("action").hidden && $("action").getBoundingClientRect().bottom <= 568, "Land passengers offscreen");
-      click("action");
-      check($("landing").textContent.includes("Tap") && !done(), "Landing guidance");
-      click("target");
-    } else if (button) {
-      check(!$("action").hidden && $("action").getAttribute("aria-keyshortcuts") === button, "Missing action " + button);
-      check($("action").getBoundingClientRect().bottom <= 568, "Action offscreen " + button);
-      if (i % 2) $("action").click();
+    check(page.document.documentElement.scrollWidth <= 320 && $("arena").scrollWidth <= 320, "Horizontal overflow in lesson " + i);
+    if (button) {
+      const action = find(button === "land" ? ".landing-order .primary" : '#selection [aria-keyshortcuts="' + button + '"]');
+      check(action && !action.disabled && action.getBoundingClientRect().height, "Missing action " + button);
+      const bottom = action.getBoundingClientRect().bottom;
+      check(bottom <= 568, "Action offscreen " + button + " at " + bottom);
+      if (i % 2 || button === "land") action.click();
       else key(button.toLowerCase());
+      if (button === "land") {
+        check($("instruction").textContent.includes("Tap") && !game().result, "Landing guidance");
+        target("touch");
+      }
     } else {
-      check($("order").textContent.includes("Tap"), "Touch guidance");
-      click("target");
+      check($("instruction").textContent.includes("Tap"), "Touch guidance");
+      if (i === 6) {
+        target("touch");
+        check(!game().turn.orders.length && !$("cue").getBoundingClientRect().width, "Boarding should require Move first");
+        find("#quick-orders .quick-detail").click();
+        check($("tray-toggle").getBoundingClientRect().height, "Cannot collapse unit details");
+        $("tray-toggle").click();
+        find("#quick-orders .quick-move").click();
+        check($("cue").getBoundingClientRect().width, "Missing transport cue");
+      }
+      target("touch");
     }
-    check(done(), "Phone lesson " + i);
+    await complete();
   }
   check($("lessons").querySelectorAll(".complete").length === 9, "Missing progress");
-  check(!$("play").hidden && $("play").href.endsWith("play.html?map=islets&league=fast"), "League lost");
+  check(!$("lesson-play").hidden && $("lesson-play").href.endsWith("play.html?map=islets&league=fast"), "League lost");
+  frame.width = 568;
+  frame.height = 320;
+  await paint();
+  await open(8, $("retry"));
+  select("touch");
+  const land = find(".landing-order .primary").getBoundingClientRect();
+  check(land.height && land.bottom <= 320, "Land passengers offscreen in landscape at " + land.bottom);
+  check($("canvas").getBoundingClientRect().bottom <= 320, "Board offscreen in landscape");
 }
 
 window.addEventListener("load", async () => {
@@ -99,7 +164,7 @@ window.addEventListener("load", async () => {
   const previous = localStorage.getItem("bitbath.tutorial");
   try {
     await run();
-    result.textContent = "PASS — Nine lessons, transports, mouse, touch layout, shortcuts, retry, skip and league";
+    result.textContent = "PASS — Nine lessons, game selection ring, transports, mouse, touch, shortcuts, retry, skip and league";
   } catch (error) {
     result.textContent = "FAIL — " + error.message;
     throw error;

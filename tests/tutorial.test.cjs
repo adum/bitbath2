@@ -1,4 +1,4 @@
-// Run after scripts/build_web.py. Use the same scripts and wasm as tutorial.html.
+// Run after scripts/build_web.py. Load each lesson as an open turn, like Play.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -11,9 +11,28 @@ async function tutorial() {
     vm.runInContext(fs.readFileSync(path.resolve(__dirname, "../web", file), "utf8"), ctx, { filename: file });
   }
   const engine = await vm.runInContext("BitbathEngine.create()", ctx);
-  const { lessons, trainer } = vm.runInContext("BitbathLessons", ctx);
+  const { lessons, trainer, objective } = vm.runInContext("BitbathLessons", ctx);
+  const Kit = vm.runInContext("BitbathKit", ctx);
+  const Engine = vm.runInContext("BitbathEngine", ctx);
   const begin = trainer(engine);
-  return id => begin(lessons.find(lesson => lesson.id === id));
+  return id => {
+    const lesson = lessons.find(lesson => lesson.id === id);
+    const { header, turns } = begin(lesson);
+    const replay = Engine.parseReplay([header, ...turns].map(row => JSON.stringify(row)).join("\n"));
+    const { steps } = engine.load(header.setup.join("\n"), replay.script.join("\n"), true);
+    const world = new Kit.World(header.setup);
+    const read = step => Kit.View.fromState(world, engine.seek(step), 1);
+    const view = read(steps);
+    const task = objective(lesson, new Kit.Kit(world, view));
+    return {
+      ...task, world, view,
+      act() {
+        assert.match(engine.push("O " + task.order).at(-1), /^OK/);
+        this.view = read(steps + 1);
+        return task.result(this.view);
+      },
+    };
+  };
 }
 
 test("move and attack each take one order, and retry restores the initial position", async () => {

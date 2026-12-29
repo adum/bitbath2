@@ -3608,6 +3608,7 @@
       /** @param {string} text @param {string} key @param {() => void} run @param {string} cls */
       const action = (text, key, run, cls) => {
         const b = el("button", text, cls);
+        b.setAttribute("aria-keyshortcuts", key);
         b.append(el("kbd", key));
         b.onclick = run;
         return b;
@@ -5374,7 +5375,26 @@
       $("recording-status").textContent = previous.problem;
     }
   });
-  if (query.get("watch") === "autoplay" && location.hostname === "127.0.0.1" && !query.has("replay")) {
+  // Lessons run a local Game on this same board. Only load their maps
+  // and guidance when requested, without opening New game or a recording.
+  async function openTutorial() {
+    $("arena").classList.add("tutorial");
+    await Promise.all(["tutorial.css", "lessons.js", "tutorial.js"].map(file => new Promise((resolve, reject) => {
+      const asset = file.endsWith(".css") ? document.createElement("link") : document.createElement("script");
+      if (asset instanceof HTMLLinkElement) {
+        asset.rel = "stylesheet";
+        asset.href = file;
+      } else asset.src = file;
+      asset.onload = resolve;
+      asset.onerror = () => reject(new Error("Could not load " + file));
+      document.head.append(asset);
+    })));
+    await /** @type {any} */ (window).openTutorial({ Game, quickOrders, setTray,
+      activate(/** @type {Game} */ game) { current = game; } });
+  }
+  if (query.has("lesson") && !query.has("replay") && !query.has("match") && !query.has("resume")) {
+    openTutorial().catch(error => { $("error").textContent = "Could not start tutorial. " + error.message; });
+  } else if (query.get("watch") === "autoplay" && location.hostname === "127.0.0.1" && !query.has("replay")) {
     const script = document.createElement("script");
     script.src = "watch.js";
     document.body.append(script);

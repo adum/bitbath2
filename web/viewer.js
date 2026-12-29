@@ -131,7 +131,14 @@
     const H = v.info.height;
     const pad = 12;
     const fit = Math.max(2, Math.min((rect.width - 2 * pad) / (SQ3 * (W + 0.5)), (rect.height - 2 * pad) / (1.5 * H + 0.5)));
-    if (compact.matches && rect.width && rect.height) {
+    // A guided exercise frames the playable island, including on a phone.
+    // Recompute the frame on rotation and when the inspector changes size.
+    if (v.play?.frame && rect.width && rect.height) {
+      const { center, columns, rows } = v.play.frame;
+      const size = Math.min(rect.width / (SQ3 * columns), rect.height / (1.5 * rows + .5));
+      v.zoom = size / fit;
+      v.pan = centerPan(center, size);
+    } else if (compact.matches && rect.width && rect.height) {
       const resized = viewport && (viewport.w !== rect.width || viewport.h !== rect.height);
       if (firstView && fogged() && focusTarget()) {
         v.zoom = Math.max(1, playSize(rect.width) / fit);
